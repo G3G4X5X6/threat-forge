@@ -3,7 +3,6 @@ import {
   Background,
   Controls,
   Handle,
-  MiniMap,
   Position,
   ReactFlow,
   ReactFlowProvider,
@@ -22,15 +21,15 @@ import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
 
-const TYPES = [
-  "external_entity",
-  "process",
-  "service",
-  "microservice",
-  "application",
-  "data_store",
-  "queue",
-  "api_endpoint",
+const STAMPS = [
+  { type: "external_entity", label: "Internet" },
+  { type: "process", label: "Process" },
+  { type: "service", label: "Service" },
+  { type: "microservice", label: "Microservice" },
+  { type: "application", label: "Application" },
+  { type: "data_store", label: "Store" },
+  { type: "queue", label: "Queue" },
+  { type: "api_endpoint", label: "API" },
 ];
 
 function ElementNode({ data }: { data: { label: string; type: string } }) {
@@ -167,14 +166,14 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
     [locked, nodes, persist, setEdges],
   );
 
-  const addNode = (type: string) => {
+  const addNode = (type: string, label: string) => {
     if (locked) return;
     const id = crypto.randomUUID();
     const node: Node = {
       id,
       type: "element",
       position: { x: 80 + nodes.length * 28, y: 90 + nodes.length * 18 },
-      data: { label: type.replaceAll("_", " "), type },
+      data: { label, type },
     };
     const next = [...nodes, node];
     setNodes(next);
@@ -206,23 +205,21 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
   }
 
   return (
-    <div className="workspace-body">
-      <div className="canvas-stage">
-        <div className="palette">
-          {TYPES.map((t) => (
-            <button key={t} className="btn" disabled={locked} onClick={() => addNode(t)}>
-              {t.replaceAll("_", " ")}
-            </button>
-          ))}
-          <button className="btn" disabled={locked} onClick={addBoundary}>
-            trust boundary
+    <div className="canvas-desk">
+      <div className="palette" role="toolbar" aria-label="Architecture stamps">
+        {STAMPS.map((stamp) => (
+          <button key={stamp.type} className="btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
+            {stamp.label}
           </button>
-        </div>
+        ))}
+        <button className="btn" disabled={locked} onClick={addBoundary}>
+          Trust
+        </button>
+      </div>
+      <div className="canvas-stage">
         {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
         {!arch.isLoading && nodes.length === 0 && (
-          <div className="empty canvas-empty">
-            The canvas is empty. Add components here, or load the example architecture.
-          </div>
+          <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
         )}
         <div className="canvas-wrap">
           <ReactFlow
@@ -240,14 +237,13 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
             fitView
             proOptions={{ hideAttribution: true }}
           >
-            <MiniMap pannable zoomable nodeColor="#1a2740" maskColor="rgba(231, 235, 241, 0.62)" />
             <Controls />
-            <Background color="#b7c0cc" gap={18} />
+            <Background color="#aeb8c4" gap={20} size={1} />
           </ReactFlow>
         </div>
       </div>
       <aside className="inspector">
-        <div className="kicker">Inspector</div>
+        <div className="kicker">Selected component</div>
         {selectedEl ? (
           <ElementEditor
             locked={locked}
@@ -266,9 +262,7 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
             }}
           />
         ) : (
-          <div className="empty">
-            Select a component. The diagram is a projection of the canonical model, not the source of truth.
-          </div>
+          <div className="empty">Select a component to edit its name and rule inputs.</div>
         )}
       </aside>
     </div>

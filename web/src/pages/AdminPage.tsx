@@ -14,8 +14,7 @@ export default function AdminPage({ user }: { user: AuthUser }) {
         <div>
           <h1 className="display">Organization controls</h1>
           <p className="kicker">
-            Users, teams, API tokens, roles and risk models for {user.email}. Tokens are shown once at
-            creation; only hashes are stored.
+            Tokens are shown once at creation. Only hashes are stored.
           </p>
         </div>
         <UsersPanel />

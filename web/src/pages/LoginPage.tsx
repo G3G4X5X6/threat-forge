@@ -27,7 +27,7 @@ export default function LoginPage() {
           <p>Architecture stays canonical. The canvas is only a projection. Every candidate keeps its evidence.</p>
           <DiagramMark />
         </div>
-        <p>Threat Forge — security engineering IDE</p>
+        <p>Rules propose. You decide.</p>
       </section>
       <div className="auth-form">
         <form

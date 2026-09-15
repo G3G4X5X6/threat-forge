@@ -30,16 +30,16 @@ export default function Shell({
         {title && <strong>{title}</strong>}
         <div className="grow" />
         {user && (
-          <Link to="/projects" className="kicker">
+          <Link to="/projects" className="nav-link">
             Projects
           </Link>
         )}
         {user && (
-          <Link to="/admin" className="kicker">
+          <Link to="/admin" className="nav-link">
             Admin
           </Link>
         )}
-        {actions}
+        {actions && <div className="toolstrip">{actions}</div>}
         {user && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger className="btn" aria-label="Account menu">

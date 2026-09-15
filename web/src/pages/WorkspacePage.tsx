@@ -1,7 +1,6 @@
 import * as Tabs from "@radix-ui/react-tabs";
-import * as Tooltip from "@radix-ui/react-tooltip";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import type { AuthUser, Candidate, Issue } from "../api";
 import { client } from "../api";
@@ -11,16 +10,16 @@ import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
-const TABS: { id: WorkspaceTab; label: string }[] = [
-  { id: "canvas", label: "Canvas" },
-  { id: "candidates", label: "Review" },
-  { id: "threats", label: "Threats" },
+const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
+  { id: "canvas", label: "Canvas", primary: true },
+  { id: "candidates", label: "Review", primary: true },
+  { id: "threats", label: "Threats", breakBefore: true },
   { id: "scenarios", label: "Scenarios" },
   { id: "risks", label: "Risks" },
   { id: "controls", label: "Controls" },
   { id: "findings", label: "Findings" },
   { id: "remediation", label: "Remediation" },
-  { id: "runs", label: "Runs" },
+  { id: "runs", label: "Runs", breakBefore: true },
   { id: "revisions", label: "Revisions" },
   { id: "libraries", label: "Libraries" },
   { id: "reports", label: "Reports" },
@@ -33,7 +32,6 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
   const toast = useUi((s) => s.toast);
-  const setCommandOpen = useUi((s) => s.setCommandOpen);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
   const model = useQuery({ queryKey: ["model", modelId], queryFn: () => client.model(modelId) });
   const validate = useMutation({
@@ -93,11 +91,13 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
   const lockRun = lock.mutate;
+  const templateRun = applyTemplate.mutate;
   useEffect(() => {
     setExtraCommands([
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
       { id: "validate", label: "Validate this model", run: () => validateRun() },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
+      { id: "template", label: "Apply REST API template", run: () => templateRun() },
       {
         id: "lock",
         label: locked ? "Unlock architecture" : "Lock architecture",
@@ -105,47 +105,10 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, exampleRun, lockRun, locked, setExtraCommands, validateRun]);
+  }, [analyzeRun, exampleRun, lockRun, locked, setExtraCommands, templateRun, validateRun]);
 
   return (
-    <Shell
-      user={user}
-      title={String(model.data?.name ?? "Threat model")}
-      actions={
-        <>
-          <Tip label="Open command palette (⌘K)">
-            <button className="btn" onClick={() => setCommandOpen(true)}>
-              Commands
-            </button>
-          </Tip>
-          <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
-          {step && (
-            <button className="btn" onClick={() => transition.mutate(step.next)} disabled={transition.isPending}>
-              {step.label}
-            </button>
-          )}
-          <Tip label="Apply the built-in REST API template">
-            <button className="btn" onClick={() => applyTemplate.mutate()} disabled={applyTemplate.isPending}>
-              Apply template
-            </button>
-          </Tip>
-          <Tip label="Import the sample DFD">
-            <button className="btn" onClick={() => loadExample.mutate()} disabled={loadExample.isPending}>
-              Load example
-            </button>
-          </Tip>
-          <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>
-            {locked ? "Unlock architecture" : "Lock architecture"}
-          </button>
-          <button className="btn" onClick={() => validate.mutate()} disabled={validate.isPending}>
-            Validate
-          </button>
-          <button className="btn btn-primary" onClick={() => analyze.mutate()} disabled={analyze.isPending}>
-            {analyze.isPending ? "Analyzing…" : "Analyze"}
-          </button>
-        </>
-      }
-    >
+    <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
       <div className="workspace">
         {model.isError && (
           <QueryError message={(model.error as Error).message} onRetry={() => void model.refetch()} />
@@ -156,13 +119,33 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           value={tab}
           onValueChange={(value) => setTab(value as WorkspaceTab)}
         >
-          <Tabs.List className="workspace-tabs" aria-label="Model views">
-            {TABS.map((t) => (
-              <Tabs.Trigger key={t.id} value={t.id}>
-                {t.label}
-              </Tabs.Trigger>
-            ))}
-          </Tabs.List>
+          <div className="workspace-chrome">
+            <Tabs.List className="workspace-tabs" aria-label="Model views">
+              {TABS.flatMap((t) => [
+                t.breakBefore ? <span key={`${t.id}-break`} className="tab-break" aria-hidden="true" /> : null,
+                <Tabs.Trigger key={t.id} value={t.id} className={t.primary ? "tab-primary" : undefined}>
+                  {t.label}
+                </Tabs.Trigger>,
+              ])}
+            </Tabs.List>
+            <div className="toolstrip">
+              <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
+              {step && (
+                <button className="btn" onClick={() => transition.mutate(step.next)} disabled={transition.isPending}>
+                  {step.label}
+                </button>
+              )}
+              <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>
+                {locked ? "Unlock" : "Lock"}
+              </button>
+              <button className="btn" onClick={() => validate.mutate()} disabled={validate.isPending}>
+                Validate
+              </button>
+              <button className="btn btn-primary" onClick={() => analyze.mutate()} disabled={analyze.isPending}>
+                {analyze.isPending ? "Analyzing…" : "Analyze"}
+              </button>
+            </div>
+          </div>
           <Tabs.Content className="workspace-panel" value="canvas">
             <ArchitectureCanvas modelId={modelId} locked={locked} />
           </Tabs.Content>
@@ -225,19 +208,6 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
         </Tabs.Root>
       </div>
     </Shell>
-  );
-}
-
-function Tip({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
-      <Tooltip.Portal>
-        <Tooltip.Content className="tip" sideOffset={6}>
-          {label}
-        </Tooltip.Content>
-      </Tooltip.Portal>
-    </Tooltip.Root>
   );
 }
 
@@ -627,7 +597,7 @@ function RiskMatrix({ items }: { items: Array<Record<string, unknown>> }) {
   );
   return (
     <div>
-      <p className="kicker">5×5 likelihood × impact. Counts use the final score after any override.</p>
+      <p className="kicker">Cell counts use the final score after any override. Likelihood increases right; impact increases up.</p>
       <div className="matrix" role="img" aria-label="Risk matrix">
         {cells.flatMap((row, y) =>
           row.map((count, x) => (

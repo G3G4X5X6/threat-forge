@@ -34,7 +34,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
         <div className="page-head">
           <div>
             <h1 className="display">Projects</h1>
-            <p className="kicker">Each project holds one or more threat models. Open a model to draw architecture and run analysis.</p>
+            <p className="kicker">Open a model to draw the architecture and run analysis.</p>
           </div>
           <form
             className="row"
@@ -56,50 +56,52 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
             </button>
           </form>
         </div>
-        {dashboard.data && (
-          <dl className="ledger">
-            <div>
-              <dt>Projects</dt>
-              <dd>{dashboard.data.projects}</dd>
-            </div>
-            <div>
-              <dt>Models</dt>
-              <dd>{dashboard.data.models}</dd>
-            </div>
-            <div>
-              <dt>Open candidates</dt>
-              <dd>{dashboard.data.open_candidates}</dd>
-            </div>
-            <div>
-              <dt>Open risks</dt>
-              <dd>{dashboard.data.open_risks}</dd>
-            </div>
-            <div>
-              <dt>Open findings</dt>
-              <dd>{dashboard.data.open_findings}</dd>
-            </div>
-            <div>
-              <dt>Remediation</dt>
-              <dd>{dashboard.data.open_remediation}</dd>
-            </div>
-          </dl>
-        )}
-        <input
-          className="search"
-          style={{ maxWidth: 320 }}
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter projects"
-          aria-label="Filter projects"
-        />
+        {dashboard.data &&
+          (dashboard.data.open_candidates > 0 ||
+            dashboard.data.open_risks > 0 ||
+            dashboard.data.open_findings > 0 ||
+            dashboard.data.open_remediation > 0) && (
+            <p className="work-call">
+              {dashboard.data.open_candidates > 0 ? (
+                <>
+                  <b>{dashboard.data.open_candidates}</b> candidates still need a human decision.
+                </>
+              ) : dashboard.data.open_findings > 0 ? (
+                <>
+                  <b>{dashboard.data.open_findings}</b> findings are still open.
+                </>
+              ) : dashboard.data.open_risks > 0 ? (
+                <>
+                  <b>{dashboard.data.open_risks}</b> open risks remain untreated.
+                </>
+              ) : (
+                <>
+                  <b>{dashboard.data.open_remediation}</b> remediation tasks are still open.
+                </>
+              )}
+            </p>
+          )}
         {projects.isError && (
           <QueryError message={(projects.error as Error).message} onRetry={() => void projects.refetch()} />
         )}
         {projects.isLoading && <div className="busy">Loading projects…</div>}
-        {!projects.isLoading && !projects.isError && visible.length === 0 && (
-          <div className="empty">No projects match. Create one to start a threat model.</div>
-        )}
         <div className="project-list">
+          <div className="list-toolbar">
+            <input
+              className="search"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter projects"
+              aria-label="Filter projects"
+            />
+          </div>
+          {!projects.isLoading && !projects.isError && visible.length === 0 && (
+            <div className="empty">
+              {(projects.data ?? []).length === 0
+                ? "No projects yet. Create one to start a threat model."
+                : "No projects match that name."}
+            </div>
+          )}
           {visible.map((p) => (
             <ProjectRow key={String(p.id)} project={p} />
           ))}
