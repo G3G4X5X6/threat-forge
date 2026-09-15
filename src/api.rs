@@ -1,0 +1,693 @@
+use std::convert::Infallible;
+
+use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+use tower_http::cors::{AllowOrigin, CorsLayer};
+use tower_http::limit::RequestBodyLimitLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tower_http::trace::TraceLayer;
+use utoipa::OpenApi;
+
+use crate::application::{
+    self, ArchitectureWrite, CreateControl, CreateEvidence, CreateModel, CreateProject,
+    CreateReport, LoginRequest, PatchModel, ReviewAction, RiskOverride, RiskTreat, SetupRequest,
+    VerifyControl,
+};
+use crate::domain::{AuthUser, Permission, TenantCtx};
+use crate::error::{AppError, AppResult};
+use crate::state::AppState;
+
+const SESSION_COOKIE: &str = "tm_session";
+
+#[derive(OpenApi)]
+#[openapi(
+    paths(
+        health,
+        setup_status,
+        setup,
+        login,
+        me,
+        list_projects,
+        create_project,
+        get_architecture,
+        put_architecture,
+        validate_model,
+        analyze_model,
+        list_candidates,
+        accept_candidate
+    ),
+    tags((name = "threat-modeling", description = "Threat Modeling Platform API"))
+)]
+pub struct ApiDoc;
+
+pub fn router(state: AppState) -> Router {
+    let mut api = Router::new()
+        .route("/health", get(health))
+        .route("/openapi.json", get(openapi))
+        .route("/setup/status", get(setup_status))
+        .route("/setup", post(setup))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout))
+        .route("/auth/me", get(me))
+        .route("/projects", get(list_projects).post(create_project))
+        .route("/projects/{id}", get(get_project))
+        .route(
+            "/projects/{id}/threat-models",
+            get(list_models).post(create_model),
+        )
+        .route("/threat-models/{id}", get(get_model).patch(patch_model))
+        .route("/threat-models/{id}/lock", post(lock_model))
+        .route("/threat-models/{id}/unlock", post(unlock_model))
+        .route(
+            "/threat-models/{id}/architecture",
+            get(get_architecture).put(put_architecture),
+        )
+        .route("/threat-models/{id}/validate", post(validate_model))
+        .route("/threat-models/{id}/analyze", post(analyze_model))
+        .route("/threat-models/{id}/analysis-runs", get(list_runs))
+        .route("/threat-models/{id}/candidates", get(list_candidates))
+        .route("/threat-models/{id}/threats", get(list_threats))
+        .route("/threat-models/{id}/risks", get(list_risks))
+        .route(
+            "/threat-models/{id}/controls",
+            get(list_controls).post(create_control),
+        )
+        .route("/threat-models/{id}/findings", get(list_findings))
+        .route(
+            "/threat-models/{id}/evidence",
+            get(list_evidence).post(create_evidence),
+        )
+        .route("/threat-models/{id}/reports", post(create_report))
+        .route("/threat-models/{id}/export", get(export_model))
+        .route("/threat-models/{id}/import", post(import_model))
+        .route("/candidates/{id}/accept", post(accept_candidate))
+        .route("/candidates/{id}/reject", post(reject_candidate))
+        .route("/candidates/{id}/suppress", post(suppress_candidate))
+        .route("/risks/{id}/override", post(override_risk))
+        .route("/risks/{id}/treat", post(treat_risk))
+        .route("/controls/{id}/verify", post(verify_control))
+        .route("/analysis-runs/{id}", get(get_run))
+        .route("/jobs/{id}", get(get_job))
+        .route("/jobs/{id}/events", get(job_events))
+        .route("/reports/{id}", get(get_report))
+        .route("/audit-events", get(list_audit))
+        .route("/rule-packs", get(list_rule_packs));
+
+    api = api.layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
+
+    let mut app = Router::new()
+        .nest("/api/v1", api)
+        .fallback(crate::embed::static_handler)
+        .layer(TraceLayer::new_for_http())
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ));
+
+    if state.config.dev {
+        let cors = CorsLayer::new()
+            .allow_origin(AllowOrigin::exact(HeaderValue::from_static(
+                "http://localhost:5173",
+            )))
+            .allow_methods(tower_http::cors::Any)
+            .allow_headers(tower_http::cors::Any)
+            .allow_credentials(true);
+        app = app.layer(cors);
+    }
+
+    app.with_state(state)
+}
+
+struct Auth(pub TenantCtx);
+struct Token(pub String);
+
+impl FromRequestParts<AppState> for Auth {
+    type Rejection = AppError;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = extract_token(&parts.headers).ok_or(AppError::Unauthorized)?;
+        let ctx = application::ctx_from_token(&state.pool, &token).await?;
+        Ok(Auth(ctx))
+    }
+}
+
+impl FromRequestParts<AppState> for Token {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(Token(extract_token(&parts.headers).unwrap_or_default()))
+    }
+}
+
+fn extract_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(token) = value.strip_prefix("Bearer ") {
+            return Some(token.to_string());
+        }
+    }
+    let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie.split(';') {
+        let part = part.trim();
+        if let Some(v) = part.strip_prefix(&format!("{SESSION_COOKIE}=")) {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+fn session_cookie(token: &str, dev: bool) -> HeaderValue {
+    let mut cookie = format!(
+        "{SESSION_COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
+        12 * 3600
+    );
+    if !dev {
+        cookie.push_str("; Secure");
+    }
+    HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static("tm_session="))
+}
+
+#[utoipa::path(get, path = "/api/v1/health")]
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({"status": "ok"}))
+}
+
+async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+#[utoipa::path(get, path = "/api/v1/setup/status")]
+async fn setup_status(State(state): State<AppState>) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::json!({
+        "complete": application::setup_complete(&state.pool).await?
+    })))
+}
+
+#[utoipa::path(post, path = "/api/v1/setup")]
+async fn setup(
+    State(state): State<AppState>,
+    Json(body): Json<SetupRequest>,
+) -> AppResult<Response> {
+    let resp = application::setup(&state, body).await?;
+    let mut response = Json(&resp).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&resp.token, state.config.dev),
+    );
+    Ok(response)
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/login")]
+async fn login(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<LoginRequest>,
+) -> AppResult<Response> {
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let resp = application::login(&state, body, ip).await?;
+    let mut response = Json(serde_json::json!(resp)).into_response();
+    response.headers_mut().insert(
+        header::SET_COOKIE,
+        session_cookie(&resp.token, state.config.dev),
+    );
+    Ok(response)
+}
+
+async fn logout(State(state): State<AppState>, Token(token): Token) -> AppResult<StatusCode> {
+    if !token.is_empty() {
+        application::logout(&state.pool, &token).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/auth/me")]
+async fn me(Auth(ctx): Auth) -> Json<AuthUser> {
+    Json(AuthUser {
+        id: ctx.user_id,
+        organization_id: ctx.organization_id,
+        email: ctx.email,
+        display_name: ctx.display_name,
+        role: ctx.role,
+        permissions: ctx.permissions.into_iter().collect(),
+    })
+}
+
+#[utoipa::path(get, path = "/api/v1/projects")]
+async fn list_projects(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_projects(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/projects")]
+async fn create_project(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<CreateProject>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_project(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn get_project(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_project(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_models(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_models(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateModel>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_model(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn get_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_model(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn patch_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchModel>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_model(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+async fn lock_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::set_lock(&state.pool, &ctx, &id, true).await?,
+    )?))
+}
+
+async fn unlock_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::set_lock(&state.pool, &ctx, &id, false).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/architecture")]
+async fn get_architecture(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_architecture(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(put, path = "/api/v1/threat-models/{id}/architecture")]
+async fn put_architecture(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ArchitectureWrite>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::put_architecture(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/validate")]
+async fn validate_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::json!({
+        "issues": application::validate(&state.pool, &ctx, &id).await?
+    })))
+}
+
+#[derive(Deserialize)]
+struct AnalyzeQuery {
+    wait: Option<bool>,
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/analyze")]
+async fn analyze_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<AnalyzeQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::enqueue_analysis(&state, &ctx, &id, q.wait.unwrap_or(true)).await?,
+    )?))
+}
+
+async fn list_runs(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_analysis_runs(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/candidates")]
+async fn list_candidates(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_candidates(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_threats(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_threats(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_risks(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_risks(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_controls(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_controls(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_control(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateControl>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_control(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn list_findings(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_findings(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_evidence(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_evidence(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_evidence(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateEvidence>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_evidence(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn create_report(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateReport>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::generate_report(&state, &ctx, &id, &body.kind).await?,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct ExportQuery {
+    format: Option<String>,
+}
+
+async fn export_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<ExportQuery>,
+) -> AppResult<impl IntoResponse> {
+    let format = q.format.unwrap_or_else(|| "json".into());
+    let body = application::export_model(&state.pool, &ctx, &id, &format).await?;
+    let ctype = if format == "yaml" {
+        "application/yaml"
+    } else {
+        "application/json"
+    };
+    Ok(([(header::CONTENT_TYPE, ctype)], body))
+}
+
+#[derive(Deserialize)]
+struct ImportBody {
+    content: String,
+}
+
+async fn import_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ImportBody>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::import_model(&state.pool, &ctx, &id, &body.content).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/candidates/{id}/accept")]
+async fn accept_candidate(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewAction>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::review_candidate(&state.pool, &ctx, &id, "accept", body).await?,
+    )?))
+}
+
+async fn reject_candidate(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewAction>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::review_candidate(&state.pool, &ctx, &id, "reject", body).await?,
+    )?))
+}
+
+async fn suppress_candidate(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewAction>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::review_candidate(&state.pool, &ctx, &id, "suppress", body).await?,
+    )?))
+}
+
+async fn override_risk(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<RiskOverride>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::override_risk(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+async fn treat_risk(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<RiskTreat>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::treat_risk(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+async fn verify_control(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<VerifyControl>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::verify_control(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+async fn get_run(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_analysis_run(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn get_job(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    ctx.require(Permission::ModelRead)?;
+    let job = crate::jobs::get(&state.pool, &id).await?;
+    if job.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
+        return Err(AppError::NotFound("job".into()));
+    }
+    Ok(Json(serde_json::to_value(job)?))
+}
+
+async fn job_events(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
+    ctx.require(Permission::ModelRead)?;
+    let job = crate::jobs::get(&state.pool, &id).await?;
+    if job.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
+        return Err(AppError::NotFound("job".into()));
+    }
+    let rx = state.jobs.subscribe();
+    let stream = BroadcastStream::new(rx).filter_map(move |event| {
+        let Ok(event) = event else { return None };
+        if event.job_id != id {
+            return None;
+        }
+        Some(Ok(Event::default()
+            .json_data(event)
+            .unwrap_or_else(|_| Event::default().data("{}"))))
+    });
+    Ok(Sse::new(stream))
+}
+
+async fn get_report(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_report(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_audit(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_audit(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn list_rule_packs(
+    State(state): State<AppState>,
+    Auth(_ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_rule_packs(&state.pool).await?,
+    )?))
+}

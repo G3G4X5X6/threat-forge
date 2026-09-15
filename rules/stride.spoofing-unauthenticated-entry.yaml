@@ -1,0 +1,20 @@
+id: stride.spoofing-unauthenticated-entry
+version: 1.0.0
+name: Unauthenticated Entry From External Entity
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: source.type == "external_entity"
+    - expr: flow.authentication.required == false
+threat:
+  library_id: spoofing-entry
+  severity: high
+  stride: spoofing
+evidence:
+  template: "Unauthenticated flow {{flow.id}} enters from an external entity."
+recommendations:
+  - control_id: authentication-required
+tags: [stride, spoofing]

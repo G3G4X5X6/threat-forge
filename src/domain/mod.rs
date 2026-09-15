@@ -1,0 +1,454 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashSet;
+use utoipa::ToSchema;
+
+use crate::error::{AppError, AppResult};
+
+pub fn now() -> DateTime<Utc> {
+    Utc::now()
+}
+
+pub fn now_str() -> String {
+    now().to_rfc3339()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Organization {
+    pub id: String,
+    pub name: String,
+    pub slug: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct TenantCtx {
+    pub organization_id: String,
+    pub user_id: String,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub permissions: HashSet<String>,
+    pub request_id: String,
+}
+
+impl TenantCtx {
+    pub fn has(&self, permission: Permission) -> bool {
+        self.role == "owner"
+            || self.permissions.contains(Permission::Admin.key())
+            || self.permissions.contains(permission.key())
+    }
+
+    pub fn require(&self, permission: Permission) -> AppResult<()> {
+        if self.has(permission) {
+            Ok(())
+        } else {
+            Err(AppError::Forbidden)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct User {
+    pub id: String,
+    pub organization_id: String,
+    pub email: String,
+    pub display_name: String,
+    pub role_id: String,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AuthUser {
+    pub id: String,
+    pub organization_id: String,
+    pub email: String,
+    pub display_name: String,
+    pub role: String,
+    pub permissions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Project {
+    pub id: String,
+    pub organization_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ThreatModel {
+    pub id: String,
+    pub organization_id: String,
+    pub project_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub environment: Option<String>,
+    pub status: String,
+    pub architecture_locked: bool,
+    pub tags_json: String,
+    pub profile: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ArchitectureElement {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub r#type: String,
+    pub subtype: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub position_x: f64,
+    pub position_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub tags_json: String,
+    pub properties_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct DataFlow {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub name: Option<String>,
+    pub source_id: String,
+    pub target_id: String,
+    pub protocol: Option<String>,
+    pub authentication_json: String,
+    pub encryption_json: String,
+    pub data_ids_json: String,
+    pub crosses_trust_boundary: bool,
+    pub properties_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct TrustBoundary {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub position_x: f64,
+    pub position_y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub properties_json: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Architecture {
+    pub elements: Vec<ArchitectureElement>,
+    pub flows: Vec<DataFlow>,
+    pub boundaries: Vec<TrustBoundary>,
+    pub memberships: Vec<BoundaryMembership>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct BoundaryMembership {
+    pub boundary_id: String,
+    pub element_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ThreatCandidate {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub analysis_run_id: Option<String>,
+    pub rule_id: String,
+    pub rule_version: String,
+    pub rule_pack_version: Option<String>,
+    pub library_id: Option<String>,
+    pub fingerprint: String,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    pub confidence: f64,
+    pub generated_by: String,
+    pub affected_element_ids_json: String,
+    pub evidence_json: String,
+    pub recommendations_json: String,
+    pub explanation_json: String,
+    pub suppression_reason: Option<String>,
+    pub suppression_expires_at: Option<String>,
+    pub reviewed_by: Option<String>,
+    pub reviewed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Threat {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub candidate_id: Option<String>,
+    pub library_id: Option<String>,
+    pub title: String,
+    pub description: Option<String>,
+    pub status: String,
+    pub severity: String,
+    pub stride: Option<String>,
+    pub generated_by: Option<String>,
+    pub confidence: Option<f64>,
+    pub affected_element_ids_json: String,
+    pub evidence_ids_json: String,
+    pub created_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ThreatScenario {
+    pub id: String,
+    pub organization_id: String,
+    pub threat_id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub actor: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Risk {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub threat_id: Option<String>,
+    pub scenario_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub calculated_likelihood: i64,
+    pub calculated_impact: i64,
+    pub calculated_score: i64,
+    pub override_likelihood: Option<i64>,
+    pub override_impact: Option<i64>,
+    pub override_score: Option<i64>,
+    pub final_likelihood: i64,
+    pub final_impact: i64,
+    pub final_score: i64,
+    pub override_reason: Option<String>,
+    pub overridden_by: Option<String>,
+    pub overridden_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ControlImplementation {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub control_id: String,
+    pub threat_id: Option<String>,
+    pub status: String,
+    pub owner: Option<String>,
+    pub notes: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Finding {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub threat_id: Option<String>,
+    pub risk_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    pub source: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Evidence {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub kind: String,
+    pub title: String,
+    pub body: Option<String>,
+    pub url: Option<String>,
+    pub storage_ref: Option<String>,
+    pub related_type: Option<String>,
+    pub related_id: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct AnalysisRun {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub revision_id: Option<String>,
+    pub job_id: Option<String>,
+    pub status: String,
+    pub trigger: String,
+    pub rule_pack_version: Option<String>,
+    pub risk_model_version: Option<String>,
+    pub summary_json: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Job {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub r#type: String,
+    pub status: String,
+    pub priority: i64,
+    pub payload_json: String,
+    pub progress: i64,
+    pub result_json: Option<String>,
+    pub worker_id: Option<String>,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub available_at: String,
+    pub lease_until: Option<String>,
+    pub error: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct AuditEvent {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub actor_id: Option<String>,
+    pub resource_type: String,
+    pub resource_id: Option<String>,
+    pub action: String,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub request_id: Option<String>,
+    pub metadata_json: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Report {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub job_id: Option<String>,
+    pub kind: String,
+    pub status: String,
+    pub revision_id: Option<String>,
+    pub analysis_run_id: Option<String>,
+    pub format: String,
+    pub body: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RulePack {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub pack_id: String,
+    pub name: String,
+    pub version: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    ProjectRead,
+    ProjectWrite,
+    ModelRead,
+    ModelWrite,
+    ModelLock,
+    ThreatReview,
+    RiskOverride,
+    ControlVerify,
+    ReportGenerate,
+    AnalysisRun,
+    AuditRead,
+    Admin,
+}
+
+impl Permission {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::ProjectRead => "project.read",
+            Self::ProjectWrite => "project.write",
+            Self::ModelRead => "model.read",
+            Self::ModelWrite => "model.write",
+            Self::ModelLock => "model.lock",
+            Self::ThreatReview => "threat.review",
+            Self::RiskOverride => "risk.override",
+            Self::ControlVerify => "control.verify",
+            Self::ReportGenerate => "report.generate",
+            Self::AnalysisRun => "analysis.run",
+            Self::AuditRead => "audit.read",
+            Self::Admin => "admin.*",
+        }
+    }
+
+    pub fn all_keys() -> &'static [(&'static str, &'static str)] {
+        &[
+            ("project.read", "Read projects"),
+            ("project.write", "Create and update projects"),
+            ("model.read", "Read threat models"),
+            ("model.write", "Create and update threat models"),
+            ("model.lock", "Lock architecture"),
+            ("threat.review", "Review threat candidates"),
+            ("risk.override", "Override calculated risk"),
+            ("control.verify", "Verify control implementations"),
+            ("report.generate", "Generate reports"),
+            ("analysis.run", "Run analysis"),
+            ("audit.read", "Read audit events"),
+            ("admin.*", "Organization administration"),
+        ]
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct ValidationIssue {
+    pub level: String,
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
+pub struct CandidateHit {
+    pub rule_id: String,
+    pub rule_version: String,
+    pub library_id: Option<String>,
+    pub title: String,
+    pub severity: String,
+    pub confidence: f64,
+    pub fingerprint: String,
+    pub affected_element_ids: Vec<String>,
+    pub evidence: Value,
+    pub recommendations: Vec<String>,
+    pub explanation: Value,
+}

@@ -1,0 +1,66 @@
+[package]
+name = "threat-modeling"
+version = "0.1.0"
+edition = "2021"
+description = "Security Engineering IDE for SDL, Web/API and cloud-native threat modeling"
+license = "Apache-2.0"
+default-run = "threat-modeling"
+
+[[bin]]
+name = "threat-modeling"
+path = "src/main.rs"
+
+[lib]
+name = "threat_modeling"
+path = "src/lib.rs"
+
+[dependencies]
+argon2 = "0.5"
+async-stream = "0.3"
+axum = { version = "0.8", features = ["json", "macros", "multipart"] }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+hex = "0.4"
+mime_guess = "2"
+minijinja = "2"
+parking_lot = "0.12"
+rand = "0.8"
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = [
+    "runtime-tokio",
+    "sqlite",
+    "macros",
+    "migrate",
+    "chrono",
+    "json",
+] }
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower = "0.5"
+tower-http = { version = "0.6", features = [
+    "cors",
+    "fs",
+    "limit",
+    "trace",
+    "set-header",
+] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+utoipa = { version = "5", features = ["chrono", "uuid"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

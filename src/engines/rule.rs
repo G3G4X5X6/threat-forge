@@ -1,0 +1,321 @@
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+use crate::canonical::CanonicalModel;
+use crate::domain::CandidateHit;
+use crate::engines::expr::eval_bool;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleDef {
+    pub id: String,
+    pub version: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub scope: RuleScope,
+    #[serde(default)]
+    pub r#match: RuleMatch,
+    #[serde(default)]
+    pub conditions: RuleConditions,
+    pub threat: RuleThreat,
+    #[serde(default)]
+    pub evidence: RuleEvidence,
+    #[serde(default)]
+    pub recommendations: Vec<RuleRecommendation>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RuleScope {
+    #[serde(default)]
+    pub primary: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RuleMatch {
+    #[serde(default)]
+    pub element_type: Option<String>,
+    #[serde(default)]
+    pub element_types: Vec<String>,
+    #[serde(default)]
+    pub flow: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RuleConditions {
+    #[serde(default)]
+    pub all: Vec<RuleCondition>,
+    #[serde(default)]
+    pub any: Vec<RuleCondition>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleCondition {
+    pub expr: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleThreat {
+    #[serde(default)]
+    pub library_id: Option<String>,
+    pub severity: String,
+    #[serde(default)]
+    pub stride: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+pub struct RuleEvidence {
+    #[serde(default)]
+    pub template: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RuleRecommendation {
+    Control { control_id: String },
+    Text(String),
+}
+
+impl RuleRecommendation {
+    pub fn as_text(&self) -> String {
+        match self {
+            Self::Control { control_id } => format!("Apply control `{control_id}`"),
+            Self::Text(text) => text.clone(),
+        }
+    }
+
+    pub fn control_id(&self) -> Option<&str> {
+        match self {
+            Self::Control { control_id } => Some(control_id),
+            Self::Text(_) => None,
+        }
+    }
+}
+
+pub fn parse_rule(yaml: &str) -> Result<RuleDef, serde_yaml::Error> {
+    serde_yaml::from_str(yaml)
+}
+
+pub fn builtin_rules() -> Vec<RuleDef> {
+    const FILES: &[&str] = &[
+        include_str!("../../rules/example-api-missing-authentication.yaml"),
+        include_str!("../../rules/core.unencrypted-data-flow.yaml"),
+        include_str!("../../rules/stride.spoofing-unauthenticated-entry.yaml"),
+        include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
+    ];
+    FILES
+        .iter()
+        .map(|yaml| parse_rule(yaml).expect("built-in rule must parse"))
+        .collect()
+}
+
+pub fn analyze_model(
+    model: &CanonicalModel,
+    rules: &[RuleDef],
+) -> Result<Vec<CandidateHit>, String> {
+    let mut hits = Vec::new();
+    for rule in rules {
+        if rule.r#match.flow {
+            for flow in &model.flows {
+                let source = model.elements.iter().find(|e| e.id == flow.source_id);
+                let target = model.elements.iter().find(|e| e.id == flow.target_id);
+                let ctx = json!({
+                    "element": Value::Null,
+                    "flow": flow.as_context(),
+                    "source": source.map(crate::canonical::CanonicalElement::as_context),
+                    "target": target.map(crate::canonical::CanonicalElement::as_context),
+                    "model": { "id": model.id, "name": model.name, "environment": model.environment, "tags": model.tags },
+                });
+                if matches_conditions(rule, &ctx)? {
+                    let mut ids = vec![
+                        flow.id.clone(),
+                        flow.source_id.clone(),
+                        flow.target_id.clone(),
+                    ];
+                    ids.sort();
+                    hits.push(hit_from_rule(
+                        rule,
+                        ids,
+                        render_template(rule.evidence.template.as_deref(), &ctx),
+                        &ctx,
+                    ));
+                }
+            }
+        } else {
+            for element in &model.elements {
+                if !matches_element(rule, element) {
+                    continue;
+                }
+                let incoming: Vec<Value> = model
+                    .flows
+                    .iter()
+                    .filter(|f| f.target_id == element.id)
+                    .map(crate::canonical::CanonicalFlow::as_context)
+                    .collect();
+                let outgoing: Vec<Value> = model
+                    .flows
+                    .iter()
+                    .filter(|f| f.source_id == element.id)
+                    .map(crate::canonical::CanonicalFlow::as_context)
+                    .collect();
+                let ctx = json!({
+                    "element": element.as_context(),
+                    "incoming_flows": incoming,
+                    "outgoing_flows": outgoing,
+                    "model": { "id": model.id, "name": model.name, "environment": model.environment, "tags": model.tags },
+                });
+                if matches_conditions(rule, &ctx)? {
+                    hits.push(hit_from_rule(
+                        rule,
+                        vec![element.id.clone()],
+                        render_template(rule.evidence.template.as_deref(), &ctx),
+                        &ctx,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(hits)
+}
+
+fn matches_element(rule: &RuleDef, element: &crate::canonical::CanonicalElement) -> bool {
+    let mut types = rule.r#match.element_types.clone();
+    if let Some(t) = &rule.r#match.element_type {
+        types.push(t.clone());
+    }
+    if types.is_empty() {
+        return true;
+    }
+    types
+        .iter()
+        .any(|t| t == &element.type_name || element.subtype.as_deref() == Some(t.as_str()))
+}
+
+fn matches_conditions(rule: &RuleDef, ctx: &Value) -> Result<bool, String> {
+    for cond in &rule.conditions.all {
+        if !eval_bool(&cond.expr, ctx).map_err(|e| e.to_string())? {
+            return Ok(false);
+        }
+    }
+    if !rule.conditions.any.is_empty() {
+        let mut any = false;
+        for cond in &rule.conditions.any {
+            if eval_bool(&cond.expr, ctx).map_err(|e| e.to_string())? {
+                any = true;
+                break;
+            }
+        }
+        if !any {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn hit_from_rule(
+    rule: &RuleDef,
+    affected: Vec<String>,
+    evidence_text: String,
+    ctx: &Value,
+) -> CandidateHit {
+    let fingerprint = fingerprint(&rule.id, &rule.version, &affected);
+    let title = rule
+        .threat
+        .title
+        .clone()
+        .or_else(|| rule.name.clone())
+        .unwrap_or_else(|| rule.id.clone());
+    CandidateHit {
+        rule_id: rule.id.clone(),
+        rule_version: rule.version.clone(),
+        library_id: rule.threat.library_id.clone(),
+        title,
+        severity: rule.threat.severity.clone(),
+        confidence: 0.85,
+        fingerprint,
+        affected_element_ids: affected,
+        evidence: json!({ "text": evidence_text }),
+        recommendations: rule
+            .recommendations
+            .iter()
+            .map(RuleRecommendation::as_text)
+            .collect(),
+        explanation: json!({
+            "rule_id": rule.id,
+            "rule_version": rule.version,
+            "conditions": rule.conditions,
+            "context": ctx,
+            "stride": rule.threat.stride,
+        }),
+    }
+}
+
+pub fn fingerprint(rule_id: &str, version: &str, affected: &[String]) -> String {
+    let mut ids = affected.to_vec();
+    ids.sort();
+    let raw = format!("{rule_id}|{version}|{}", ids.join(","));
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+fn render_template(template: Option<&str>, ctx: &Value) -> String {
+    let Some(mut text) = template.map(str::to_string) else {
+        return "Rule matched.".to_string();
+    };
+    if let Some(element) = ctx.get("element") {
+        if let Some(name) = element.get("name").and_then(Value::as_str) {
+            text = text.replace("{{element.name}}", name);
+        }
+    }
+    if let Some(flow) = ctx.get("flow") {
+        if let Some(id) = flow.get("id").and_then(Value::as_str) {
+            text = text.replace("{{flow.id}}", id);
+        }
+        if let Some(protocol) = flow.get("protocol").and_then(Value::as_str) {
+            text = text.replace("{{flow.protocol}}", protocol);
+        }
+    }
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_model_produces_missing_auth_candidate() {
+        let yaml = include_str!("../../examples/example-threat-model.yaml");
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rules = builtin_rules();
+        let hits = analyze_model(&model, &rules).unwrap();
+        assert!(
+            hits.iter()
+                .any(|h| h.rule_id == "api.missing-authentication"),
+            "expected missing-authentication hit, got {hits:?}"
+        );
+    }
+
+    #[test]
+    fn negative_authenticated_api_does_not_match() {
+        let mut model =
+            CanonicalModel::from_yaml(include_str!("../../examples/example-threat-model.yaml"))
+                .unwrap();
+        for el in &mut model.elements {
+            if el.id == "api" {
+                el.properties =
+                    json!({"internet_exposed": true, "authentication": {"required": true}});
+            }
+        }
+        let rule = parse_rule(include_str!(
+            "../../rules/example-api-missing-authentication.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+}

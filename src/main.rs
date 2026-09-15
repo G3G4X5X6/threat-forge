@@ -1,0 +1,241 @@
+use std::path::PathBuf;
+
+use clap::{Parser, Subcommand};
+
+use threat_modeling::application;
+use threat_modeling::config::AppConfig;
+use threat_modeling::db;
+use threat_modeling::engines::rule::{builtin_rules, parse_rule};
+use threat_modeling::engines::{analyze_with_rules, validate};
+use threat_modeling::state::AppState;
+
+#[derive(Parser)]
+#[command(name = "threat-modeling", about = "Threat Modeling Platform")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    Server {
+        #[arg(long, env = "THREAT_MODEL_BIND")]
+        bind: Option<String>,
+        #[arg(long, env = "THREAT_MODEL_HOME")]
+        data_dir: Option<PathBuf>,
+        #[arg(long)]
+        dev: bool,
+    },
+    Migrate {
+        #[arg(long, env = "THREAT_MODEL_HOME")]
+        data_dir: Option<PathBuf>,
+    },
+    Validate {
+        #[arg(long)]
+        model: PathBuf,
+    },
+    Analyze {
+        #[arg(long)]
+        model: PathBuf,
+    },
+    Import {
+        #[arg(long)]
+        file: PathBuf,
+    },
+    Export {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    Report {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long, default_value = "technical")]
+        kind: String,
+    },
+    #[command(subcommand)]
+    Rule(RuleCmd),
+    Backup {
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, env = "THREAT_MODEL_HOME")]
+        data_dir: Option<PathBuf>,
+    },
+    Restore {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, env = "THREAT_MODEL_HOME")]
+        data_dir: Option<PathBuf>,
+    },
+    Plugin {
+        #[arg(long, default_value = "list")]
+        action: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum RuleCmd {
+    Test {
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    Simulate {
+        #[arg(long)]
+        model: PathBuf,
+        #[arg(long)]
+        rule: PathBuf,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "threat_modeling=info,tower_http=info".into()),
+        )
+        .init();
+
+    if let Err(err) = run().await {
+        eprintln!("{err}");
+        std::process::exit(3);
+    }
+}
+
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::Server {
+            bind,
+            data_dir,
+            dev,
+        } => {
+            let config = AppConfig::load(bind, data_dir, dev);
+            let pool = db::connect(&config).await?;
+            let state = AppState::new(pool, config.clone());
+            application::spawn_workers(state.clone());
+            let app = threat_modeling::api::router(state);
+            let listener = tokio::net::TcpListener::bind(&config.bind).await?;
+            tracing::info!("listening on http://{}", config.bind);
+            axum::serve(listener, app).await?;
+        }
+        Commands::Migrate { data_dir } => {
+            let config = AppConfig::load(None, data_dir, false);
+            db::connect(&config).await?;
+            println!("migrations applied");
+        }
+        Commands::Validate { model } => {
+            let text = std::fs::read_to_string(&model)?;
+            let (issues, _) = application::file_analyze(&text)?;
+            for issue in &issues {
+                println!("{} {}: {}", issue.level, issue.code, issue.message);
+            }
+            if threat_modeling::engines::validation::has_errors(&issues) {
+                std::process::exit(2);
+            }
+        }
+        Commands::Analyze { model } => {
+            let text = std::fs::read_to_string(&model)?;
+            let (issues, hits) = application::file_analyze(&text)?;
+            if threat_modeling::engines::validation::has_errors(&issues) {
+                for issue in issues {
+                    eprintln!("{} {}: {}", issue.level, issue.code, issue.message);
+                }
+                std::process::exit(2);
+            }
+            for hit in &hits {
+                println!("{} [{}] {}", hit.severity, hit.rule_id, hit.title);
+            }
+            if hits.is_empty() {
+                std::process::exit(0);
+            } else {
+                std::process::exit(1);
+            }
+        }
+        Commands::Import { file } => {
+            let text = std::fs::read_to_string(&file)?;
+            let (issues, _) = application::file_analyze(&text)?;
+            if threat_modeling::engines::validation::has_errors(&issues) {
+                std::process::exit(2);
+            }
+            println!("canonical model parsed successfully");
+        }
+        Commands::Export { model, out } => {
+            std::fs::copy(&model, &out)?;
+            println!("copied {}", out.display());
+        }
+        Commands::Report { model, kind } => {
+            let text = std::fs::read_to_string(&model)?;
+            let parsed = if text.trim_start().starts_with('{') {
+                threat_modeling::canonical::CanonicalModel::from_json(&text)?
+            } else {
+                threat_modeling::canonical::CanonicalModel::from_yaml(&text)?
+            };
+            let body = if kind == "executive" {
+                threat_modeling::engines::report::render_executive(
+                    &parsed,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )?
+            } else {
+                threat_modeling::engines::report::render_technical(
+                    &parsed,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    None,
+                )?
+            };
+            println!("{body}");
+        }
+        Commands::Rule(RuleCmd::Test { path }) => {
+            let rules = if let Some(path) = path {
+                let yaml = std::fs::read_to_string(path)?;
+                vec![parse_rule(&yaml)?]
+            } else {
+                builtin_rules()
+            };
+            println!("{} rules parsed", rules.len());
+        }
+        Commands::Rule(RuleCmd::Simulate { model, rule }) => {
+            let text = std::fs::read_to_string(model)?;
+            let parsed = threat_modeling::canonical::CanonicalModel::from_yaml(&text)
+                .or_else(|_| threat_modeling::canonical::CanonicalModel::from_json(&text))?;
+            let issues = validate(&parsed);
+            if threat_modeling::engines::validation::has_errors(&issues) {
+                std::process::exit(2);
+            }
+            let yaml = std::fs::read_to_string(rule)?;
+            let def = parse_rule(&yaml)?;
+            let hits = analyze_with_rules(&parsed, &[def]).map_err(|e| e.to_string())?;
+            println!("{} hits (read-only simulation)", hits.len());
+            for hit in hits {
+                println!("{} {}", hit.rule_id, hit.title);
+            }
+        }
+        Commands::Backup { out, data_dir } => {
+            let config = AppConfig::load(None, data_dir, false);
+            let src = config.data_dir.join("data").join("threat-model.db");
+            db::sqlite_backup(&src, &out).await?;
+            println!("backup written to {}", out.display());
+        }
+        Commands::Restore { file, data_dir } => {
+            let config = AppConfig::load(None, data_dir, false);
+            config.ensure_dirs()?;
+            let dest = config.data_dir.join("data").join("threat-model.db");
+            db::sqlite_backup(&file, &dest).await?;
+            println!("restored to {}", dest.display());
+        }
+        Commands::Plugin { action } => {
+            println!(
+                "plugin runtime is deny-by-default ({action}); WASM execution is not enabled in MVP"
+            );
+        }
+    }
+    Ok(())
+}

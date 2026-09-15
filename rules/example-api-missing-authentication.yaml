@@ -5,6 +5,7 @@ scope:
   primary: api_endpoint
 match:
   element_type: api_endpoint
+  element_types: [api_endpoint, process, service, microservice, application]
 conditions:
   all:
     - expr: element.internet_exposed == true
@@ -12,6 +13,7 @@ conditions:
 threat:
   library_id: missing-authentication
   severity: high
+  stride: spoofing
 evidence:
   template: "{{element.name}} is internet exposed and authentication is not required."
 recommendations:

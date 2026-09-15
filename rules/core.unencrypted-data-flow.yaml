@@ -1,0 +1,19 @@
+id: core.unencrypted-data-flow
+version: 1.0.0
+name: Unencrypted Data Flow
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: flow.encryption.enabled == false
+threat:
+  library_id: missing-encryption
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "Data flow {{flow.id}} does not enable encryption."
+recommendations:
+  - control_id: encrypt-in-transit
+tags: [core, encryption]

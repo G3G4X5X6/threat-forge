@@ -1,0 +1,205 @@
+export type AuthUser = {
+  id: string;
+  organization_id: string;
+  email: string;
+  display_name: string;
+  role: string;
+  permissions: string[];
+};
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function token(): string | null {
+  return localStorage.getItem("tm_token");
+}
+
+export function setToken(value: string | null) {
+  if (value) localStorage.setItem("tm_token", value);
+  else localStorage.removeItem("tm_token");
+}
+
+export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
+  }
+  const t = token();
+  if (t) headers.set("authorization", `Bearer ${t}`);
+  const res = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+  if (res.status === 204) return undefined as T;
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : {};
+  if (!res.ok) {
+    throw new ApiError(
+      res.status,
+      data?.error?.code ?? "ERROR",
+      data?.error?.message ?? res.statusText,
+    );
+  }
+  return data as T;
+}
+
+export const client = {
+  setupStatus: () => api<{ complete: boolean }>("/setup/status"),
+  setup: (body: object) => api<{ token: string; user: AuthUser }>("/setup", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: object) => api<{ token: string; user: AuthUser }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  logout: () => api<void>("/auth/logout", { method: "POST" }),
+  me: () => api<AuthUser>("/auth/me"),
+  projects: () => api<Array<Record<string, unknown>>>("/projects"),
+  createProject: (body: object) => api<Record<string, string>>("/projects", { method: "POST", body: JSON.stringify(body) }),
+  models: (projectId: string) => api<Array<Record<string, unknown>>>(`/projects/${projectId}/threat-models`),
+  createModel: (projectId: string, body: object) =>
+    api<Record<string, string>>(`/projects/${projectId}/threat-models`, { method: "POST", body: JSON.stringify(body) }),
+  model: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}`),
+  architecture: (id: string) => api<Architecture>(`/threat-models/${id}/architecture`),
+  saveArchitecture: (id: string, body: ArchitectureWrite) =>
+    api<Architecture>(`/threat-models/${id}/architecture`, { method: "PUT", body: JSON.stringify(body) }),
+  validate: (id: string) => api<{ issues: Issue[] }>(`/threat-models/${id}/validate`, { method: "POST", body: "{}" }),
+  analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
+  candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
+  threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
+  risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
+  controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
+  findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
+  evidence: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/evidence`),
+  accept: (id: string) => api<Candidate>(`/candidates/${id}/accept`, { method: "POST", body: "{}" }),
+  reject: (id: string, reason: string) =>
+    api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
+  suppress: (id: string, reason: string) =>
+    api<Candidate>(`/candidates/${id}/suppress`, { method: "POST", body: JSON.stringify({ reason }) }),
+  overrideRisk: (id: string, body: object) =>
+    api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
+  treatRisk: (id: string, strategy: string) =>
+    api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify({ strategy }) }),
+  verifyControl: (id: string, result: string) =>
+    api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify({ result }) }),
+  report: (modelId: string, kind: string) =>
+    api<Record<string, string>>(`/threat-models/${modelId}/reports`, { method: "POST", body: JSON.stringify({ kind }) }),
+  importModel: (id: string, content: string) =>
+    api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
+  lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
+  unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
+  audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
+};
+
+export type Issue = { level: string; code: string; message: string; path?: string };
+export type Candidate = {
+  id: string;
+  title: string;
+  status: string;
+  severity: string;
+  rule_id: string;
+  evidence_json: string;
+  explanation_json: string;
+  affected_element_ids_json: string;
+};
+
+export type Architecture = {
+  elements: Array<{
+    id: string;
+    type: string;
+    subtype?: string | null;
+    name: string;
+    description?: string | null;
+    position_x: number;
+    position_y: number;
+    width: number;
+    height: number;
+    tags_json: string;
+    properties_json: string;
+  }>;
+  flows: Array<{
+    id: string;
+    source_id: string;
+    target_id: string;
+    name?: string | null;
+    protocol?: string | null;
+    authentication_json: string;
+    encryption_json: string;
+    properties_json: string;
+  }>;
+  boundaries: Array<{
+    id: string;
+    name: string;
+    parent_id?: string | null;
+    position_x: number;
+    position_y: number;
+    width: number;
+    height: number;
+  }>;
+  memberships: Array<{ boundary_id: string; element_id: string }>;
+};
+
+export type ArchitectureWrite = {
+  elements: Array<{
+    id?: string;
+    type: string;
+    subtype?: string;
+    name: string;
+    description?: string;
+    position?: { x: number; y: number };
+    size?: { width: number; height: number };
+    properties?: unknown;
+  }>;
+  flows: Array<{
+    id?: string;
+    source_id: string;
+    target_id: string;
+    name?: string;
+    protocol?: string;
+    authentication?: unknown;
+    encryption?: unknown;
+    properties?: unknown;
+  }>;
+  boundaries: Array<{
+    id?: string;
+    name: string;
+    parent_id?: string | null;
+    position?: { x: number; y: number };
+    size?: { width: number; height: number };
+  }>;
+};
+
+export function toWrite(arch: Architecture): ArchitectureWrite {
+  return {
+    elements: arch.elements.map((el) => ({
+      id: el.id,
+      type: el.type,
+      subtype: el.subtype ?? undefined,
+      name: el.name,
+      description: el.description ?? undefined,
+      position: { x: el.position_x, y: el.position_y },
+      size: { width: el.width, height: el.height },
+      properties: JSON.parse(el.properties_json || "{}"),
+    })),
+    flows: arch.flows.map((f) => ({
+      id: f.id,
+      source_id: f.source_id,
+      target_id: f.target_id,
+      name: f.name ?? undefined,
+      protocol: f.protocol ?? undefined,
+      authentication: JSON.parse(f.authentication_json || "{}"),
+      encryption: JSON.parse(f.encryption_json || "{}"),
+      properties: JSON.parse(f.properties_json || "{}"),
+    })),
+    boundaries: arch.boundaries.map((b) => ({
+      id: b.id,
+      name: b.name,
+      parent_id: b.parent_id,
+      position: { x: b.position_x, y: b.position_y },
+      size: { width: b.width, height: b.height },
+    })),
+  };
+}

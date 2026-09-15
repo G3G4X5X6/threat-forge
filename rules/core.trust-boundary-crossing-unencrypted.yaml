@@ -1,0 +1,20 @@
+id: core.trust-boundary-crossing-unencrypted
+version: 1.0.0
+name: Trust Boundary Crossing Without Encryption
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: flow.properties.crosses_trust_boundary == true
+    - expr: flow.encryption.enabled == false
+threat:
+  library_id: boundary-crossing-unencrypted
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "Flow {{flow.id}} crosses a trust boundary without encryption."
+recommendations:
+  - control_id: encrypt-in-transit
+tags: [core, boundary, encryption]
