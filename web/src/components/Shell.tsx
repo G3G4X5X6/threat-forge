@@ -29,6 +29,16 @@ export default function Shell({
         </Link>
         {title && <strong>{title}</strong>}
         <div className="grow" />
+        {user && (
+          <Link to="/projects" className="kicker">
+            Projects
+          </Link>
+        )}
+        {user && (
+          <Link to="/admin" className="kicker">
+            Admin
+          </Link>
+        )}
         {actions}
         {user && (
           <DropdownMenu.Root>

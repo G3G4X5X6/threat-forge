@@ -86,14 +86,37 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
     .bind(&ts)
     .execute(pool)
     .await?;
+    for (id, pack_id, name) in [
+        ("pack-web", "web", "Web application"),
+        ("pack-api", "api", "API"),
+        ("pack-cloud", "cloud", "Cloud native"),
+        ("pack-container", "container", "Container / Kubernetes"),
+    ] {
+        sqlx::query(
+            "INSERT OR IGNORE INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
+             VALUES (?, NULL, ?, ?, '1.0.0', 'published', 1, ?)",
+        )
+        .bind(id)
+        .bind(pack_id)
+        .bind(name)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+    }
 
     for rule in builtin_rules() {
         let yaml = serde_yaml::to_string(&rule).unwrap_or_default();
+        let pack = rule.id.split('.').next().unwrap_or("core");
+        let pack = match pack {
+            "web" | "api" | "cloud" | "container" | "stride" | "core" => pack,
+            _ => "core",
+        };
         sqlx::query(
             "INSERT OR IGNORE INTO rule_versions (id, organization_id, pack_id, rule_id, version, name, status, yaml_text, created_at)
-             VALUES (?, NULL, 'core', ?, ?, ?, 'published', ?, ?)",
+             VALUES (?, NULL, ?, ?, ?, ?, 'published', ?, ?)",
         )
         .bind(new_id())
+        .bind(pack)
         .bind(&rule.id)
         .bind(&rule.version)
         .bind(rule.name.as_deref().unwrap_or(&rule.id))
@@ -128,6 +151,25 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "high",
             "information-disclosure",
         ),
+        (
+            "missing-csrf-protection",
+            "Missing CSRF Protection",
+            "medium",
+            "tampering",
+        ),
+        (
+            "public-data-store",
+            "Public Data Store",
+            "high",
+            "information-disclosure",
+        ),
+        (
+            "privileged-workload",
+            "Privileged Container Workload",
+            "high",
+            "elevation-of-privilege",
+        ),
+        ("mass-assignment", "Mass Assignment", "medium", "tampering"),
     ];
     for (library_id, name, severity, stride) in library {
         sqlx::query(
@@ -154,6 +196,26 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "encrypt-in-transit",
             "Encrypt Data in Transit",
             "Use TLS or equivalent for all trust-boundary crossings.",
+        ),
+        (
+            "csrf-protection",
+            "CSRF Protection",
+            "Require anti-CSRF tokens on cookie-authenticated browser endpoints.",
+        ),
+        (
+            "private-data-store",
+            "Private Data Store",
+            "Do not expose data stores on public networks.",
+        ),
+        (
+            "non-privileged-workload",
+            "Non-privileged Workload",
+            "Run containers without privileged mode or host namespace access.",
+        ),
+        (
+            "allowlist-mass-assignment",
+            "Allowlist Mass Assignment",
+            "Bind only an explicit allowlist of request fields onto domain objects.",
         ),
     ];
     for (control_id, name, description) in controls {

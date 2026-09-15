@@ -1,0 +1,20 @@
+id: api.mass-assignment
+version: 1.0.0
+name: Mass Assignment on API Surface
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.mass_assignment == true
+threat:
+  library_id: missing-authentication
+  severity: medium
+  stride: tampering
+evidence:
+  template: "{{element.name}} accepts unbound object graphs from internet callers."
+recommendations:
+  - control_id: authentication-required
+tags: [api, mass-assignment]

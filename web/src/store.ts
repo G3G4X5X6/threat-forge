@@ -8,6 +8,10 @@ export type WorkspaceTab =
   | "risks"
   | "controls"
   | "findings"
+  | "remediation"
+  | "runs"
+  | "revisions"
+  | "libraries"
   | "reports"
   | "audit";
 

@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use sqlx::SqlitePool;
 use utoipa::ToSchema;
 
+pub mod v1;
+
 use crate::auth::{generate_session_token, hash_password, hash_token, verify_password};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
@@ -324,8 +326,10 @@ pub async fn ctx_from_token(pool: &SqlitePool, token: &str) -> AppResult<TenantC
     )
     .bind(&token_hash)
     .fetch_optional(pool)
-    .await?
-    .ok_or(AppError::Unauthorized)?;
+    .await?;
+    let Some(row) = row else {
+        return v1::ctx_from_api_token(pool, token).await;
+    };
     if row.2 < now() {
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
             .bind(&token_hash)
@@ -377,12 +381,53 @@ pub async fn load_auth_user(pool: &SqlitePool, user_id: &str) -> AppResult<AuthU
     })
 }
 
+pub async fn on_project(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    project_id: &str,
+    permission: Permission,
+) -> AppResult<()> {
+    if ctx.has(permission) {
+        return Ok(());
+    }
+    let granted: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_members pm
+         JOIN projects p ON p.id = pm.project_id
+         JOIN role_permissions rp ON rp.role_id = pm.role_id
+         JOIN permissions perm ON perm.id = rp.permission_id
+         WHERE pm.project_id=? AND pm.user_id=? AND p.organization_id=?
+           AND (perm.key=? OR perm.key='admin.*')",
+    )
+    .bind(project_id)
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .bind(permission.key())
+    .fetch_one(pool)
+    .await?;
+    if granted > 0 {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
 pub async fn list_projects(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Project>> {
-    ctx.require(Permission::ProjectRead)?;
+    if ctx.has(Permission::ProjectRead) {
+        return Ok(sqlx::query_as::<_, Project>(
+            "SELECT * FROM projects WHERE organization_id = ? ORDER BY created_at DESC",
+        )
+        .bind(&ctx.organization_id)
+        .fetch_all(pool)
+        .await?);
+    }
     Ok(sqlx::query_as::<_, Project>(
-        "SELECT * FROM projects WHERE organization_id = ? ORDER BY created_at DESC",
+        "SELECT p.* FROM projects p
+         JOIN project_members pm ON pm.project_id = p.id
+         WHERE p.organization_id=? AND pm.user_id=?
+         ORDER BY p.created_at DESC",
     )
     .bind(&ctx.organization_id)
+    .bind(&ctx.user_id)
     .fetch_all(pool)
     .await?)
 }
@@ -429,13 +474,15 @@ pub async fn create_project(
 }
 
 pub async fn get_project(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Project> {
-    ctx.require(Permission::ProjectRead)?;
-    sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ? AND organization_id = ?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("project".into()))
+    let project =
+        sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ? AND organization_id = ?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("project".into()))?;
+    on_project(pool, ctx, id, Permission::ProjectRead).await?;
+    Ok(project)
 }
 
 pub async fn list_models(
@@ -443,8 +490,8 @@ pub async fn list_models(
     ctx: &TenantCtx,
     project_id: &str,
 ) -> AppResult<Vec<ThreatModel>> {
-    let _ = get_project(pool, ctx, project_id).await?;
-    ctx.require(Permission::ModelRead)?;
+    let project = get_project(pool, ctx, project_id).await?;
+    on_project(pool, ctx, &project.id, Permission::ModelRead).await?;
     Ok(sqlx::query_as::<_, ThreatModel>(
         "SELECT * FROM threat_models WHERE project_id = ? AND organization_id = ? ORDER BY created_at DESC",
     )
@@ -460,8 +507,8 @@ pub async fn create_model(
     project_id: &str,
     req: CreateModel,
 ) -> AppResult<ThreatModel> {
-    let _ = get_project(pool, ctx, project_id).await?;
-    ctx.require(Permission::ModelWrite)?;
+    let project = get_project(pool, ctx, project_id).await?;
+    on_project(pool, ctx, &project.id, Permission::ModelWrite).await?;
     let id = new_id();
     let ts = now();
     let tags = serde_json::to_string(&req.tags.unwrap_or_default())?;
@@ -496,15 +543,25 @@ pub async fn create_model(
 }
 
 pub async fn get_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<ThreatModel> {
-    ctx.require(Permission::ModelRead)?;
-    sqlx::query_as::<_, ThreatModel>(
+    get_model_for(pool, ctx, id, Permission::ModelRead).await
+}
+
+pub async fn get_model_for(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    permission: Permission,
+) -> AppResult<ThreatModel> {
+    let model = sqlx::query_as::<_, ThreatModel>(
         "SELECT * FROM threat_models WHERE id = ? AND organization_id = ?",
     )
     .bind(id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("threat model".into()))
+    .ok_or_else(|| AppError::NotFound("threat model".into()))?;
+    on_project(pool, ctx, &model.project_id, permission).await?;
+    Ok(model)
 }
 
 pub async fn patch_model(
@@ -513,8 +570,7 @@ pub async fn patch_model(
     id: &str,
     req: PatchModel,
 ) -> AppResult<ThreatModel> {
-    ctx.require(Permission::ModelWrite)?;
-    let current = get_model(pool, ctx, id).await?;
+    let current = get_model_for(pool, ctx, id, Permission::ModelWrite).await?;
     let name = req.name.unwrap_or(current.name);
     let description = req.description.or(current.description);
     let environment = req.environment.or(current.environment);
@@ -546,7 +602,7 @@ pub async fn set_lock(
     id: &str,
     locked: bool,
 ) -> AppResult<ThreatModel> {
-    ctx.require(Permission::ModelLock)?;
+    let _ = get_model_for(pool, ctx, id, Permission::ModelLock).await?;
     sqlx::query("UPDATE threat_models SET architecture_locked=?, updated_at=? WHERE id=? AND organization_id=?")
         .bind(if locked { 1 } else { 0 })
         .bind(now())
@@ -618,8 +674,7 @@ pub async fn put_architecture(
     model_id: &str,
     body: ArchitectureWrite,
 ) -> AppResult<Architecture> {
-    ctx.require(Permission::ModelWrite)?;
-    let model = get_model(pool, ctx, model_id).await?;
+    let model = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
     if model.architecture_locked {
         return Err(AppError::Locked);
     }
@@ -817,8 +872,7 @@ pub async fn enqueue_analysis(
     model_id: &str,
     wait: bool,
 ) -> AppResult<AnalysisRun> {
-    ctx.require(Permission::AnalysisRun)?;
-    let _ = get_model(&state.pool, ctx, model_id).await?;
+    let _ = get_model_for(&state.pool, ctx, model_id, Permission::AnalysisRun).await?;
     let run_id = new_id();
     let payload = json!({"model_id": model_id, "analysis_run_id": run_id, "organization_id": ctx.organization_id, "user_id": ctx.user_id});
     let job = crate::jobs::enqueue(
@@ -990,8 +1044,8 @@ pub async fn review_candidate(
     action: &str,
     body: ReviewAction,
 ) -> AppResult<ThreatCandidate> {
-    ctx.require(Permission::ThreatReview)?;
     let candidate = get_candidate(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
     if candidate.status != "candidate" {
         return Err(AppError::Conflict("candidate already reviewed".into()));
     }
@@ -1103,7 +1157,10 @@ async fn materialize_threat(
     .execute(pool)
     .await?;
 
-    let (l, i, s) = risk_engine::from_severity(&candidate.severity);
+    let (l, i, s) = {
+        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+        risk_engine::from_severity_with(&def, &candidate.severity)
+    };
     let risk_id = new_id();
     sqlx::query(
         "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
@@ -1126,17 +1183,31 @@ async fn materialize_threat(
     .execute(pool)
     .await?;
 
+    let finding_id = new_id();
     sqlx::query(
         "INSERT INTO findings (id, organization_id, model_id, threat_id, risk_id, title, status, severity, source, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 'accepted_candidate', ?, ?)",
     )
-    .bind(new_id())
+    .bind(&finding_id)
     .bind(&ctx.organization_id)
     .bind(&candidate.model_id)
     .bind(&threat_id)
     .bind(&risk_id)
     .bind(&candidate.title)
     .bind(&candidate.severity)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO remediation_tasks (id, organization_id, finding_id, title, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'open', ?, ?)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(&finding_id)
+    .bind(format!("Remediate {}", candidate.title))
     .bind(&ts)
     .bind(&ts)
     .execute(pool)
@@ -1679,7 +1750,7 @@ pub async fn list_rule_packs(pool: &SqlitePool) -> AppResult<Vec<crate::domain::
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn audit(
+pub(crate) async fn audit(
     pool: &SqlitePool,
     org: Option<&str>,
     actor: Option<&str>,

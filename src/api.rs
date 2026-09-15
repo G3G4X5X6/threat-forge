@@ -4,7 +4,7 @@ use axum::extract::{FromRequestParts, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use tokio_stream::wrappers::BroadcastStream;
@@ -42,6 +42,17 @@ const SESSION_COOKIE: &str = "tm_session";
         analyze_model,
         list_candidates,
         accept_candidate,
+        dashboard,
+        list_tokens,
+        create_token,
+        list_templates,
+        list_plugins,
+        list_revisions,
+        list_snapshots,
+        create_snapshot,
+        list_remediation,
+        list_roles,
+        list_risk_models,
         openapi,
         job_events
     ),
@@ -87,7 +98,46 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
         )
-        .route("/threat-models/{id}/reports", post(create_report))
+        .route("/audit-events", get(list_audit))
+        .route("/rule-packs", get(list_rule_packs))
+        .route("/dashboard", get(dashboard))
+        .route("/users", get(list_users).post(invite_user))
+        .route("/teams", get(list_teams).post(create_team))
+        .route("/roles", get(list_roles).post(create_role))
+        .route("/permissions", get(list_permissions))
+        .route(
+            "/risk-models",
+            get(list_risk_models).post(create_risk_model),
+        )
+        .route(
+            "/projects/{id}/members",
+            get(list_project_members).post(add_project_member),
+        )
+        .route("/teams/{id}/members", post(add_team_member))
+        .route("/api-tokens", get(list_tokens).post(create_token))
+        .route("/api-tokens/{id}", delete(revoke_token))
+        .route("/libraries", get(list_libraries))
+        .route("/control-catalog", get(list_control_catalog))
+        .route("/templates", get(list_templates))
+        .route("/plugins", get(list_plugins))
+        .route("/threat-models/{id}/revisions", get(list_revisions))
+        .route(
+            "/threat-models/{id}/snapshots",
+            get(list_snapshots).post(create_snapshot),
+        )
+        .route("/threat-models/{id}/diff", get(diff_revisions))
+        .route("/threat-models/{id}/transition", post(transition_model))
+        .route(
+            "/threat-models/{id}/remediation",
+            get(list_remediation).post(create_remediation),
+        )
+        .route("/threat-models/{id}/apply-template", post(apply_template))
+        .route(
+            "/threat-models/{id}/reports",
+            get(list_reports).post(create_report),
+        )
+        .route("/snapshots/{id}/restore", post(restore_snapshot))
+        .route("/remediation/{id}", axum::routing::patch(patch_remediation))
         .route("/threat-models/{id}/export", get(export_model))
         .route("/threat-models/{id}/import", post(import_model))
         .route("/candidates/{id}/accept", post(accept_candidate))
@@ -100,9 +150,7 @@ pub fn router(state: AppState) -> Router {
         .route("/analysis-runs/{id}/events", get(analysis_events))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/events", get(job_events))
-        .route("/reports/{id}", get(get_report))
-        .route("/audit-events", get(list_audit))
-        .route("/rule-packs", get(list_rule_packs));
+        .route("/reports/{id}", get(get_report));
 
     api = api.layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
 
@@ -739,4 +787,347 @@ async fn list_rule_packs(
     Ok(Json(serde_json::to_value(
         application::list_rule_packs(&state.pool).await?,
     )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/dashboard")]
+async fn dashboard(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::dashboard(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn list_users(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_users(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn invite_user(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::InviteUser>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::invite_user(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn list_teams(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_teams(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn create_team(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateTeam>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_team(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn add_team_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::AddTeamMember>,
+) -> AppResult<StatusCode> {
+    application::v1::add_team_member(&state.pool, &ctx, &id, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/api-tokens")]
+async fn list_tokens(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_tokens(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/api-tokens")]
+async fn create_token(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateToken>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_token(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn revoke_token(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::v1::revoke_token(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_libraries(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_libraries(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn list_control_catalog(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_control_catalog(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/templates")]
+async fn list_templates(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_templates(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/plugins")]
+async fn list_plugins(Auth(_ctx): Auth) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(application::v1::list_plugins())?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/revisions")]
+async fn list_revisions(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_revisions(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/snapshots")]
+async fn list_snapshots(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_snapshots(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/snapshots")]
+async fn create_snapshot(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::CreateSnapshot>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_snapshot(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+#[derive(Deserialize)]
+struct DiffQuery {
+    from: String,
+    to: String,
+}
+
+async fn diff_revisions(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<DiffQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::diff_revisions(&state.pool, &ctx, &id, &q.from, &q.to).await?,
+    )?))
+}
+
+async fn transition_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::TransitionModel>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::transition_model(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/remediation")]
+async fn list_remediation(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_remediation(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_remediation(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::CreateRemediation>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_remediation(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn patch_remediation(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::PatchRemediation>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::patch_remediation(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[derive(Deserialize)]
+struct ApplyTemplate {
+    template_id: String,
+}
+
+async fn apply_template(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ApplyTemplate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::apply_template(&state.pool, &ctx, &id, &body.template_id).await?,
+    )?))
+}
+
+async fn restore_snapshot(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::restore_snapshot(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_reports(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_reports(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/roles")]
+async fn list_roles(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_roles(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn create_role(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateRole>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_role(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn list_permissions(Auth(ctx): Auth) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_permissions(&ctx)?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/risk-models")]
+async fn list_risk_models(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_risk_models(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn create_risk_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateRiskModel>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_risk_model(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn list_project_members(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_project_members(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn add_project_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::AddProjectMember>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::add_project_member(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
 }

@@ -377,6 +377,110 @@ pub struct RulePack {
     pub status: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Team {
+    pub id: String,
+    pub organization_id: String,
+    pub name: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ApiToken {
+    pub id: String,
+    pub organization_id: String,
+    pub user_id: String,
+    pub name: String,
+    pub scopes_json: String,
+    pub expires_at: Option<String>,
+    pub last_used_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelRevision {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub revision_number: i64,
+    pub summary: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelSnapshot {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub revision_id: String,
+    pub name: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RemediationTask {
+    pub id: String,
+    pub organization_id: String,
+    pub finding_id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    pub due_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelTemplate {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub profile: Option<String>,
+    pub architecture_json: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct Dashboard {
+    pub projects: i64,
+    pub models: i64,
+    pub open_candidates: i64,
+    pub open_risks: i64,
+    pub open_findings: i64,
+    pub open_remediation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Role {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_system: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RiskModel {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub name: String,
+    pub version: String,
+    pub definition_json: String,
+    pub is_default: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ProjectMember {
+    pub project_id: String,
+    pub user_id: String,
+    pub role_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Permission {
     ProjectRead,

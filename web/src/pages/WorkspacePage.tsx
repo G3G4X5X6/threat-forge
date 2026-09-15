@@ -8,7 +8,7 @@ import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, prettyStatus } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
 const TABS: { id: WorkspaceTab; label: string }[] = [
@@ -19,6 +19,10 @@ const TABS: { id: WorkspaceTab; label: string }[] = [
   { id: "risks", label: "Risks" },
   { id: "controls", label: "Controls" },
   { id: "findings", label: "Findings" },
+  { id: "remediation", label: "Remediation" },
+  { id: "runs", label: "Runs" },
+  { id: "revisions", label: "Revisions" },
+  { id: "libraries", label: "Libraries" },
   { id: "reports", label: "Reports" },
   { id: "audit", label: "Audit" },
 ];
@@ -65,6 +69,24 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const applyTemplate = useMutation({
+    mutationFn: () => client.applyTemplate(modelId, "tmpl-rest-api"),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      toast("REST API template applied");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const step = nextTransition(String(model.data?.status ?? "draft"));
+  const transition = useMutation({
+    mutationFn: (status: string) => client.transition(modelId, status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      toast("Model status updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   const locked = Boolean(model.data?.architecture_locked);
   const analyzeRun = analyze.mutate;
@@ -94,6 +116,17 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           <Tip label="Open command palette (⌘K)">
             <button className="btn" onClick={() => setCommandOpen(true)}>
               Commands
+            </button>
+          </Tip>
+          <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
+          {step && (
+            <button className="btn" onClick={() => transition.mutate(step.next)} disabled={transition.isPending}>
+              {step.label}
+            </button>
+          )}
+          <Tip label="Apply the built-in REST API template">
+            <button className="btn" onClick={() => applyTemplate.mutate()} disabled={applyTemplate.isPending}>
+              Apply template
             </button>
           </Tip>
           <Tip label="Import the sample DFD">
@@ -165,6 +198,23 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               loader={client.findings}
               empty="Findings are created from accepted threats."
             />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="remediation">
+            <Remediation modelId={modelId} />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="runs">
+            <RecordTable
+              modelId={modelId}
+              queryKey="runs"
+              loader={client.runs}
+              empty="Run Analyze to create an analysis history."
+            />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="revisions">
+            <Revisions modelId={modelId} />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="libraries">
+            <Libraries />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="reports">
             <Reports modelId={modelId} />
@@ -395,6 +445,7 @@ function Risks({ modelId }: { modelId: string }) {
   }
   return (
     <div className="page">
+      <RiskMatrix items={q.data ?? []} />
       {q.isLoading && <div className="busy">Loading risks…</div>}
       {!q.isLoading && (q.data ?? []).length === 0 && (
         <div className="empty">No risks yet. Accept a candidate to create a scored risk.</div>
@@ -480,11 +531,16 @@ function Controls({ modelId }: { modelId: string }) {
 }
 
 function Reports({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
   const [kind, setKind] = useState("technical");
   const toast = useUi((s) => s.toast);
+  const listed = useQuery({ queryKey: ["reports", modelId], queryFn: () => client.reports(modelId) });
   const report = useMutation({
     mutationFn: () => client.report(modelId, kind),
-    onSuccess: () => toast("Report generated"),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["reports", modelId] });
+      toast("Report generated");
+    },
     onError: (err: Error) => toast(err.message),
   });
   return (
@@ -499,7 +555,25 @@ function Reports({ modelId }: { modelId: string }) {
         </button>
       </div>
       {report.data?.body && <div className="pre">{report.data.body}</div>}
-      {!report.data && (
+      {(listed.data ?? []).length > 0 && (
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Kind</th>
+              <th>Created</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(listed.data ?? []).map((r) => (
+              <tr key={String(r.id)}>
+                <td>{String(r.kind ?? r.id)}</td>
+                <td className="mono">{String(r.created_at ?? "")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {!report.data && (listed.data ?? []).length === 0 && (
         <div className="empty">Reports bind to the current model revision and latest analysis run.</div>
       )}
     </div>
@@ -533,6 +607,230 @@ function Audit() {
               <td>
                 {String(e.resource_type)} {String(e.resource_id ?? "")}
               </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function RiskMatrix({ items }: { items: Array<Record<string, unknown>> }) {
+  const cells = Array.from({ length: 5 }, (_, impact) =>
+    Array.from({ length: 5 }, (_, likelihood) =>
+      items.filter(
+        (r) =>
+          Number(r.final_likelihood ?? r.calculated_likelihood) === likelihood + 1 &&
+          Number(r.final_impact ?? r.calculated_impact) === 5 - impact,
+      ).length,
+    ),
+  );
+  return (
+    <div>
+      <p className="kicker">5×5 likelihood × impact. Counts use the final score after any override.</p>
+      <div className="matrix" role="img" aria-label="Risk matrix">
+        {cells.flatMap((row, y) =>
+          row.map((count, x) => (
+            <div key={`${x}-${y}`} className={`matrix-cell ${count ? "hot" : ""}`}>
+              {count || ""}
+            </div>
+          )),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Remediation({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const q = useQuery({ queryKey: ["remediation", modelId], queryFn: () => client.remediation(modelId) });
+  const patch = useMutation({
+    mutationFn: ({ id, status }: { id: string; status: string }) => client.patchRemediation(id, status),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast("Remediation updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  if (q.isError) {
+    return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
+  }
+  return (
+    <div className="page">
+      {q.isLoading && <div className="busy">Loading remediation…</div>}
+      {!q.isLoading && (q.data ?? []).length === 0 && (
+        <div className="empty">Accept a finding-backed threat to open a remediation task.</div>
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Task</th>
+            <th>Status</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {(q.data ?? []).map((t) => (
+            <tr key={String(t.id)}>
+              <td>{String(t.title)}</td>
+              <td>{prettyStatus(String(t.status))}</td>
+              <td>
+                {String(t.status) === "open" && (
+                  <button className="btn" onClick={() => patch.mutate({ id: String(t.id), status: "done" })}>
+                    Mark done
+                  </button>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Revisions({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const revisions = useQuery({ queryKey: ["revisions", modelId], queryFn: () => client.revisions(modelId) });
+  const snapshots = useQuery({ queryKey: ["snapshots", modelId], queryFn: () => client.snapshots(modelId) });
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const snapshot = useMutation({
+    mutationFn: () => client.createSnapshot(modelId, `snapshot-${Date.now()}`),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["snapshots", modelId] });
+      toast("Named snapshot created");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const restore = useMutation({
+    mutationFn: (id: string) => client.restoreSnapshot(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      toast("Snapshot restored");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const diff = useQuery({
+    queryKey: ["diff", modelId, from, to],
+    queryFn: () => client.diff(modelId, from, to),
+    enabled: Boolean(from && to),
+  });
+  return (
+    <div className="page">
+      <div className="row">
+        <button className="btn btn-primary" onClick={() => snapshot.mutate()} disabled={snapshot.isPending}>
+          Create snapshot
+        </button>
+        <select value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Diff from revision">
+          <option value="">From revision</option>
+          {(revisions.data ?? []).map((r) => (
+            <option key={String(r.id)} value={String(r.id)}>
+              r{String(r.revision_number)}
+            </option>
+          ))}
+        </select>
+        <select value={to} onChange={(e) => setTo(e.target.value)} aria-label="Diff to revision">
+          <option value="">To revision</option>
+          {(revisions.data ?? []).map((r) => (
+            <option key={String(r.id)} value={String(r.id)}>
+              r{String(r.revision_number)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {diff.data && (
+        <p className="kicker">
+          Added {Array.isArray(diff.data.added_elements) ? diff.data.added_elements.length : 0} elements,
+          removed {Array.isArray(diff.data.removed_elements) ? diff.data.removed_elements.length : 0}.
+        </p>
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Revision</th>
+            <th>Summary</th>
+            <th>Created</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(revisions.data ?? []).map((r) => (
+            <tr key={String(r.id)}>
+              <td className="mono">{String(r.revision_number)}</td>
+              <td>{String(r.summary ?? "")}</td>
+              <td className="mono">{String(r.created_at)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Snapshot</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          {(snapshots.data ?? []).map((s) => (
+            <tr key={String(s.id)}>
+              <td>{String(s.name)}</td>
+              <td>
+                <button className="btn" onClick={() => restore.mutate(String(s.id))}>
+                  Restore
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Libraries() {
+  const threats = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
+  const controls = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
+  return (
+    <div className="page">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Threat library
+      </h2>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Severity</th>
+            <th>STRIDE</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(threats.data ?? []).map((t) => (
+            <tr key={String(t.library_id)}>
+              <td>{String(t.name)}</td>
+              <td>{String(t.severity)}</td>
+              <td>{String(t.stride)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Control catalog
+      </h2>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Control</th>
+            <th>Description</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(controls.data ?? []).map((c) => (
+            <tr key={String(c.control_id)}>
+              <td className="mono">{String(c.control_id)}</td>
+              <td>{String(c.description ?? c.name)}</td>
             </tr>
           ))}
         </tbody>

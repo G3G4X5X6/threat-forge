@@ -1,0 +1,19 @@
+id: container.privileged-workload
+version: 1.0.0
+name: Privileged Container Workload
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.privileged == true
+threat:
+  library_id: spoofing-entry
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} runs as a privileged workload."
+recommendations:
+  - control_id: authentication-required
+tags: [container, kubernetes]

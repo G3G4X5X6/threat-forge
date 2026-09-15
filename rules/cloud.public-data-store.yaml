@@ -1,0 +1,20 @@
+id: cloud.public-data-store
+version: 1.0.0
+name: Publicly Exposed Data Store
+scope:
+  primary: data_store
+match:
+  element_type: data_store
+  element_types: [data_store]
+conditions:
+  all:
+    - expr: element.public == true
+threat:
+  library_id: missing-encryption
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is marked public and can be reached without a trust boundary control."
+recommendations:
+  - control_id: encrypt-in-transit
+tags: [cloud, storage]

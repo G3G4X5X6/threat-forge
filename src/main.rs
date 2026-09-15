@@ -232,9 +232,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             println!("restored to {}", dest.display());
         }
         Commands::Plugin { action } => {
-            println!(
-                "plugin runtime is deny-by-default ({action}); WASM execution is not enabled in MVP"
-            );
+            let plugins = threat_modeling::plugin::installed();
+            println!("plugin runtime is deny-by-default ({action})");
+            for plugin in plugins {
+                println!(
+                    "{} {} {} caps={:?}",
+                    plugin.id, plugin.name, plugin.version, plugin.capabilities
+                );
+            }
         }
     }
     Ok(())

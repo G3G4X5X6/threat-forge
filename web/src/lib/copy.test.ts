@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { evidenceText, prettyStatus } from "./copy";
+import { evidenceText, nextTransition, prettyStatus } from "./copy";
 
 describe("workspace copy helpers", () => {
   it("pretty-prints status tokens", () => {
@@ -14,5 +14,11 @@ describe("workspace copy helpers", () => {
 
   it("returns the raw string when evidence is not JSON", () => {
     expect(evidenceText("not-json")).toBe("not-json");
+  });
+
+  it("advances the model lifecycle in order", () => {
+    expect(nextTransition("draft")).toEqual({ next: "in_review", label: "Send to review" });
+    expect(nextTransition("published")?.next).toBe("archived");
+    expect(nextTransition("unknown")).toBeNull();
   });
 });

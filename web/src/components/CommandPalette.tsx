@@ -12,6 +12,10 @@ const VIEWS: WorkspaceTab[] = [
   "risks",
   "controls",
   "findings",
+  "remediation",
+  "runs",
+  "revisions",
+  "libraries",
   "reports",
   "audit",
 ];
@@ -47,6 +51,7 @@ export default function CommandPalette() {
   const commands = useMemo(() => {
     const base = [
       { id: "projects", label: "Go to projects", run: () => nav("/projects") },
+      { id: "admin", label: "Go to administration", run: () => nav("/admin") },
       ...VIEWS.map((tab) => ({
         id: tab,
         label: `Open ${tab}`,

@@ -12,12 +12,14 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const projects = useQuery({ queryKey: ["projects"], queryFn: client.projects });
+  const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: client.dashboard });
   const [name, setName] = useState("Payment API");
   const [filter, setFilter] = useState("");
   const create = useMutation({
     mutationFn: () => client.createProject({ name, description: "Application threat model" }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["projects"] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Project created");
     },
   });
@@ -54,6 +56,34 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
             </button>
           </form>
         </div>
+        {dashboard.data && (
+          <dl className="ledger">
+            <div>
+              <dt>Projects</dt>
+              <dd>{dashboard.data.projects}</dd>
+            </div>
+            <div>
+              <dt>Models</dt>
+              <dd>{dashboard.data.models}</dd>
+            </div>
+            <div>
+              <dt>Open candidates</dt>
+              <dd>{dashboard.data.open_candidates}</dd>
+            </div>
+            <div>
+              <dt>Open risks</dt>
+              <dd>{dashboard.data.open_risks}</dd>
+            </div>
+            <div>
+              <dt>Open findings</dt>
+              <dd>{dashboard.data.open_findings}</dd>
+            </div>
+            <div>
+              <dt>Remediation</dt>
+              <dd>{dashboard.data.open_remediation}</dd>
+            </div>
+          </dl>
+        )}
         <input
           className="search"
           style={{ maxWidth: 320 }}
@@ -89,6 +119,7 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
       client.createModel(id, { name: `${String(project.name)} model`, environment: "production" }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["models", id] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Threat model created");
     },
   });

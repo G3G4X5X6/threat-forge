@@ -97,6 +97,74 @@ export const client = {
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
+  dashboard: () =>
+    api<{
+      projects: number;
+      models: number;
+      open_candidates: number;
+      open_risks: number;
+      open_findings: number;
+      open_remediation: number;
+    }>("/dashboard"),
+  runs: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/analysis-runs`),
+  revisions: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/revisions`),
+  snapshots: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/snapshots`),
+  createSnapshot: (id: string, name: string) =>
+    api<Record<string, unknown>>(`/threat-models/${id}/snapshots`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  restoreSnapshot: (id: string) => api<Architecture>(`/snapshots/${id}/restore`, { method: "POST" }),
+  transition: (id: string, status: string) =>
+    api<Record<string, unknown>>(`/threat-models/${id}/transition`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    }),
+  applyTemplate: (id: string, templateId: string) =>
+    api<Architecture>(`/threat-models/${id}/apply-template`, {
+      method: "POST",
+      body: JSON.stringify({ template_id: templateId }),
+    }),
+  templates: () => api<Array<Record<string, unknown>>>("/templates"),
+  remediation: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/remediation`),
+  patchRemediation: (id: string, status: string) =>
+    api<Record<string, unknown>>(`/remediation/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  libraries: () => api<Array<Record<string, unknown>>>("/libraries"),
+  controlCatalog: () => api<Array<Record<string, unknown>>>("/control-catalog"),
+  tokens: () => api<Array<Record<string, unknown>>>("/api-tokens"),
+  createToken: (name: string) =>
+    api<{ token: string; record: Record<string, unknown> }>("/api-tokens", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  revokeToken: (id: string) => api<void>(`/api-tokens/${id}`, { method: "DELETE" }),
+  users: () => api<Array<Record<string, unknown>>>("/users"),
+  inviteUser: (body: object) =>
+    api<Record<string, unknown>>("/users", { method: "POST", body: JSON.stringify(body) }),
+  teams: () => api<Array<Record<string, unknown>>>("/teams"),
+  createTeam: (name: string) =>
+    api<Record<string, unknown>>("/teams", { method: "POST", body: JSON.stringify({ name }) }),
+  addTeamMember: (teamId: string, userId: string) =>
+    api<void>(`/teams/${teamId}/members`, { method: "POST", body: JSON.stringify({ user_id: userId }) }),
+  roles: () => api<Array<Record<string, unknown>>>("/roles"),
+  permissions: () => api<Array<Record<string, unknown>>>("/permissions"),
+  createRole: (body: object) =>
+    api<Record<string, unknown>>("/roles", { method: "POST", body: JSON.stringify(body) }),
+  plugins: () => api<Array<Record<string, unknown>>>("/plugins"),
+  rulePacks: () => api<Array<Record<string, unknown>>>("/rule-packs"),
+  riskModels: () => api<Array<Record<string, unknown>>>("/risk-models"),
+  createRiskModel: (body: object) =>
+    api<Record<string, unknown>>("/risk-models", { method: "POST", body: JSON.stringify(body) }),
+  projectMembers: (projectId: string) =>
+    api<Array<Record<string, unknown>>>(`/projects/${projectId}/members`),
+  addProjectMember: (projectId: string, body: object) =>
+    api<Record<string, unknown>>(`/projects/${projectId}/members`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  diff: (modelId: string, from: string, to: string) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/diff?from=${from}&to=${to}`),
+  reports: (modelId: string) => api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/reports`),
 };
 
 export type Issue = { level: string; code: string; message: string; path?: string };

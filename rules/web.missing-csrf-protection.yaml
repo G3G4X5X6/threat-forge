@@ -1,0 +1,20 @@
+id: web.missing-csrf-protection
+version: 1.0.0
+name: Missing CSRF Protection on Internet-Exposed Web App
+scope:
+  primary: application
+match:
+  element_types: [application, process, service]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.csrf_protection == false
+threat:
+  library_id: missing-authentication
+  severity: medium
+  stride: spoofing
+evidence:
+  template: "{{element.name}} is internet exposed without CSRF protection."
+recommendations:
+  - control_id: authentication-required
+tags: [web, csrf]

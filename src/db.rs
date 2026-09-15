@@ -36,6 +36,7 @@ pub async fn open_path(db_path: &std::path::Path) -> AppResult<SqlitePool> {
         .await
         .map_err(|e| AppError::Internal(e.to_string()))?;
     crate::seed::seed(&pool).await?;
+    crate::application::v1::ensure_builtin_template(&pool).await?;
     Ok(pool)
 }
 

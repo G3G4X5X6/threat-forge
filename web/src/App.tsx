@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { client, hasToken } from "./api";
 import ErrorBoundary from "./components/ErrorBoundary";
+import AdminPage from "./pages/AdminPage";
 import LoginPage from "./pages/LoginPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SetupPage from "./pages/SetupPage";
@@ -45,6 +46,7 @@ export default function App() {
       <Routes>
         <Route path="/login" element={authed ? <Navigate to="/projects" replace /> : <LoginPage />} />
         <Route path="/projects" element={authed ? <ProjectsPage user={me.data!} /> : <Navigate to="/login" replace />} />
+        <Route path="/admin" element={authed ? <AdminPage user={me.data!} /> : <Navigate to="/login" replace />} />
         <Route
           path="/models/:modelId"
           element={authed ? <WorkspacePage user={me.data!} /> : <Navigate to="/login" replace />}

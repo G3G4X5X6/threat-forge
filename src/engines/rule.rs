@@ -106,6 +106,10 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/core.unencrypted-data-flow.yaml"),
         include_str!("../../rules/stride.spoofing-unauthenticated-entry.yaml"),
         include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
+        include_str!("../../rules/web.missing-csrf-protection.yaml"),
+        include_str!("../../rules/cloud.public-data-store.yaml"),
+        include_str!("../../rules/container.privileged-workload.yaml"),
+        include_str!("../../rules/api.mass-assignment.yaml"),
     ];
     FILES
         .iter()
@@ -317,5 +321,69 @@ mod tests {
         .unwrap();
         let hits = analyze_model(&model, &[rule]).unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn privileged_container_matches() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: k8s
+elements:
+  - id: api
+    type: microservice
+    name: Worker
+    properties: { privileged: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/container.privileged-workload.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn missing_csrf_is_negative_when_protection_defaults_on() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: web
+elements:
+  - id: app
+    type: application
+    name: Portal
+    properties: { internet_exposed: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule =
+            parse_rule(include_str!("../../rules/web.missing-csrf-protection.yaml")).unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn public_data_store_matches() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: cloud
+elements:
+  - id: bucket
+    type: data_store
+    name: Public bucket
+    properties: { public: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!("../../rules/cloud.public-data-store.yaml")).unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
     }
 }

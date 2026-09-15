@@ -51,3 +51,15 @@ export function evidenceText(raw: string) {
 export function prettyStatus(value: string) {
   return value.replaceAll("_", " ");
 }
+
+const TRANSITIONS: Record<string, { next: string; label: string }> = {
+  draft: { next: "in_review", label: "Send to review" },
+  in_review: { next: "approved", label: "Approve" },
+  approved: { next: "published", label: "Publish" },
+  published: { next: "archived", label: "Archive" },
+  archived: { next: "draft", label: "Reopen as draft" },
+};
+
+export function nextTransition(status: string) {
+  return TRANSITIONS[status] ?? null;
+}
