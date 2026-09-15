@@ -6,7 +6,8 @@ import { readFlag, writeFlag, type LinkedRecord } from "./graph";
 export type Selection =
   | { kind: "element"; id: string }
   | { kind: "boundary"; id: string }
-  | { kind: "flow"; id: string };
+  | { kind: "flow"; id: string }
+  | { kind: "many"; ids: string[] };
 
 export function CanvasInspector({
   arch,
@@ -19,6 +20,7 @@ export function CanvasInspector({
   onBoundary,
   onJump,
   linked,
+  onBulkFlag,
 }: {
   arch: Architecture;
   projection: Architecture;
@@ -30,6 +32,7 @@ export function CanvasInspector({
   onBoundary: (id: string, name: string) => void;
   onJump: (record: LinkedRecord) => void;
   linked: LinkedRecord[];
+  onBulkFlag: (ids: string[], path: string[], value: boolean) => void;
 }) {
   const element =
     selection?.kind === "element"
@@ -45,13 +48,30 @@ export function CanvasInspector({
       : undefined;
   const memberships = element ? projection.memberships.filter((m) => m.element_id === element.id) : [];
   const crosses = flow ? readFlag(flow.properties_json, ["crosses_trust_boundary"]) : false;
+  const sourceName = flow
+    ? (projection.elements.find((el) => el.id === flow.source_id)?.name ?? flow.source_id)
+    : "";
+  const targetName = flow
+    ? (projection.elements.find((el) => el.id === flow.target_id)?.name ?? flow.target_id)
+    : "";
+  const heading =
+    element ? "Component" : flow ? "Data flow" : boundary ? "Trust boundary" : selection?.kind === "many" ? "Selection" : "Selection";
+  const bulkElements =
+    selection?.kind === "many" ? projection.elements.filter((el) => selection.ids.includes(el.id)) : [];
 
   return (
     <aside className="inspector">
-      <div className="kicker">
-        {element ? "Component" : flow ? "Data flow" : boundary ? "Trust boundary" : "Selection"}
-      </div>
+      <div className="kicker">{heading}</div>
       {!selection && <div className="empty">Select a component, flow, or trust boundary.</div>}
+      {selection?.kind === "many" && (
+        <p className="kicker">
+          {selection.ids.length} selected
+          {bulkElements.length > 0 ? `, ${bulkElements.length} components.` : "."} Shift-click or drag a box to add more.
+        </p>
+      )}
+      {bulkElements.length > 0 && (
+        <BulkEditor locked={locked} elements={bulkElements} onChange={(path, value) => onBulkFlag(bulkElements.map((el) => el.id), path, value)} />
+      )}
       {element && (
         <ElementEditor
           key={element.id}
@@ -66,6 +86,8 @@ export function CanvasInspector({
           key={flow.id}
           locked={locked}
           flow={flow}
+          sourceName={sourceName}
+          targetName={targetName}
           crosses={crosses}
           onChange={(patch) => onFlow(flow.id, patch)}
         />
@@ -82,7 +104,7 @@ export function CanvasInspector({
       )}
       {selection && (
         <button className="btn btn-danger" disabled={locked} onClick={onDelete}>
-          Delete
+          {selection.kind === "many" ? "Delete selected" : "Delete"}
         </button>
       )}
       {linked.length > 0 && (
@@ -98,6 +120,40 @@ export function CanvasInspector({
         </div>
       )}
     </aside>
+  );
+}
+
+function BulkEditor({
+  elements,
+  locked,
+  onChange,
+}: {
+  elements: Architecture["elements"];
+  locked: boolean;
+  onChange: (path: string[], value: boolean) => void;
+}) {
+  const all = (path: string[]) => elements.every((el) => readFlag(el.properties_json, path));
+  return (
+    <>
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={locked}
+          checked={all(["internet_exposed"])}
+          onChange={(e) => onChange(["internet_exposed"], e.target.checked)}
+        />
+        Internet exposed
+      </label>
+      <label className="check">
+        <input
+          type="checkbox"
+          disabled={locked}
+          checked={all(["authentication", "required"])}
+          onChange={(e) => onChange(["authentication", "required"], e.target.checked)}
+        />
+        Authentication required
+      </label>
+    </>
   );
 }
 
@@ -206,11 +262,15 @@ function FlowEditor({
   flow,
   locked,
   crosses,
+  sourceName,
+  targetName,
   onChange,
 }: {
   flow: Architecture["flows"][number];
   locked: boolean;
   crosses: boolean;
+  sourceName: string;
+  targetName: string;
   onChange: (patch: { name: string; protocol: string; authentication_json: string; encryption_json: string }) => void;
 }) {
   const [name, setName] = useState(flow.name ?? "");
@@ -226,6 +286,9 @@ function FlowEditor({
   const commit = (next = { name, protocol, authentication_json: auth, encryption_json: enc }) => onChange(next);
   return (
     <>
+      <p className="kicker">
+        {sourceName} → {targetName}
+      </p>
       <label className="field">
         <span>Name</span>
         <input disabled={locked} value={name} onChange={(e) => setName(e.target.value)} onBlur={() => commit()} />

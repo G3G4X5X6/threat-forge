@@ -356,6 +356,11 @@ a { color: var(--patina); text-underline-offset: 3px; }
   font-size: 12.5px;
 }
 .palette .btn:hover { background: rgba(29, 88, 92, 0.08); }
+.palette-rule {
+  display: block;
+  height: 1px;
+  background: var(--ink);
+}
 .canvas-stage {
   position: relative;
   min-height: 0;
@@ -465,6 +470,20 @@ a { color: var(--patina); text-underline-offset: 3px; }
   justify-content: center;
   background: var(--sheet);
 }
+.node-issue {
+  position: absolute;
+  bottom: -8px;
+  right: -8px;
+  min-width: 18px;
+  justify-content: center;
+  background: var(--sheet);
+}
+.node-focus {
+  outline: 2px solid var(--patina);
+  outline-offset: 3px;
+}
+.chip-error { border-color: var(--oxide); color: var(--oxide); }
+.chip-warning { border-color: var(--lamp); color: var(--lamp); }
 .boundary-node {
   background: rgba(29, 88, 92, 0.06);
   border: 1.5px dashed var(--patina);
@@ -501,6 +520,18 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 .react-flow__resize-control {
   border-color: var(--patina);
+}
+.canvas-wrap[data-tool="connect"] .react-flow__pane {
+  cursor: crosshair;
+}
+.react-flow__minimap {
+  background: var(--sheet);
+  border: 1px solid var(--ink);
+  border-radius: 0;
+  box-shadow: none;
+}
+.react-flow__minimap-mask {
+  fill: rgba(247, 243, 234, 0.72);
 }
 
 .toast-stack {

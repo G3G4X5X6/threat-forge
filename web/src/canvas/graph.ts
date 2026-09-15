@@ -10,6 +10,8 @@ export type Membership = { boundary_id: string; element_id: string };
 
 export type OverlayMark = { count: number; severity: string };
 
+export type IssueMark = { count: number; level: string };
+
 const SEVERITY_RANK: Record<string, number> = {
   critical: 4,
   high: 3,
@@ -95,6 +97,24 @@ export function overlayByElement(
     }
   }
   return marks;
+}
+
+export function issuesBySubject(
+  issues: Array<{ level: string; path?: string | null; code?: string; message?: string }>,
+): Map<string, IssueMark> {
+  const byId = new Map<string, IssueMark>();
+  for (const issue of issues) {
+    const id = String(issue.path ?? "").trim();
+    if (!id) continue;
+    const prev = byId.get(id);
+    const nextRank = issue.level === "error" ? 2 : 1;
+    const prevRank = prev?.level === "error" ? 2 : prev ? 1 : 0;
+    byId.set(id, {
+      count: (prev?.count ?? 0) + 1,
+      level: nextRank >= prevRank ? issue.level : prev!.level,
+    });
+  }
+  return byId;
 }
 
 export function parseAffectedIds(raw: string): string[] {
@@ -324,12 +344,154 @@ export function layoutGraph(
   };
 }
 
-export function draftFlow(sourceId: string, targetId: string) {
+export function draftFlow(sourceId: string, targetId: string, sourceType?: string, targetType?: string) {
+  const protocol = protocolFor(sourceType, targetType);
   return {
     source_id: sourceId,
     target_id: targetId,
-    protocol: "HTTPS",
+    protocol,
     authentication_json: '{"required":false}',
     encryption_json: '{"enabled":true}',
   };
+}
+
+function protocolFor(sourceType?: string, targetType?: string): string {
+  if (targetType === "data_store") return "SQL";
+  if (targetType === "queue") return "AMQP";
+  if (sourceType === "microservice" && targetType === "microservice") return "gRPC";
+  return "HTTPS";
+}
+
+export type ModelingKitId = "sdl" | "web-api" | "cloud" | "microservice";
+
+export type Stamp = { type: string; label: string };
+export type ZoneStamp = { label: string; width: number; height: number };
+
+export type ModelingKit = {
+  id: ModelingKitId;
+  label: string;
+  stamps: Stamp[];
+  zones: ZoneStamp[];
+};
+
+const KITS: Record<ModelingKitId, ModelingKit> = {
+  sdl: {
+    id: "sdl",
+    label: "SDL",
+    stamps: [
+      { type: "external_entity", label: "Actor" },
+      { type: "process", label: "Process" },
+      { type: "data_store", label: "Store" },
+    ],
+    zones: [{ label: "Trust boundary", width: 480, height: 280 }],
+  },
+  "web-api": {
+    id: "web-api",
+    label: "Web/API",
+    stamps: [
+      { type: "external_entity", label: "Internet" },
+      { type: "application", label: "Application" },
+      { type: "api_endpoint", label: "API" },
+      { type: "data_store", label: "Store" },
+    ],
+    zones: [{ label: "Production", width: 520, height: 280 }],
+  },
+  cloud: {
+    id: "cloud",
+    label: "Cloud",
+    stamps: [
+      { type: "external_entity", label: "Internet" },
+      { type: "api_endpoint", label: "API" },
+      { type: "microservice", label: "Workload" },
+      { type: "queue", label: "Queue" },
+      { type: "data_store", label: "Store" },
+    ],
+    zones: [
+      { label: "VPC", width: 640, height: 420 },
+      { label: "Cluster", width: 420, height: 260 },
+    ],
+  },
+  microservice: {
+    id: "microservice",
+    label: "Services",
+    stamps: [
+      { type: "external_entity", label: "Client" },
+      { type: "api_endpoint", label: "Gateway" },
+      { type: "microservice", label: "Service" },
+      { type: "queue", label: "Queue" },
+      { type: "data_store", label: "Store" },
+    ],
+    zones: [{ label: "Mesh", width: 560, height: 320 }],
+  },
+};
+
+const KIT_ORDER: ModelingKitId[] = ["sdl", "web-api", "cloud", "microservice"];
+
+export function kitOf(id: ModelingKitId): ModelingKit {
+  return KITS[id];
+}
+
+export function nextKit(id: ModelingKitId): ModelingKitId {
+  return KIT_ORDER[(KIT_ORDER.indexOf(id) + 1) % KIT_ORDER.length] ?? "web-api";
+}
+
+export function applyFlagToElements<T extends { id: string; properties_json: string }>(
+  elements: T[],
+  ids: string[],
+  path: string[],
+  value: boolean,
+): T[] {
+  const selected = new Set(ids);
+  return elements.map((el) =>
+    selected.has(el.id) ? { ...el, properties_json: writeFlag(el.properties_json, path, value) } : el,
+  );
+}
+
+export function applyLayout<
+  T extends {
+    elements: Array<{ id: string; type: string; position_x: number; position_y: number; width: number; height: number }>;
+    boundaries: Array<{ id: string; position_x: number; position_y: number; width: number; height: number }>;
+    memberships: Membership[];
+  },
+>(arch: T): T {
+  const laid = layoutGraph(
+    arch.elements.map((el) => ({ id: el.id, type: el.type, width: el.width, height: el.height })),
+    arch.boundaries.map((b) => ({ id: b.id })),
+    arch.memberships,
+  );
+  const elPos = new Map(laid.elements.map((el) => [el.id, el]));
+  const bPos = new Map(laid.boundaries.map((b) => [b.id, b]));
+  return {
+    ...arch,
+    elements: arch.elements.map((el) => {
+      const next = elPos.get(el.id);
+      return next ? { ...el, position_x: next.x, position_y: next.y } : el;
+    }),
+    boundaries: arch.boundaries.map((boundary) => {
+      const next = bPos.get(boundary.id);
+      return next
+        ? { ...boundary, position_x: next.x, position_y: next.y, width: next.width, height: next.height }
+        : boundary;
+    }),
+  };
+}
+
+export function removeByIds<
+  T extends {
+    elements: Array<{ id: string }>;
+    flows: Array<{ id: string; source_id: string; target_id: string }>;
+    boundaries: Array<{ id: string }>;
+    memberships: Membership[];
+  },
+>(arch: T, ids: string[]): T {
+  const drop = new Set(ids);
+  const elements = arch.elements.filter((el) => !drop.has(el.id));
+  const boundaries = arch.boundaries.filter((b) => !drop.has(b.id));
+  const flows = arch.flows.filter((f) => !drop.has(f.id) && !drop.has(f.source_id) && !drop.has(f.target_id));
+  const memberships = arch.memberships.filter((m) => !drop.has(m.element_id) && !drop.has(m.boundary_id));
+  return { ...arch, elements, flows, boundaries, memberships };
+}
+
+export function isElementPair(sourceType?: string | null, targetType?: string | null): boolean {
+  return sourceType === "element" && targetType === "element";
 }

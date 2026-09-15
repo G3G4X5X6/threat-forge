@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { Issue } from "./api";
 
 export type WorkspaceTab =
   | "canvas"
@@ -23,11 +24,15 @@ type UiState = {
   tab: WorkspaceTab;
   commandOpen: boolean;
   selectedId: string | null;
+  focusIds: string[];
+  issues: Issue[];
   toasts: Toast[];
   extraCommands: PaletteCommand[];
   setTab: (tab: WorkspaceTab) => void;
   setCommandOpen: (open: boolean) => void;
   setSelectedId: (id: string | null) => void;
+  setFocusIds: (ids: string[]) => void;
+  setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
   toast: (message: string) => void;
   dismiss: (id: string) => void;
@@ -37,11 +42,15 @@ export const useUi = create<UiState>((set) => ({
   tab: "canvas",
   commandOpen: false,
   selectedId: null,
+  focusIds: [],
+  issues: [],
   toasts: [],
   extraCommands: [],
   setTab: (tab) => set({ tab }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
   setSelectedId: (selectedId) => set({ selectedId }),
+  setFocusIds: (focusIds) => set({ focusIds }),
+  setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
   toast: (message) => {
     const id = crypto.randomUUID();

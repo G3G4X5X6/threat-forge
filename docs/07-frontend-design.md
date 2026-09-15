@@ -31,9 +31,17 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat overlay marks open candidates and accepted threats on affected elements.
 - Risk heatmap overlay uses the highest final risk score on affected components.
 - Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views.
+- Review and Threats can focus affected components on the canvas; Analyze stays on the canvas when already there.
+- Validation issues paint onto the subject in the issue path.
+- Select and connect tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
+- Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services.
+- Arrange lays a DFD left-to-right and wraps trust boundaries around members.
+- Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector.
+- Minimap for orientation on larger diagrams.
+- Keyboard: V select, C connect, Shift+A arrange, Escape deselect, Delete.
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
-- Planned: minimap, auto-layout, multi-select/bulk edit, tool modes, additional keyboard shortcuts, one-way flow creation wizard.
+- Planned: additional stamp/tool modes.
 
 ## State
 Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical server domain data in local stores.

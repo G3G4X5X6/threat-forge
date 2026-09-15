@@ -5,6 +5,7 @@ import { useParams } from "react-router-dom";
 import type { AuthUser, Candidate, Issue } from "../api";
 import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
+import { parseAffectedIds } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
@@ -33,10 +34,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const setTab = useUi((s) => s.setTab);
   const toast = useUi((s) => s.toast);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
+  const setIssues = useUi((s) => s.setIssues);
   const model = useQuery({ queryKey: ["model", modelId], queryFn: () => client.model(modelId) });
   const validate = useMutation({
     mutationFn: () => client.validate(modelId),
     onSuccess: (data) => {
+      setIssues(data.issues);
       const errors = data.issues.filter((i) => i.level === "error");
       toast(errors.length === 0 ? "Model is valid to analyze" : `${errors.length} validation errors`);
     },
@@ -46,8 +49,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     mutationFn: () => client.analyze(modelId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
-      setTab("candidates");
-      toast("Analysis finished");
+      void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      if (tab !== "canvas") setTab("candidates");
+      toast(tab === "canvas" ? "Analysis finished. Marks updated on the diagram." : "Analysis finished");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -212,6 +219,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
 }
 
 function IssueStrip({ issues }: { issues: Issue[] }) {
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   if (issues.length === 0) {
     return (
       <div className="kicker" style={{ padding: "8px 16px" }}>
@@ -220,8 +229,21 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
     );
   }
   return (
-    <div className="kicker" style={{ padding: "8px 16px" }}>
-      {issues.map((i) => `${i.level} ${i.code}: ${i.message}`).join("  |  ")}
+    <div className="kicker" style={{ padding: "8px 16px", display: "flex", flexWrap: "wrap", gap: 8 }}>
+      {issues.map((issue, index) => (
+        <button
+          key={`${issue.code}-${issue.path ?? index}`}
+          className="btn"
+          type="button"
+          onClick={() => {
+            if (!issue.path) return;
+            setFocusIds([issue.path]);
+            setTab("canvas");
+          }}
+        >
+          {issue.level} {issue.code}
+        </button>
+      ))}
     </div>
   );
 }
@@ -231,6 +253,8 @@ function Candidates({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const [filter, setFilter] = useState("");
   const q = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const act = useMutation({
@@ -331,6 +355,15 @@ function Candidates({ modelId }: { modelId: string }) {
                 </button>
               </div>
             )}
+            <button
+              className="btn"
+              onClick={() => {
+                setFocusIds(parseAffectedIds(selected.affected_element_ids_json));
+                setTab("canvas");
+              }}
+            >
+              Show on canvas
+            </button>
           </>
         )}
       </aside>
@@ -350,6 +383,8 @@ function RecordTable({
   empty: string;
 }) {
   const [filter, setFilter] = useState("");
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -369,6 +404,7 @@ function RecordTable({
             <th>Title</th>
             <th>Severity / score</th>
             <th>Status</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -377,6 +413,19 @@ function RecordTable({
               <td>{String(row.title ?? row.control_id ?? row.id)}</td>
               <td>{String(row.severity ?? row.final_score ?? "")}</td>
               <td>{prettyStatus(String(row.status ?? ""))}</td>
+              <td>
+                {row.affected_element_ids_json ? (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setFocusIds(parseAffectedIds(String(row.affected_element_ids_json)));
+                      setTab("canvas");
+                    }}
+                  >
+                    Show on canvas
+                  </button>
+                ) : null}
+              </td>
             </tr>
           ))}
         </tbody>
