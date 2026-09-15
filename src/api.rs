@@ -1,7 +1,7 @@
 use std::convert::Infallible;
 
 use axum::extract::{FromRequestParts, Path, Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -120,12 +120,25 @@ pub fn router(state: AppState) -> Router {
         ));
 
     if state.config.dev {
+        // Credentials cannot be combined with wildcard methods/headers.
         let cors = CorsLayer::new()
             .allow_origin(AllowOrigin::exact(HeaderValue::from_static(
                 "http://localhost:5173",
             )))
-            .allow_methods(tower_http::cors::Any)
-            .allow_headers(tower_http::cors::Any)
+            .allow_methods([
+                Method::GET,
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ])
+            .allow_headers([
+                header::AUTHORIZATION,
+                header::CONTENT_TYPE,
+                header::ACCEPT,
+                header::COOKIE,
+            ])
             .allow_credentials(true);
         app = app.layer(cors);
     }

@@ -79,6 +79,30 @@ async fn health_ok() {
 }
 
 #[tokio::test]
+async fn dev_cors_router_does_not_panic() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::open_path(&dir.path().join("dev.db")).await.unwrap();
+    let state = AppState::new(
+        pool,
+        AppConfig {
+            bind: "127.0.0.1:0".into(),
+            data_dir: dir.path().to_path_buf(),
+            database_url: String::new(),
+            dev: true,
+            session_ttl_hours: 12,
+        },
+    );
+    let router = api::router(state);
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/health")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn openapi_and_embedded_ui_are_served() {
     let app = TestApp::spawn().await;
     let (status, body) = app.json("GET", "/api/v1/openapi.json", None, None).await;
