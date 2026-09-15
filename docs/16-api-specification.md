@@ -1,0 +1,21 @@
+# API Specification
+
+## Version
+`/api/v1`
+
+## Resource groups
+Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates, Risks, Controls, Evidence, Findings, Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Audit, API Tokens.
+
+## Patterns
+GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.
+
+## SSE
+Examples:
+- `/api/v1/jobs/{id}/events`
+- `/api/v1/analysis-runs/{id}/events`
+
+## Authorization
+Every endpoint checks authentication, organization membership, permission and object-level access.
+
+## OpenAPI
+Generated from utoipa; generated TS client is the only frontend API boundary.

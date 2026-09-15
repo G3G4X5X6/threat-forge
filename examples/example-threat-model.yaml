@@ -1,0 +1,46 @@
+schema_version: "1.0"
+id: "tm-example"
+name: "Example REST API"
+description: "Minimal canonical threat model example."
+environment: "production"
+tags: ["api", "web"]
+elements:
+  - id: internet
+    type: external_entity
+    name: Internet User
+    properties:
+      trust_zone: internet
+  - id: api
+    type: process
+    subtype: service
+    name: API Service
+    properties:
+      internet_exposed: true
+      authentication:
+        required: false
+  - id: db
+    type: data_store
+    name: PostgreSQL Database
+    properties:
+      technology: postgresql
+flows:
+  - id: flow-1
+    source_id: internet
+    target_id: api
+    protocol: HTTPS
+    authentication:
+      required: false
+    encryption:
+      enabled: true
+  - id: flow-2
+    source_id: api
+    target_id: db
+    protocol: PostgreSQL
+    encryption:
+      enabled: true
+boundaries:
+  - id: internet-boundary
+    name: Internet
+  - id: production-boundary
+    name: Production
+    parent_id: null
