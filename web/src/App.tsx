@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes } from "react-router-dom";
-import { client } from "./api";
+import { client, hasToken } from "./api";
+import ErrorBoundary from "./components/ErrorBoundary";
 import LoginPage from "./pages/LoginPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SetupPage from "./pages/SetupPage";
@@ -12,9 +13,23 @@ export default function App() {
     queryKey: ["me"],
     queryFn: client.me,
     retry: false,
+    enabled: hasToken() || setup.data?.complete === true,
   });
 
-  if (setup.isLoading) return <div className="center">Loading…</div>;
+  if (setup.isLoading || (hasToken() && me.isLoading)) {
+    return (
+      <div className="auth-form">
+        <p className="busy">Loading workspace…</p>
+      </div>
+    );
+  }
+  if (setup.isError) {
+    return (
+      <div className="auth-form">
+        <p className="error">{(setup.error as Error).message}</p>
+      </div>
+    );
+  }
   if (setup.data && !setup.data.complete) {
     return (
       <Routes>
@@ -26,15 +41,17 @@ export default function App() {
 
   const authed = Boolean(me.data);
   return (
-    <Routes>
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/projects" element={authed ? <ProjectsPage user={me.data!} /> : <Navigate to="/login" replace />} />
-      <Route path="/models/:modelId" element={authed ? <WorkspacePage user={me.data!} /> : <Navigate to="/login" replace />} />
-      <Route
-        path="/"
-        element={<Navigate to={authed ? "/projects" : "/login"} replace />}
-      />
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <ErrorBoundary>
+      <Routes>
+        <Route path="/login" element={authed ? <Navigate to="/projects" replace /> : <LoginPage />} />
+        <Route path="/projects" element={authed ? <ProjectsPage user={me.data!} /> : <Navigate to="/login" replace />} />
+        <Route
+          path="/models/:modelId"
+          element={authed ? <WorkspacePage user={me.data!} /> : <Navigate to="/login" replace />}
+        />
+        <Route path="/" element={<Navigate to={authed ? "/projects" : "/login"} replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </ErrorBoundary>
   );
 }

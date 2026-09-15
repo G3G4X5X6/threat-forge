@@ -26,6 +26,10 @@ export function setToken(value: string | null) {
   else localStorage.removeItem("tm_token");
 }
 
+export function hasToken() {
+  return Boolean(token());
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !headers.has("content-type")) {
@@ -70,6 +74,7 @@ export const client = {
   analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
   threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
+  scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),

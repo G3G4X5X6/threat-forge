@@ -1,0 +1,53 @@
+export const EXAMPLE_MODEL = `schema_version: "1.0"
+id: "tm-example"
+name: "Example REST API"
+environment: "production"
+elements:
+  - id: internet
+    type: external_entity
+    name: Internet User
+    position: { x: 48, y: 140 }
+  - id: api
+    type: process
+    subtype: service
+    name: API Service
+    position: { x: 280, y: 140 }
+    properties:
+      internet_exposed: true
+      authentication:
+        required: false
+  - id: db
+    type: data_store
+    name: PostgreSQL Database
+    position: { x: 520, y: 140 }
+flows:
+  - id: flow-1
+    source_id: internet
+    target_id: api
+    protocol: HTTPS
+    authentication: { required: false }
+    encryption: { enabled: true }
+  - id: flow-2
+    source_id: api
+    target_id: db
+    protocol: PostgreSQL
+    encryption: { enabled: true }
+boundaries:
+  - id: production-boundary
+    name: Production
+    position: { x: 220, y: 48 }
+    size: { width: 520, height: 280 }
+`;
+
+export function evidenceText(raw: string) {
+  try {
+    const v = JSON.parse(raw) as { text?: string };
+    return v.text ?? raw;
+  } catch {
+    return raw;
+  }
+}
+
+export function prettyStatus(value: string) {
+  return value.replaceAll("_", " ");
+}
