@@ -29,9 +29,11 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Properties panel for components, flows and trust boundaries, including rule inputs (exposure, authentication, encryption).
 - Keyboard delete, resizable boundaries, and members that move with a dragged boundary.
 - Threat overlay marks open candidates and accepted threats on affected elements.
+- Risk heatmap overlay uses the highest final risk score on affected components.
+- Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views.
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
-- Planned: minimap, auto-layout, multi-select/bulk edit, tool modes, additional keyboard shortcuts, risk heatmap, one-way flow creation wizard.
+- Planned: minimap, auto-layout, multi-select/bulk edit, tool modes, additional keyboard shortcuts, one-way flow creation wizard.
 
 ## State
 Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical server domain data in local stores.

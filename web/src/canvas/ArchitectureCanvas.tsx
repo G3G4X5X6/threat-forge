@@ -21,10 +21,13 @@ import { useUi } from "../store";
 import {
   applyBoundaryDelta,
   flowCrossesTrustBoundary,
+  linkedRecordsFor,
   membershipsFromGeometry,
   nestedParentId,
   overlayByElement,
   parseJsonObject,
+  riskHeatByElement,
+  stampDefaults,
   type OverlayMark,
   type Rect,
 } from "./graph";
@@ -44,6 +47,7 @@ const STAMPS = [
 
 const ELEMENT_SIZE = { width: 180, height: 72 };
 const BOUNDARY_SIZE = { width: 480, height: 280 };
+type OverlayMode = "threats" | "risks" | "off";
 
 export default function ArchitectureCanvas({ modelId, locked }: { modelId: string; locked: boolean }) {
   return (
@@ -56,27 +60,52 @@ export default function ArchitectureCanvas({ modelId, locked }: { modelId: strin
 function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const { fitView, getNodes, getEdges } = useReactFlow();
   const arch = useQuery({ queryKey: ["architecture", modelId], queryFn: () => client.architecture(modelId) });
   const candidates = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const scenarios = useQuery({ queryKey: ["scenarios", modelId], queryFn: () => client.scenarios(modelId) });
+  const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<Selection | null>(null);
-  const [overlayOn, setOverlayOn] = useState(true);
+  const [overlayMode, setOverlayMode] = useState<OverlayMode>("threats");
   const archRef = useRef(arch.data);
   archRef.current = arch.data;
   const dragStart = useRef<{ id: string; x: number; y: number; members: Node[] } | null>(null);
 
+  const catalog = useMemo(
+    () => ({
+      candidates: candidates.data ?? [],
+      threats: threats.data ?? [],
+      scenarios: scenarios.data ?? [],
+      risks: risks.data ?? [],
+      controls: controls.data ?? [],
+    }),
+    [candidates.data, controls.data, risks.data, scenarios.data, threats.data],
+  );
+
   const marks = useMemo(() => {
-    if (!overlayOn) return new Map<string, OverlayMark>();
+    if (overlayMode === "off") return new Map<string, OverlayMark>();
+    if (overlayMode === "risks") {
+      return riskHeatByElement(
+        (threats.data ?? []).map((row) => ({
+          id: String(row.id),
+          affected_element_ids_json: row.affected_element_ids_json,
+        })),
+        risks.data ?? [],
+      );
+    }
     const threatRows = (threats.data ?? []).map((row) => ({
       status: String(row.status ?? "open"),
       severity: String(row.severity ?? "medium"),
       affected_element_ids_json: String(row.affected_element_ids_json ?? "[]"),
     }));
     return overlayByElement([...(candidates.data ?? []), ...threatRows]);
-  }, [candidates.data, overlayOn, threats.data]);
+  }, [candidates.data, overlayMode, risks.data, threats.data]);
 
   const graphKey = arch.data
     ? [...arch.data.elements.map((e) => e.id), ...arch.data.boundaries.map((b) => b.id)].sort().join("|")
@@ -117,6 +146,17 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
     persist(getNodes(), getEdges());
   }, [getEdges, getNodes, persist]);
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest("input, textarea, select")) return;
+      setSelected(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const onConnect = useCallback(
     (c: Connection) => {
       if (locked) return;
@@ -137,17 +177,24 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
 
   const addNode = (type: string, label: string) => {
     if (locked) return;
+    const current = archRef.current;
     const id = crypto.randomUUID();
     const node: Node = {
       id,
       type: "element",
-      position: { x: 80 + nodes.length * 28, y: 90 + nodes.length * 18 },
+      position: { x: 80 + getNodes().length * 28, y: 90 + getNodes().length * 18 },
       data: { label, type },
       zIndex: 1,
     };
     const next = [...getNodes(), node];
     setNodes(next);
-    persist(next, getEdges());
+    if (!current) return;
+    const projected = architectureFromGraph(next, getEdges(), current);
+    persist(next, getEdges(), {
+      elements: projected.elements.map((el) =>
+        el.id === id ? { ...el, properties_json: stampDefaults(type) } : el,
+      ),
+    });
   };
 
   const addBoundary = () => {
@@ -194,10 +241,12 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
         </button>
         <button
           className="btn"
-          aria-pressed={overlayOn}
-          onClick={() => setOverlayOn((on) => !on)}
+          aria-pressed={overlayMode !== "off"}
+          onClick={() =>
+            setOverlayMode((mode) => (mode === "threats" ? "risks" : mode === "risks" ? "off" : "threats"))
+          }
         >
-          {overlayOn ? "Marks on" : "Marks off"}
+          {overlayMode === "threats" ? "Threats" : overlayMode === "risks" ? "Risk heat" : "Marks off"}
         </button>
       </div>
       <div className="canvas-stage">
@@ -283,6 +332,11 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
           projection={architectureFromGraph(nodes, edges, model)}
           locked={locked}
           selection={selected}
+          linked={selected ? linkedRecordsFor(selected.id, catalog) : []}
+          onJump={(row) => {
+            setSelectedId(row.id);
+            setTab(row.tab);
+          }}
           onDelete={removeSelection}
           onElement={(id, patch) => {
             const current = architectureFromGraph(getNodes(), getEdges(), model);

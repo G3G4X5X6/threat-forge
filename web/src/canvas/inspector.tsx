@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Architecture } from "../api";
-import { readFlag, writeFlag } from "./graph";
+import { prettyStatus } from "../lib/copy";
+import { readFlag, writeFlag, type LinkedRecord } from "./graph";
 
 export type Selection =
   | { kind: "element"; id: string }
@@ -16,6 +17,8 @@ export function CanvasInspector({
   onElement,
   onFlow,
   onBoundary,
+  onJump,
+  linked,
 }: {
   arch: Architecture;
   projection: Architecture;
@@ -25,6 +28,8 @@ export function CanvasInspector({
   onElement: (id: string, patch: { name: string; properties_json: string }) => void;
   onFlow: (id: string, patch: { name: string; protocol: string; authentication_json: string; encryption_json: string }) => void;
   onBoundary: (id: string, name: string) => void;
+  onJump: (record: LinkedRecord) => void;
+  linked: LinkedRecord[];
 }) {
   const element =
     selection?.kind === "element"
@@ -79,6 +84,18 @@ export function CanvasInspector({
         <button className="btn btn-danger" disabled={locked} onClick={onDelete}>
           Delete
         </button>
+      )}
+      {linked.length > 0 && (
+        <div className="linked">
+          <div className="kicker">Linked work</div>
+          {linked.map((row) => (
+            <button key={`${row.kind}-${row.id}`} className="btn" onClick={() => onJump(row)}>
+              <span className="kicker">{row.kind}</span>
+              {row.title}
+              {row.status && <span className="kicker"> {prettyStatus(row.status)}</span>}
+            </button>
+          ))}
+        </div>
       )}
     </aside>
   );
@@ -156,6 +173,28 @@ function ElementEditor({
             onChange={(e) => toggle(["privileged"], e.target.checked)}
           />
           Privileged workload
+        </label>
+      )}
+      {element.type === "application" && (
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={readFlag(props, ["csrf_protection"], true)}
+            onChange={(e) => toggle(["csrf_protection"], e.target.checked)}
+          />
+          CSRF protection
+        </label>
+      )}
+      {element.type === "api_endpoint" && (
+        <label className="check">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={readFlag(props, ["mass_assignment"])}
+            onChange={(e) => toggle(["mass_assignment"], e.target.checked)}
+          />
+          Mass assignment
         </label>
       )}
       {zones.length > 0 && <p className="kicker">Inside {zones.join(", ")}</p>}

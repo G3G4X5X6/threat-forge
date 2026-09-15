@@ -140,3 +140,196 @@ export function writeFlag(raw: string, path: string[], value: boolean): string {
   if (last) cursor[last] = value;
   return JSON.stringify(root);
 }
+
+export type WorkspaceJump = "candidates" | "threats" | "scenarios" | "risks" | "controls";
+
+export type LinkedRecord = {
+  kind: "candidate" | "threat" | "scenario" | "risk" | "control";
+  id: string;
+  title: string;
+  status?: string;
+  severity?: string;
+  tab: WorkspaceJump;
+};
+
+export type DomainCatalog = {
+  candidates: Array<{
+    id: string;
+    title: string;
+    status: string;
+    severity: string;
+    affected_element_ids_json: string;
+  }>;
+  threats: Array<Record<string, unknown>>;
+  scenarios: Array<Record<string, unknown>>;
+  risks: Array<Record<string, unknown>>;
+  controls: Array<Record<string, unknown>>;
+};
+
+export function linkedRecordsFor(subjectId: string, catalog: DomainCatalog): LinkedRecord[] {
+  const candidateHits = catalog.candidates.filter((row) => parseAffectedIds(row.affected_element_ids_json).includes(subjectId));
+  const threatHits = catalog.threats.filter((row) =>
+    parseAffectedIds(String(row.affected_element_ids_json ?? "[]")).includes(subjectId),
+  );
+  const threatIds = new Set(threatHits.map((row) => String(row.id)));
+  const scenarioHits = catalog.scenarios.filter((row) => threatIds.has(String(row.threat_id ?? "")));
+  const riskHits = catalog.risks.filter((row) => threatIds.has(String(row.threat_id ?? "")));
+  const controlHits = catalog.controls.filter((row) => threatIds.has(String(row.threat_id ?? "")));
+  return [
+    ...candidateHits.map((row) => ({
+      kind: "candidate" as const,
+      id: row.id,
+      title: row.title,
+      status: row.status,
+      severity: row.severity,
+      tab: "candidates" as const,
+    })),
+    ...threatHits.map((row) => ({
+      kind: "threat" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      status: String(row.status ?? ""),
+      severity: String(row.severity ?? ""),
+      tab: "threats" as const,
+    })),
+    ...scenarioHits.map((row) => ({
+      kind: "scenario" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      tab: "scenarios" as const,
+    })),
+    ...riskHits.map((row) => ({
+      kind: "risk" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      status: String(row.status ?? ""),
+      severity: String(row.final_score ?? ""),
+      tab: "risks" as const,
+    })),
+    ...controlHits.map((row) => ({
+      kind: "control" as const,
+      id: String(row.id),
+      title: String(row.control_id ?? row.id),
+      status: String(row.status ?? ""),
+      tab: "controls" as const,
+    })),
+  ];
+}
+
+export function riskBand(score: number): string {
+  if (score >= 20) return "critical";
+  if (score >= 12) return "high";
+  if (score >= 6) return "medium";
+  return "low";
+}
+
+export function riskHeatByElement(
+  threats: Array<{ id: string; affected_element_ids_json?: unknown }>,
+  risks: Array<{ threat_id?: unknown; final_score?: unknown; status?: unknown }>,
+): Map<string, OverlayMark> {
+  const heat = new Map<string, OverlayMark>();
+  for (const threat of threats) {
+    const related = risks.filter((risk) => String(risk.threat_id ?? "") === threat.id && risk.status !== "closed");
+    if (related.length === 0) continue;
+    const score = Math.max(...related.map((risk) => Number(risk.final_score ?? 0)));
+    const severity = riskBand(score);
+    for (const id of parseAffectedIds(String(threat.affected_element_ids_json ?? "[]"))) {
+      const prev = heat.get(id);
+      const nextRank = SEVERITY_RANK[severity] ?? 0;
+      const prevRank = SEVERITY_RANK[prev?.severity ?? ""] ?? -1;
+      heat.set(id, {
+        count: (prev?.count ?? 0) + related.length,
+        severity: nextRank >= prevRank ? severity : prev!.severity,
+      });
+    }
+  }
+  return heat;
+}
+
+export function stampDefaults(type: string): string {
+  if (type === "api_endpoint") {
+    return JSON.stringify({
+      internet_exposed: true,
+      authentication: { required: false },
+      mass_assignment: false,
+    });
+  }
+  if (type === "application") {
+    return JSON.stringify({ internet_exposed: true, csrf_protection: true });
+  }
+  if (type === "microservice") {
+    return JSON.stringify({ privileged: false });
+  }
+  if (type === "data_store") {
+    return JSON.stringify({ public: false });
+  }
+  if (type === "process" || type === "service") {
+    return JSON.stringify({ authentication: { required: false } });
+  }
+  return "{}";
+}
+
+const LAYOUT_X = [48, 280, 520];
+const LAYOUT_Y = 88;
+const LAYOUT_ROW = 108;
+const LAYOUT_SIZE = { width: 180, height: 72 };
+const LAYOUT_PAD = 36;
+
+function columnFor(type: string): number {
+  if (type === "external_entity") return 0;
+  if (type === "data_store" || type === "queue") return 2;
+  return 1;
+}
+
+export function layoutGraph(
+  elements: Array<{ id: string; type: string; width?: number; height?: number }>,
+  boundaries: Array<{ id: string }>,
+  memberships: Membership[],
+): {
+  elements: Array<{ id: string; x: number; y: number }>;
+  boundaries: Array<{ id: string; x: number; y: number; width: number; height: number }>;
+} {
+  const rows = [0, 0, 0];
+  const placed = elements.map((el) => {
+    const col = columnFor(el.type);
+    const x = LAYOUT_X[col] ?? LAYOUT_X[1];
+    const y = LAYOUT_Y + rows[col] * LAYOUT_ROW;
+    rows[col] += 1;
+    return {
+      id: el.id,
+      x,
+      y,
+      width: el.width ?? LAYOUT_SIZE.width,
+      height: el.height ?? LAYOUT_SIZE.height,
+    };
+  });
+  const byId = new Map(placed.map((el) => [el.id, el]));
+  const laidBoundaries = boundaries.map((boundary) => {
+    const members = memberships
+      .filter((m) => m.boundary_id === boundary.id)
+      .map((m) => byId.get(m.element_id))
+      .filter((el): el is (typeof placed)[number] => Boolean(el));
+    if (members.length === 0) {
+      return { id: boundary.id, x: LAYOUT_X[1] - LAYOUT_PAD, y: LAYOUT_Y - LAYOUT_PAD, width: 480, height: 280 };
+    }
+    const left = Math.min(...members.map((el) => el.x)) - LAYOUT_PAD;
+    const top = Math.min(...members.map((el) => el.y)) - LAYOUT_PAD;
+    const right = Math.max(...members.map((el) => el.x + el.width)) + LAYOUT_PAD;
+    const bottom = Math.max(...members.map((el) => el.y + el.height)) + LAYOUT_PAD;
+    return { id: boundary.id, x: left, y: top, width: right - left, height: bottom - top };
+  });
+  return {
+    elements: placed.map(({ id, x, y }) => ({ id, x, y })),
+    boundaries: laidBoundaries,
+  };
+}
+
+export function draftFlow(sourceId: string, targetId: string) {
+  return {
+    source_id: sourceId,
+    target_id: targetId,
+    protocol: "HTTPS",
+    authentication_json: '{"required":false}',
+    encryption_json: '{"enabled":true}',
+  };
+}

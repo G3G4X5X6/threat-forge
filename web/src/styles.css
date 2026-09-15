@@ -480,6 +480,18 @@ a { color: var(--patina); text-underline-offset: 3px; }
   align-items: center;
   font-size: 13px;
 }
+.linked {
+  display: grid;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dotted var(--rule);
+}
+.linked .btn {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  text-align: left;
+  width: 100%;
+}
 .palette .btn[aria-pressed="true"] {
   background: rgba(29, 88, 92, 0.12);
   color: var(--patina);
