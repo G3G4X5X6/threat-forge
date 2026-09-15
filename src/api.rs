@@ -41,7 +41,9 @@ const SESSION_COOKIE: &str = "tm_session";
         validate_model,
         analyze_model,
         list_candidates,
-        accept_candidate
+        accept_candidate,
+        openapi,
+        job_events
     ),
     tags((name = "threat-modeling", description = "Threat Modeling Platform API"))
 )]
@@ -74,6 +76,7 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/analysis-runs", get(list_runs))
         .route("/threat-models/{id}/candidates", get(list_candidates))
         .route("/threat-models/{id}/threats", get(list_threats))
+        .route("/threat-models/{id}/scenarios", get(list_scenarios))
         .route("/threat-models/{id}/risks", get(list_risks))
         .route(
             "/threat-models/{id}/controls",
@@ -94,6 +97,7 @@ pub fn router(state: AppState) -> Router {
         .route("/risks/{id}/treat", post(treat_risk))
         .route("/controls/{id}/verify", post(verify_control))
         .route("/analysis-runs/{id}", get(get_run))
+        .route("/analysis-runs/{id}/events", get(analysis_events))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/events", get(job_events))
         .route("/reports/{id}", get(get_report))
@@ -191,6 +195,7 @@ async fn health() -> Json<serde_json::Value> {
     Json(serde_json::json!({"status": "ok"}))
 }
 
+#[utoipa::path(get, path = "/api/v1/openapi.json")]
 async fn openapi() -> Json<utoipa::openapi::OpenApi> {
     Json(ApiDoc::openapi())
 }
@@ -435,6 +440,16 @@ async fn list_threats(
     )?))
 }
 
+async fn list_scenarios(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_scenarios_for_model(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
 async fn list_risks(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -641,6 +656,7 @@ async fn get_job(
     Ok(Json(serde_json::to_value(job)?))
 }
 
+#[utoipa::path(get, path = "/api/v1/jobs/{id}/events")]
 async fn job_events(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -651,17 +667,37 @@ async fn job_events(
     if job.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
         return Err(AppError::NotFound("job".into()));
     }
+    Ok(sse_for_job(&state, id))
+}
+
+async fn analysis_events(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
+    ctx.require(Permission::ModelRead)?;
+    let run = application::get_analysis_run(&state.pool, &ctx, &id).await?;
+    let job_id = run
+        .job_id
+        .ok_or_else(|| AppError::NotFound("analysis job".into()))?;
+    Ok(sse_for_job(&state, job_id))
+}
+
+fn sse_for_job(
+    state: &AppState,
+    job_id: String,
+) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
     let rx = state.jobs.subscribe();
     let stream = BroadcastStream::new(rx).filter_map(move |event| {
         let Ok(event) = event else { return None };
-        if event.job_id != id {
+        if event.job_id != job_id {
             return None;
         }
         Some(Ok(Event::default()
             .json_data(event)
             .unwrap_or_else(|_| Event::default().data("{}"))))
     });
-    Ok(Sse::new(stream))
+    Sse::new(stream)
 }
 
 async fn get_report(

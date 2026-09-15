@@ -79,6 +79,31 @@ async fn health_ok() {
 }
 
 #[tokio::test]
+async fn openapi_and_embedded_ui_are_served() {
+    let app = TestApp::spawn().await;
+    let (status, body) = app.json("GET", "/api/v1/openapi.json", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        body.get("openapi").is_some() || body.get("info").is_some(),
+        "{body}"
+    );
+
+    let req = Request::builder()
+        .method("GET")
+        .uri("/")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let html = String::from_utf8_lossy(&bytes);
+    assert!(
+        html.contains("Threat Modeling") || html.contains("root") || html.contains("<div"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
 async fn mvp_closed_loop_and_tenant_isolation() {
     let mut app = TestApp::spawn().await;
 
@@ -198,6 +223,28 @@ async fn mvp_closed_loop_and_tenant_isolation() {
     let (status, body) = app
         .json(
             "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.as_array().unwrap().is_empty());
+
+    let (status, body) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!body.as_array().unwrap().is_empty());
+
+    let (status, body) = app
+        .json(
+            "GET",
             &format!("/api/v1/threat-models/{model_id}/risks"),
             None,
             Some(&token),
@@ -218,6 +265,47 @@ async fn mvp_closed_loop_and_tenant_isolation() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["body"].as_str().unwrap().contains("Checkout API"));
+
+    let (status, body) = app
+        .json("GET", "/api/v1/audit-events", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let events = body.as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["action"] == "setup" || e["action"] == "create"),
+        "{events:?}"
+    );
+
+    let job_id = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/analysis-runs"),
+            None,
+            Some(&token),
+        )
+        .await
+        .1
+        .as_array()
+        .and_then(|runs| runs.first())
+        .and_then(|run| run["job_id"].as_str())
+        .unwrap()
+        .to_string();
+    let sse = Request::builder()
+        .method("GET")
+        .uri(format!("/api/v1/jobs/{job_id}/events"))
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let sse_response = app.router.clone().oneshot(sse).await.unwrap();
+    assert_eq!(sse_response.status(), StatusCode::OK);
+    let ctype = sse_response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(ctype.starts_with("text/event-stream"), "{ctype}");
 
     // Second tenant cannot read the first org's model by ID.
     let other_dir = tempfile::tempdir().unwrap();

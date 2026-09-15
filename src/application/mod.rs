@@ -1212,6 +1212,22 @@ pub async fn list_scenarios(
     .await?)
 }
 
+pub async fn list_scenarios_for_model(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<ThreatScenario>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    Ok(sqlx::query_as::<_, ThreatScenario>(
+        "SELECT s.* FROM threat_scenarios s JOIN threats t ON t.id = s.threat_id
+         WHERE t.model_id=? AND t.organization_id=? ORDER BY s.created_at DESC",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn list_risks(
     pool: &SqlitePool,
     ctx: &TenantCtx,
