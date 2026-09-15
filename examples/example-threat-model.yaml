@@ -8,12 +8,14 @@ elements:
   - id: internet
     type: external_entity
     name: Internet User
+    position: { x: 48, y: 140 }
     properties:
       trust_zone: internet
   - id: api
     type: process
     subtype: service
     name: API Service
+    position: { x: 280, y: 140 }
     properties:
       internet_exposed: true
       authentication:
@@ -21,6 +23,7 @@ elements:
   - id: db
     type: data_store
     name: PostgreSQL Database
+    position: { x: 520, y: 140 }
     properties:
       technology: postgresql
 flows:
@@ -39,8 +42,8 @@ flows:
     encryption:
       enabled: true
 boundaries:
-  - id: internet-boundary
-    name: Internet
   - id: production-boundary
     name: Production
-    parent_id: null
+    position: { x: 220, y: 48 }
+    size: { width: 520, height: 280 }
+    member_ids: [api, db]

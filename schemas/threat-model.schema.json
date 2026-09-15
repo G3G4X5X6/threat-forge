@@ -31,7 +31,8 @@
         "position": {"type": "object"},
         "size": {"type": "object"},
         "tags": {"type": "array", "items": {"type": "string"}},
-        "properties": {"type": "object"}
+        "properties": {"type": "object"},
+        "boundary_ids": {"type": "array", "items": {"type": "string"}}
       }
     },
     "flow": {
@@ -55,6 +56,9 @@
         "id": {"type": "string"},
         "name": {"type": "string"},
         "parent_id": {"type": ["string", "null"]},
+        "position": {"type": "object"},
+        "size": {"type": "object"},
+        "member_ids": {"type": "array", "items": {"type": "string"}},
         "properties": {"type": "object"}
       }
     }

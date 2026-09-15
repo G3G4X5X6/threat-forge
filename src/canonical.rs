@@ -47,6 +47,8 @@ pub struct CanonicalElement {
     pub tags: Vec<String>,
     #[serde(default)]
     pub properties: Value,
+    #[serde(default)]
+    pub boundary_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -87,6 +89,12 @@ pub struct CanonicalBoundary {
     #[serde(default)]
     pub parent_id: Option<String>,
     #[serde(default)]
+    pub position: Option<CanonicalPoint>,
+    #[serde(default)]
+    pub size: Option<CanonicalSize>,
+    #[serde(default)]
+    pub member_ids: Vec<String>,
+    #[serde(default)]
     pub properties: Value,
 }
 
@@ -126,17 +134,45 @@ impl CanonicalModel {
             elements: architecture
                 .elements
                 .iter()
-                .map(CanonicalElement::from_element)
+                .map(|el| {
+                    let mut element = CanonicalElement::from_element(el);
+                    element.boundary_ids = architecture
+                        .memberships
+                        .iter()
+                        .filter(|m| m.element_id == el.id)
+                        .map(|m| m.boundary_id.clone())
+                        .collect();
+                    element
+                })
                 .collect(),
             flows: architecture
                 .flows
                 .iter()
-                .map(CanonicalFlow::from_flow)
+                .map(|flow| {
+                    let mut canonical = CanonicalFlow::from_flow(flow);
+                    let crosses = flow.crosses_trust_boundary
+                        || flow_crosses_memberships(
+                            &flow.source_id,
+                            &flow.target_id,
+                            &architecture.memberships,
+                        );
+                    merge_crosses(&mut canonical.properties, crosses);
+                    canonical
+                })
                 .collect(),
             boundaries: architecture
                 .boundaries
                 .iter()
-                .map(CanonicalBoundary::from_boundary)
+                .map(|b| {
+                    let mut boundary = CanonicalBoundary::from_boundary(b);
+                    boundary.member_ids = architecture
+                        .memberships
+                        .iter()
+                        .filter(|m| m.boundary_id == b.id)
+                        .map(|m| m.element_id.clone())
+                        .collect();
+                    boundary
+                })
                 .collect(),
             assets: vec![],
             data: vec![],
@@ -165,6 +201,7 @@ impl CanonicalElement {
             }),
             tags,
             properties,
+            boundary_ids: Vec::new(),
         }
     }
 
@@ -238,7 +275,47 @@ impl CanonicalBoundary {
             id: b.id.clone(),
             name: b.name.clone(),
             parent_id: b.parent_id.clone(),
+            position: Some(CanonicalPoint {
+                x: b.position_x,
+                y: b.position_y,
+            }),
+            size: Some(CanonicalSize {
+                width: b.width,
+                height: b.height,
+            }),
+            member_ids: Vec::new(),
             properties: serde_json::from_str(&b.properties_json).unwrap_or(json!({})),
         }
     }
+}
+
+pub fn flow_crosses_memberships(
+    source_id: &str,
+    target_id: &str,
+    memberships: &[crate::domain::BoundaryMembership],
+) -> bool {
+    let source: std::collections::BTreeSet<&str> = memberships
+        .iter()
+        .filter(|m| m.element_id == source_id)
+        .map(|m| m.boundary_id.as_str())
+        .collect();
+    let target: std::collections::BTreeSet<&str> = memberships
+        .iter()
+        .filter(|m| m.element_id == target_id)
+        .map(|m| m.boundary_id.as_str())
+        .collect();
+    source != target
+}
+
+fn merge_crosses(properties: &mut Value, crosses: bool) {
+    match properties {
+        Value::Object(map) => {
+            map.insert("crosses_trust_boundary".into(), json!(crosses));
+        }
+        _ => *properties = json!({ "crosses_trust_boundary": crosses }),
+    }
+}
+
+pub fn point_in_rect(px: f64, py: f64, x: f64, y: f64, width: f64, height: f64) -> bool {
+    px >= x && px <= x + width && py >= y && py <= y + height
 }

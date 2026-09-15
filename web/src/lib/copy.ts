@@ -37,6 +37,7 @@ boundaries:
     name: Production
     position: { x: 220, y: 48 }
     size: { width: 520, height: 280 }
+    member_ids: [api, db]
 `;
 
 export function evidenceText(raw: string) {

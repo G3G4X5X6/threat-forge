@@ -2,8 +2,7 @@ import {
   addEdge,
   Background,
   Controls,
-  Handle,
-  Position,
+  MarkerType,
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
@@ -12,7 +11,6 @@ import {
   type Connection,
   type Edge,
   type Node,
-  type NodeTypes,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -20,6 +18,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
+import {
+  applyBoundaryDelta,
+  flowCrossesTrustBoundary,
+  membershipsFromGeometry,
+  nestedParentId,
+  overlayByElement,
+  parseJsonObject,
+  type OverlayMark,
+  type Rect,
+} from "./graph";
+import { CanvasInspector, type Selection } from "./inspector";
+import { nodeTypes } from "./nodes";
 
 const STAMPS = [
   { type: "external_entity", label: "Internet" },
@@ -32,22 +42,8 @@ const STAMPS = [
   { type: "api_endpoint", label: "API" },
 ];
 
-function ElementNode({ data }: { data: { label: string; type: string } }) {
-  return (
-    <div className={`node ${data.type}`}>
-      <Handle type="target" position={Position.Left} />
-      <div className="kind">{data.type.replaceAll("_", " ")}</div>
-      <strong>{data.label}</strong>
-      <Handle type="source" position={Position.Right} />
-    </div>
-  );
-}
-
-function BoundaryNode({ data }: { data: { label: string } }) {
-  return <div className="boundary-node">{data.label}</div>;
-}
-
-const nodeTypes = { element: ElementNode, boundary: BoundaryNode } satisfies NodeTypes;
+const ELEMENT_SIZE = { width: 180, height: 72 };
+const BOUNDARY_SIZE = { width: 480, height: 280 };
 
 export default function ArchitectureCanvas({ modelId, locked }: { modelId: string; locked: boolean }) {
   return (
@@ -60,24 +56,39 @@ export default function ArchitectureCanvas({ modelId, locked }: { modelId: strin
 function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
-  const { fitView } = useReactFlow();
+  const { fitView, getNodes, getEdges } = useReactFlow();
   const arch = useQuery({ queryKey: ["architecture", modelId], queryFn: () => client.architecture(modelId) });
+  const candidates = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [selected, setSelected] = useState<string | null>(null);
+  const [selected, setSelected] = useState<Selection | null>(null);
+  const [overlayOn, setOverlayOn] = useState(true);
   const archRef = useRef(arch.data);
   archRef.current = arch.data;
+  const dragStart = useRef<{ id: string; x: number; y: number; members: Node[] } | null>(null);
+
+  const marks = useMemo(() => {
+    if (!overlayOn) return new Map<string, OverlayMark>();
+    const threatRows = (threats.data ?? []).map((row) => ({
+      status: String(row.status ?? "open"),
+      severity: String(row.severity ?? "medium"),
+      affected_element_ids_json: String(row.affected_element_ids_json ?? "[]"),
+    }));
+    return overlayByElement([...(candidates.data ?? []), ...threatRows]);
+  }, [candidates.data, overlayOn, threats.data]);
 
   const graphKey = arch.data
     ? [...arch.data.elements.map((e) => e.id), ...arch.data.boundaries.map((b) => b.id)].sort().join("|")
     : "";
   useEffect(() => {
     if (!arch.data) return;
-    setNodes(spreadStacked(toNodes(arch.data)));
+    setNodes(spreadStacked(toNodes(arch.data, marks)));
     setEdges(toEdges(arch.data));
-  }, [arch.data, setEdges, setNodes]);
+  }, [arch.data, marks, setEdges, setNodes]);
   useEffect(() => {
     if (!graphKey) return;
+    setSelected(null);
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const frame = window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
@@ -97,73 +108,31 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
     (nextNodes: Node[], nextEdges: Edge[], patch?: Partial<Architecture>) => {
       const current = archRef.current;
       if (locked || !current) return;
-      const byId = new Map((patch?.elements ?? current.elements).map((e) => [e.id, e]));
-      const elements = nextNodes
-        .filter((n) => n.type === "element")
-        .map((n) => {
-          const prev = byId.get(n.id);
-          return {
-            id: n.id,
-            type: String((n.data as { type?: string }).type ?? prev?.type ?? "process"),
-            subtype: prev?.subtype,
-            name: String((n.data as { label?: string }).label ?? prev?.name ?? n.id),
-            description: prev?.description,
-            position_x: n.position.x,
-            position_y: n.position.y,
-            width: prev?.width ?? 180,
-            height: prev?.height ?? 72,
-            tags_json: prev?.tags_json ?? "[]",
-            properties_json: prev?.properties_json ?? "{}",
-          };
-        });
-      const flows = nextEdges.map((e) => {
-        const prev = current.flows.find((f) => f.id === e.id);
-        return {
-          id: e.id,
-          source_id: e.source,
-          target_id: e.target,
-          name: prev?.name,
-          protocol: prev?.protocol ?? "HTTPS",
-          authentication_json: prev?.authentication_json ?? "{}",
-          encryption_json: prev?.encryption_json ?? '{"enabled":true}',
-          properties_json: prev?.properties_json ?? "{}",
-        };
-      });
-      const boundaries = nextNodes
-        .filter((n) => n.type === "boundary")
-        .map((n) => {
-          const prev = current.boundaries.find((b) => b.id === n.id);
-          return {
-            id: n.id,
-            name: String((n.data as { label?: string }).label ?? prev?.name ?? "Trust boundary"),
-            parent_id: prev?.parent_id,
-            position_x: n.position.x,
-            position_y: n.position.y,
-            width: Number(n.style?.width ?? prev?.width ?? 480),
-            height: Number(n.style?.height ?? prev?.height ?? 280),
-          };
-        });
-      save.mutate({
-        ...current,
-        ...patch,
-        elements,
-        flows,
-        boundaries: boundaries.length ? boundaries : current.boundaries,
-      });
+      save.mutate(architectureFromGraph(nextNodes, nextEdges, current, patch));
     },
     [locked, save],
   );
 
+  const persistView = useCallback(() => {
+    persist(getNodes(), getEdges());
+  }, [getEdges, getNodes, persist]);
+
   const onConnect = useCallback(
     (c: Connection) => {
       if (locked) return;
-      setEdges((eds) => {
-        const next = addEdge({ ...c, id: `flow-${crypto.randomUUID()}`, label: "HTTPS" }, eds);
-        persist(nodes, next);
-        return next;
-      });
+      const next = addEdge(
+        {
+          ...c,
+          id: `flow-${crypto.randomUUID()}`,
+          label: "HTTPS",
+          markerEnd: arrow("#141c2b"),
+        },
+        getEdges(),
+      );
+      setEdges(next);
+      persist(getNodes(), next);
     },
-    [locked, nodes, persist, setEdges],
+    [getEdges, getNodes, locked, persist, setEdges],
   );
 
   const addNode = (type: string, label: string) => {
@@ -174,10 +143,11 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
       type: "element",
       position: { x: 80 + nodes.length * 28, y: 90 + nodes.length * 18 },
       data: { label, type },
+      zIndex: 1,
     };
-    const next = [...nodes, node];
+    const next = [...getNodes(), node];
     setNodes(next);
-    persist(next, edges);
+    persist(next, getEdges());
   };
 
   const addBoundary = () => {
@@ -187,22 +157,29 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
       id,
       type: "boundary",
       position: { x: 36, y: 36 },
-      style: { width: 480, height: 280, zIndex: 0 },
+      style: { width: BOUNDARY_SIZE.width, height: BOUNDARY_SIZE.height, zIndex: 0 },
       data: { label: "Trust boundary" },
     };
-    const next = [...nodes, node];
+    const next = [...getNodes(), node];
     setNodes(next);
-    persist(next, edges);
+    persist(next, getEdges());
   };
 
-  const selectedEl = useMemo(
-    () => arch.data?.elements.find((e) => e.id === selected),
-    [arch.data, selected],
-  );
+  const removeSelection = () => {
+    if (locked || !selected) return;
+    const nextNodes = getNodes().filter((n) => n.id !== selected.id);
+    const nextEdges = getEdges().filter((e) => e.id !== selected.id && e.source !== selected.id && e.target !== selected.id);
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    setSelected(null);
+    persist(nextNodes, nextEdges);
+  };
 
   if (arch.isError) {
     return <QueryError message={(arch.error as Error).message} onRetry={() => void arch.refetch()} />;
   }
+
+  const model = arch.data;
 
   return (
     <div className="canvas-desk">
@@ -215,6 +192,13 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
         <button className="btn" disabled={locked} onClick={addBoundary}>
           Trust
         </button>
+        <button
+          className="btn"
+          aria-pressed={overlayOn}
+          onClick={() => setOverlayOn((on) => !on)}
+        >
+          {overlayOn ? "Marks on" : "Marks off"}
+        </button>
       </div>
       <div className="canvas-stage">
         {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
@@ -225,12 +209,63 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
           <ReactFlow
             nodes={nodes}
             edges={edges}
-            onNodesChange={onNodesChange}
+            onNodesChange={(changes) => {
+              onNodesChange(changes);
+              if (changes.some((change) => change.type === "dimensions" && change.resizing === false)) {
+                persistView();
+              }
+            }}
             onEdgesChange={onEdgesChange}
             onConnect={onConnect}
             nodeTypes={nodeTypes}
-            onNodeDragStop={(_, _node, nds) => persist(nds, edges)}
-            onNodeClick={(_, n) => setSelected(n.id)}
+            onNodeDragStart={(_, node) => {
+              dragStart.current = { id: node.id, x: node.position.x, y: node.position.y, members: getNodes() };
+            }}
+            onNodeDrag={(_, node) => {
+              const start = dragStart.current;
+              if (!start || start.id !== node.id || node.type !== "boundary") return;
+              const dx = node.position.x - start.x;
+              const dy = node.position.y - start.y;
+              const memberships = membershipsFromGeometry(
+                start.members.filter((n) => n.type === "element").map(nodeRect),
+                start.members.filter((n) => n.type === "boundary").map(nodeRect),
+              );
+              const moved = applyBoundaryDelta(
+                start.members.filter((n) => n.type === "element").map((n) => ({ id: n.id, x: n.position.x, y: n.position.y })),
+                memberships,
+                node.id,
+                dx,
+                dy,
+              );
+              const byId = new Map(moved.map((el) => [el.id, el]));
+              setNodes((nds) =>
+                nds.map((n) => {
+                  const next = byId.get(n.id);
+                  return next ? { ...n, position: { x: next.x, y: next.y } } : n;
+                }),
+              );
+            }}
+            onNodeDragStop={() => persistView()}
+            onNodeClick={(_, n) => setSelected({ kind: n.type === "boundary" ? "boundary" : "element", id: n.id })}
+            onEdgeClick={(_, e) => setSelected({ kind: "flow", id: e.id })}
+            onPaneClick={() => setSelected(null)}
+            onNodesDelete={(deleted) => {
+              const ids = new Set(deleted.map((n) => n.id));
+              persist(
+                getNodes().filter((n) => !ids.has(n.id)),
+                getEdges().filter((e) => !ids.has(e.source) && !ids.has(e.target)),
+              );
+              setSelected(null);
+            }}
+            onEdgesDelete={(deleted) => {
+              const ids = new Set(deleted.map((e) => e.id));
+              persist(
+                getNodes(),
+                getEdges().filter((e) => !ids.has(e.id)),
+              );
+              setSelected(null);
+            }}
+            deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
             nodesDraggable={!locked}
             nodesConnectable={!locked}
             elementsSelectable
@@ -242,75 +277,117 @@ function CanvasInner({ modelId, locked }: { modelId: string; locked: boolean }) 
           </ReactFlow>
         </div>
       </div>
-      <aside className="inspector">
-        <div className="kicker">Selected component</div>
-        {selectedEl ? (
-          <ElementEditor
-            locked={locked}
-            element={selectedEl}
-            onChange={(properties_json, name) => {
-              const current = archRef.current;
-              if (!current) return;
-              const elements = current.elements.map((el) =>
-                el.id === selectedEl.id ? { ...el, properties_json, name } : el,
-              );
-              const nextNodes = nodes.map((n) =>
-                n.id === selectedEl.id ? { ...n, data: { ...n.data, label: name } } : n,
-              );
-              setNodes(nextNodes);
-              persist(nextNodes, edges, { elements });
-            }}
-          />
-        ) : (
-          <div className="empty">Select a component to edit its name and rule inputs.</div>
-        )}
-      </aside>
+      {model ? (
+        <CanvasInspector
+          arch={model}
+          projection={architectureFromGraph(nodes, edges, model)}
+          locked={locked}
+          selection={selected}
+          onDelete={removeSelection}
+          onElement={(id, patch) => {
+            const current = architectureFromGraph(getNodes(), getEdges(), model);
+            const elements = current.elements.map((el) => (el.id === id ? { ...el, ...patch } : el));
+            const nextNodes = getNodes().map((n) =>
+              n.id === id ? { ...n, data: { ...n.data, label: patch.name } } : n,
+            );
+            setNodes(nextNodes);
+            persist(nextNodes, getEdges(), { elements });
+          }}
+          onFlow={(id, patch) => {
+            const current = architectureFromGraph(getNodes(), getEdges(), model);
+            const flows = current.flows.map((f) => (f.id === id ? { ...f, ...patch } : f));
+            const nextEdges = getEdges().map((e) => (e.id === id ? { ...e, label: patch.protocol } : e));
+            setEdges(nextEdges);
+            persist(getNodes(), nextEdges, { flows });
+          }}
+          onBoundary={(id, name) => {
+            const nextNodes = getNodes().map((n) => (n.id === id ? { ...n, data: { ...n.data, label: name } } : n));
+            setNodes(nextNodes);
+            persist(nextNodes, getEdges());
+          }}
+        />
+      ) : (
+        <aside className="inspector">
+          <div className="kicker">Selection</div>
+          <div className="empty">Select a component, flow, or trust boundary.</div>
+        </aside>
+      )}
     </div>
   );
 }
 
-function ElementEditor({
-  element,
-  locked,
-  onChange,
-}: {
-  element: Architecture["elements"][number];
-  locked: boolean;
-  onChange: (propertiesJson: string, name: string) => void;
-}) {
-  const [name, setName] = useState(element.name);
-  const [props, setProps] = useState(element.properties_json);
-  useEffect(() => {
-    setName(element.name);
-    setProps(element.properties_json);
-  }, [element]);
-  return (
-    <>
-      <label className="field">
-        <span>Name</span>
-        <input disabled={locked} value={name} onChange={(e) => setName(e.target.value)} onBlur={() => onChange(props, name)} />
-      </label>
-      <label className="field">
-        <span>Properties (rule inputs)</span>
-        <textarea disabled={locked} rows={10} value={props} onChange={(e) => setProps(e.target.value)} onBlur={() => onChange(props, name)} />
-      </label>
-    </>
-  );
+function architectureFromGraph(
+  nextNodes: Node[],
+  nextEdges: Edge[],
+  current: Architecture,
+  patch?: Partial<Architecture>,
+): Architecture {
+  const byId = new Map((patch?.elements ?? current.elements).map((e) => [e.id, e]));
+  const elements = nextNodes
+    .filter((n) => n.type === "element")
+    .map((n) => {
+      const prev = byId.get(n.id);
+      const rect = nodeRect(n);
+      return {
+        id: n.id,
+        type: String((n.data as { type?: string }).type ?? prev?.type ?? "process"),
+        subtype: prev?.subtype,
+        name: String((n.data as { label?: string }).label ?? prev?.name ?? n.id),
+        description: prev?.description,
+        position_x: n.position.x,
+        position_y: n.position.y,
+        width: rect.width,
+        height: rect.height,
+        tags_json: prev?.tags_json ?? "[]",
+        properties_json: prev?.properties_json ?? "{}",
+      };
+    });
+  const boundaryRects = nextNodes.filter((n) => n.type === "boundary").map(nodeRect);
+  const boundaries = nextNodes
+    .filter((n) => n.type === "boundary")
+    .map((n) => {
+      const prev = current.boundaries.find((b) => b.id === n.id);
+      const rect = nodeRect(n);
+      return {
+        id: n.id,
+        name: String((n.data as { label?: string }).label ?? prev?.name ?? "Trust boundary"),
+        parent_id: nestedParentId(rect, boundaryRects),
+        position_x: n.position.x,
+        position_y: n.position.y,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  const memberships = membershipsFromGeometry(elements.map(elementRect), boundaryRects);
+  const markCrossing = (flow: Architecture["flows"][number]) => {
+    const properties = parseJsonObject(flow.properties_json);
+    properties.crosses_trust_boundary = flowCrossesTrustBoundary(flow.source_id, flow.target_id, memberships);
+    return { ...flow, properties_json: JSON.stringify(properties) };
+  };
+  const flows = (patch?.flows ?? nextEdges.map((e) => {
+    const prev = current.flows.find((f) => f.id === e.id);
+    return {
+      id: e.id,
+      source_id: e.source,
+      target_id: e.target,
+      name: prev?.name,
+      protocol: String(e.label ?? prev?.protocol ?? "HTTPS"),
+      authentication_json: prev?.authentication_json ?? "{}",
+      encryption_json: prev?.encryption_json ?? '{"enabled":true}',
+      properties_json: prev?.properties_json ?? "{}",
+    };
+  })).map(markCrossing);
+  return {
+    ...current,
+    ...patch,
+    elements: patch?.elements ?? elements,
+    flows,
+    boundaries,
+    memberships,
+  };
 }
 
-function spreadStacked(nodes: Node[]): Node[] {
-  const seen = new Map<string, number>();
-  return nodes.map((n) => {
-    if (n.type !== "element") return n;
-    const key = `${Math.round(n.position.x)},${Math.round(n.position.y)}`;
-    const count = seen.get(key) ?? 0;
-    seen.set(key, count + 1);
-    if (count === 0) return n;
-    return { ...n, position: { x: n.position.x + count * 220, y: n.position.y } };
-  });
-}
-
-function toNodes(arch: Architecture): Node[] {
+function toNodes(arch: Architecture, marks: Map<string, OverlayMark>): Node[] {
   const boundaries: Node[] = arch.boundaries.map((b) => ({
     id: b.id,
     type: "boundary",
@@ -323,18 +400,57 @@ function toNodes(arch: Architecture): Node[] {
     id: el.id,
     type: "element",
     position: { x: el.position_x, y: el.position_y },
-    data: { label: el.name, type: el.type },
+    data: { label: el.name, type: el.type, overlay: marks.get(el.id) },
     zIndex: 1,
   }));
   return [...boundaries, ...elements];
 }
 
 function toEdges(arch: Architecture): Edge[] {
-  return arch.flows.map((f) => ({
-    id: f.id,
-    source: f.source_id,
-    target: f.target_id,
-    label: f.protocol ?? undefined,
-    style: { stroke: "#1a2740" },
-  }));
+  return arch.flows.map((f) => {
+    const crosses = Boolean(parseJsonObject(f.properties_json).crosses_trust_boundary);
+    const color = crosses ? "#6f2a1f" : "#141c2b";
+    return {
+      id: f.id,
+      source: f.source_id,
+      target: f.target_id,
+      label: f.protocol ?? undefined,
+      className: crosses ? "flow-crossing" : undefined,
+      markerEnd: arrow(color),
+      style: { stroke: color, strokeDasharray: crosses ? "6 4" : undefined },
+    };
+  });
+}
+
+function arrow(color: string) {
+  return { type: MarkerType.ArrowClosed, width: 16, height: 16, color };
+}
+
+function nodeRect(node: Node): Rect {
+  const isBoundary = node.type === "boundary";
+  return {
+    id: node.id,
+    x: node.position.x,
+    y: node.position.y,
+    width: Number(node.measured?.width ?? node.style?.width ?? (isBoundary ? BOUNDARY_SIZE.width : ELEMENT_SIZE.width)),
+    height: Number(
+      node.measured?.height ?? node.style?.height ?? (isBoundary ? BOUNDARY_SIZE.height : ELEMENT_SIZE.height),
+    ),
+  };
+}
+
+function elementRect(el: Architecture["elements"][number]): Rect {
+  return { id: el.id, x: el.position_x, y: el.position_y, width: el.width, height: el.height };
+}
+
+function spreadStacked(nodes: Node[]): Node[] {
+  const seen = new Map<string, number>();
+  return nodes.map((n) => {
+    if (n.type !== "element") return n;
+    const key = `${Math.round(n.position.x)},${Math.round(n.position.y)}`;
+    const count = seen.get(key) ?? 0;
+    seen.set(key, count + 1);
+    if (count === 0) return n;
+    return { ...n, position: { x: n.position.x + count * 220, y: n.position.y } };
+  });
 }

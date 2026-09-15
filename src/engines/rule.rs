@@ -368,22 +368,64 @@ boundaries: []
     }
 
     #[test]
-    fn public_data_store_matches() {
+    fn unencrypted_trust_boundary_crossing_matches() {
         let yaml = r#"
 schema_version: "1.0"
 id: tm
-name: cloud
+name: crossing
 elements:
-  - id: bucket
-    type: data_store
-    name: Public bucket
-    properties: { public: true }
-flows: []
+  - id: internet
+    type: external_entity
+    name: User
+  - id: api
+    type: process
+    name: API
+flows:
+  - id: flow-1
+    source_id: internet
+    target_id: api
+    protocol: HTTP
+    encryption: { enabled: false }
+    properties: { crosses_trust_boundary: true }
 boundaries: []
 "#;
         let model = CanonicalModel::from_yaml(yaml).unwrap();
-        let rule = parse_rule(include_str!("../../rules/cloud.public-data-store.yaml")).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/core.trust-boundary-crossing-unencrypted.yaml"
+        ))
+        .unwrap();
         let hits = analyze_model(&model, &[rule]).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn encrypted_trust_boundary_crossing_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: crossing
+elements:
+  - id: internet
+    type: external_entity
+    name: User
+  - id: api
+    type: process
+    name: API
+flows:
+  - id: flow-1
+    source_id: internet
+    target_id: api
+    protocol: HTTPS
+    encryption: { enabled: true }
+    properties: { crosses_trust_boundary: true }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/core.trust-boundary-crossing-unencrypted.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
     }
 }

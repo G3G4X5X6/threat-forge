@@ -459,3 +459,72 @@ async fn v1_project_role_override_grants_write() {
         .await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn architecture_infers_membership_and_boundary_crossing() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "API", "description": "canvas"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Canvas model", "environment": "production"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (status, body) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "internet", "type": "external_entity", "name": "Internet", "position": {"x": 48, "y": 140}},
+                    {"id": "api", "type": "process", "name": "API", "position": {"x": 280, "y": 140}}
+                ],
+                "flows": [
+                    {
+                        "id": "flow-1",
+                        "source_id": "internet",
+                        "target_id": "api",
+                        "protocol": "HTTP",
+                        "encryption": {"enabled": false}
+                    }
+                ],
+                "boundaries": [
+                    {"id": "prod", "name": "Production", "position": {"x": 220, "y": 48}, "size": {"width": 520, "height": 280}}
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let memberships = body["memberships"].as_array().unwrap();
+    assert!(
+        memberships
+            .iter()
+            .any(|m| m["boundary_id"] == "prod" && m["element_id"] == "api"),
+        "{memberships:?}"
+    );
+    assert!(
+        !memberships.iter().any(|m| m["element_id"] == "internet"),
+        "{memberships:?}"
+    );
+    let flow = body["flows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "flow-1")
+        .unwrap();
+    assert_eq!(flow["crosses_trust_boundary"], true, "{flow}");
+}

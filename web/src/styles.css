@@ -438,6 +438,7 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 
 .node {
+  position: relative;
   background: var(--sheet);
   border: 1px solid var(--ink);
   padding: 8px 10px 10px;
@@ -448,10 +449,22 @@ a { color: var(--patina); text-underline-offset: 3px; }
 .node strong {
   font-family: "Source Serif 4", Georgia, serif;
   font-weight: 650;
+  display: block;
+  padding-right: 22px;
 }
 .node.external_entity { border-style: dashed; }
-.node.data_store { border-width: 2px; }
+.node.data_store { border-width: 2px; border-top-width: 3px; border-bottom-width: 3px; }
 .node.api_endpoint { border-color: var(--oxide); }
+.node.queue { border-style: dotted; }
+.node.microservice { background: #f4f7f8; }
+.node-mark {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  min-width: 18px;
+  justify-content: center;
+  background: var(--sheet);
+}
 .boundary-node {
   background: rgba(29, 88, 92, 0.06);
   border: 1.5px dashed var(--patina);
@@ -460,6 +473,22 @@ a { color: var(--patina); text-underline-offset: 3px; }
   padding: 8px 10px;
   width: 100%;
   height: 100%;
+}
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+}
+.palette .btn[aria-pressed="true"] {
+  background: rgba(29, 88, 92, 0.12);
+  color: var(--patina);
+}
+.react-flow__edge.flow-crossing .react-flow__edge-text {
+  fill: var(--oxide);
+}
+.react-flow__resize-control {
+  border-color: var(--patina);
 }
 
 .toast-stack {

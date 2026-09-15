@@ -225,6 +225,7 @@ export type ArchitectureWrite = {
     position?: { x: number; y: number };
     size?: { width: number; height: number };
     properties?: unknown;
+    boundary_ids?: string[];
   }>;
   flows: Array<{
     id?: string;
@@ -242,6 +243,7 @@ export type ArchitectureWrite = {
     parent_id?: string | null;
     position?: { x: number; y: number };
     size?: { width: number; height: number };
+    member_ids?: string[];
   }>;
 };
 
@@ -256,6 +258,7 @@ export function toWrite(arch: Architecture): ArchitectureWrite {
       position: { x: el.position_x, y: el.position_y },
       size: { width: el.width, height: el.height },
       properties: JSON.parse(el.properties_json || "{}"),
+      boundary_ids: arch.memberships.filter((m) => m.element_id === el.id).map((m) => m.boundary_id),
     })),
     flows: arch.flows.map((f) => ({
       id: f.id,
@@ -273,6 +276,7 @@ export function toWrite(arch: Architecture): ArchitectureWrite {
       parent_id: b.parent_id,
       position: { x: b.position_x, y: b.position_y },
       size: { width: b.width, height: b.height },
+      member_ids: arch.memberships.filter((m) => m.boundary_id === b.id).map((m) => m.element_id),
     })),
   };
 }

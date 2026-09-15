@@ -702,10 +702,15 @@ pub async fn put_architecture(
         .execute(pool)
         .await?;
 
+    let mut placed_elements = Vec::new();
     let mut element_ids = Vec::new();
     for el in &body.elements {
         let id = el.id.clone().unwrap_or_else(new_id);
         element_ids.push(id.clone());
+        let x = el.position.as_ref().map(|p| p.x).unwrap_or(80.0);
+        let y = el.position.as_ref().map(|p| p.y).unwrap_or(80.0);
+        let width = el.size.as_ref().map(|s| s.width).unwrap_or(180.0);
+        let height = el.size.as_ref().map(|s| s.height).unwrap_or(72.0);
         sqlx::query(
             "INSERT INTO architecture_elements (id, organization_id, model_id, type, subtype, name, description, position_x, position_y, width, height, tags_json, properties_json, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -717,20 +722,26 @@ pub async fn put_architecture(
         .bind(&el.subtype)
         .bind(&el.name)
         .bind(&el.description)
-        .bind(el.position.as_ref().map(|p| p.x).unwrap_or(80.0))
-        .bind(el.position.as_ref().map(|p| p.y).unwrap_or(80.0))
-        .bind(el.size.as_ref().map(|s| s.width).unwrap_or(180.0))
-        .bind(el.size.as_ref().map(|s| s.height).unwrap_or(72.0))
+        .bind(x)
+        .bind(y)
+        .bind(width)
+        .bind(height)
         .bind(serde_json::to_string(&el.tags)?)
         .bind(el.properties.to_string())
         .bind(&ts)
         .bind(&ts)
         .execute(pool)
         .await?;
+        placed_elements.push((id, x, y, width, height, el.boundary_ids.clone()));
     }
 
+    let mut placed_boundaries = Vec::new();
     for boundary in &body.boundaries {
         let id = boundary.id.clone().unwrap_or_else(new_id);
+        let x = boundary.position.as_ref().map(|p| p.x).unwrap_or(40.0);
+        let y = boundary.position.as_ref().map(|p| p.y).unwrap_or(40.0);
+        let width = boundary.size.as_ref().map(|s| s.width).unwrap_or(520.0);
+        let height = boundary.size.as_ref().map(|s| s.height).unwrap_or(320.0);
         sqlx::query(
             "INSERT INTO trust_boundaries (id, organization_id, model_id, name, parent_id, position_x, position_y, width, height, properties_json, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -740,46 +751,79 @@ pub async fn put_architecture(
         .bind(model_id)
         .bind(&boundary.name)
         .bind(&boundary.parent_id)
-        .bind(boundary.position.as_ref().map(|p| p.x).unwrap_or(40.0))
-        .bind(boundary.position.as_ref().map(|p| p.y).unwrap_or(40.0))
-        .bind(boundary.size.as_ref().map(|s| s.width).unwrap_or(520.0))
-        .bind(boundary.size.as_ref().map(|s| s.height).unwrap_or(320.0))
+        .bind(x)
+        .bind(y)
+        .bind(width)
+        .bind(height)
         .bind(boundary.properties.to_string())
         .bind(&ts)
         .bind(&ts)
         .execute(pool)
         .await?;
-        for member in &boundary.member_ids {
-            sqlx::query("INSERT OR IGNORE INTO boundary_memberships (boundary_id, element_id) VALUES (?, ?)")
-                .bind(&id)
-                .bind(member)
-                .execute(pool)
-                .await?;
-        }
+        placed_boundaries.push((id, x, y, width, height, boundary.member_ids.clone()));
     }
 
-    for el in &body.elements {
-        if let Some(eid) = &el.id {
-            for bid in &el.boundary_ids {
-                sqlx::query("INSERT OR IGNORE INTO boundary_memberships (boundary_id, element_id) VALUES (?, ?)")
-                    .bind(bid)
-                    .bind(eid)
-                    .execute(pool)
-                    .await?;
+    let mut memberships = Vec::new();
+    for (eid, x, y, width, height, boundary_ids) in &placed_elements {
+        let cx = x + width / 2.0;
+        let cy = y + height / 2.0;
+        for (bid, bx, by, bw, bh, _) in &placed_boundaries {
+            if crate::canonical::point_in_rect(cx, cy, *bx, *by, *bw, *bh) {
+                memberships.push((bid.clone(), eid.clone()));
             }
         }
+        for bid in boundary_ids {
+            memberships.push((bid.clone(), eid.clone()));
+        }
     }
+    for (bid, _, _, _, _, member_ids) in &placed_boundaries {
+        for eid in member_ids {
+            memberships.push((bid.clone(), eid.clone()));
+        }
+    }
+    memberships.sort();
+    memberships.dedup();
+    for (bid, eid) in &memberships {
+        sqlx::query(
+            "INSERT OR IGNORE INTO boundary_memberships (boundary_id, element_id) VALUES (?, ?)",
+        )
+        .bind(bid)
+        .bind(eid)
+        .execute(pool)
+        .await?;
+    }
+    let membership_rows: Vec<crate::domain::BoundaryMembership> = memberships
+        .into_iter()
+        .map(
+            |(boundary_id, element_id)| crate::domain::BoundaryMembership {
+                boundary_id,
+                element_id,
+            },
+        )
+        .collect();
 
     for flow in &body.flows {
         if !element_ids.contains(&flow.source_id) || !element_ids.contains(&flow.target_id) {
             return Err(AppError::Validation("flow source/target must exist".into()));
         }
         let id = flow.id.clone().unwrap_or_else(new_id);
+        let mut properties = flow.properties.clone();
         let crosses = flow
             .properties
             .get("crosses_trust_boundary")
             .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || crate::canonical::flow_crosses_memberships(
+                &flow.source_id,
+                &flow.target_id,
+                &membership_rows,
+            );
+        match &mut properties {
+            Value::Object(map) => {
+                map.insert("crosses_trust_boundary".into(), json!(crosses));
+            }
+            _ => properties = json!({ "crosses_trust_boundary": crosses }),
+        }
         sqlx::query(
             "INSERT INTO data_flows (id, organization_id, model_id, name, source_id, target_id, protocol, authentication_json, encryption_json, data_ids_json, crosses_trust_boundary, properties_json, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -795,7 +839,7 @@ pub async fn put_architecture(
         .bind(flow.encryption.to_string())
         .bind(serde_json::to_string(&flow.data_ids)?)
         .bind(if crosses { 1 } else { 0 })
-        .bind(flow.properties.to_string())
+        .bind(properties.to_string())
         .bind(&ts)
         .bind(&ts)
         .execute(pool)
@@ -1696,7 +1740,7 @@ pub async fn import_model(
                 size: e.size.clone(),
                 tags: e.tags.clone(),
                 properties: e.properties.clone(),
-                boundary_ids: vec![],
+                boundary_ids: e.boundary_ids.clone(),
             })
             .collect(),
         flows: parsed
@@ -1721,9 +1765,9 @@ pub async fn import_model(
                 id: Some(b.id.clone()),
                 name: b.name.clone(),
                 parent_id: b.parent_id.clone(),
-                position: None,
-                size: None,
-                member_ids: vec![],
+                position: b.position.clone(),
+                size: b.size.clone(),
+                member_ids: b.member_ids.clone(),
                 properties: b.properties.clone(),
             })
             .collect(),
