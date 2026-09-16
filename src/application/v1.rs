@@ -679,8 +679,8 @@ pub async fn patch_remediation(
 
 pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     ctx.require(Permission::ModelRead)?;
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT library_id, name, severity, stride FROM threat_library_items
+    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT library_id, name, severity, stride, taxonomy_json FROM threat_library_items
          WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -688,16 +688,24 @@ pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(library_id, name, severity, stride)| {
-            json!({"library_id": library_id, "name": name, "severity": severity, "stride": stride})
+        .map(|(library_id, name, severity, stride, taxonomy_json)| {
+            let taxonomy: Value =
+                serde_json::from_str(&taxonomy_json).unwrap_or_else(|_| json!([]));
+            json!({
+                "library_id": library_id,
+                "name": name,
+                "severity": severity,
+                "stride": stride,
+                "taxonomy": taxonomy,
+            })
         })
         .collect())
 }
 
 pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     ctx.require(Permission::ModelRead)?;
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT control_id, name, description FROM controls
+    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT control_id, name, description, taxonomy_json FROM controls
          WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -705,10 +713,193 @@ pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResu
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(control_id, name, description)| {
-            json!({"control_id": control_id, "name": name, "description": description})
+        .map(|(control_id, name, description, taxonomy_json)| {
+            let taxonomy: Value =
+                serde_json::from_str(&taxonomy_json).unwrap_or_else(|_| json!([]));
+            json!({
+                "control_id": control_id,
+                "name": name,
+                "description": description,
+                "taxonomy": taxonomy,
+            })
         })
         .collect())
+}
+
+pub async fn list_taxonomy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    scheme: Option<&str>,
+) -> AppResult<Vec<crate::domain::TaxonomyItem>> {
+    ctx.require(Permission::ModelRead)?;
+    if let Some(scheme) = scheme.filter(|s| !s.trim().is_empty()) {
+        return Ok(sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+            "SELECT * FROM taxonomy_items
+             WHERE scheme=? AND (organization_id IS NULL OR organization_id=?)
+             ORDER BY scheme, key",
+        )
+        .bind(scheme.trim())
+        .bind(&ctx.organization_id)
+        .fetch_all(pool)
+        .await?);
+    }
+    Ok(sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+        "SELECT * FROM taxonomy_items
+         WHERE organization_id IS NULL OR organization_id=?
+         ORDER BY scheme, key",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SearchHit {
+    pub kind: String,
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub model_id: Option<String>,
+    pub project_id: Option<String>,
+    pub href: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SearchResponse {
+    pub query: String,
+    pub hits: Vec<SearchHit>,
+}
+
+pub async fn search(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    query: &str,
+) -> AppResult<SearchResponse> {
+    ctx.require(Permission::ProjectRead)?;
+    let q = query.trim();
+    if q.len() < 2 {
+        return Err(AppError::Validation(
+            "search query must be at least 2 characters".into(),
+        ));
+    }
+    let pattern = format!("%{}%", q.to_ascii_lowercase());
+    let mut hits = Vec::new();
+
+    let projects: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, name FROM projects
+         WHERE organization_id=? AND lower(name) LIKE ?
+         ORDER BY name LIMIT 8",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await?;
+    for (id, name) in projects {
+        hits.push(SearchHit {
+            kind: "project".into(),
+            id: id.clone(),
+            title: name,
+            subtitle: None,
+            model_id: None,
+            project_id: Some(id),
+            href: "/projects".into(),
+        });
+    }
+
+    let models: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT m.id, m.name, m.project_id, p.name FROM threat_models m
+         JOIN projects p ON p.id = m.project_id
+         WHERE m.organization_id=? AND (lower(m.name) LIKE ? OR lower(COALESCE(m.description,'')) LIKE ?)
+         ORDER BY m.name LIMIT 8",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&pattern)
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await?;
+    for (id, name, project_id, project_name) in models {
+        hits.push(SearchHit {
+            kind: "threat_model".into(),
+            id: id.clone(),
+            title: name,
+            subtitle: Some(project_name),
+            model_id: Some(id.clone()),
+            project_id: Some(project_id),
+            href: format!("/models/{id}"),
+        });
+    }
+
+    let threats: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, title, model_id, severity FROM threats
+         WHERE organization_id=? AND (lower(title) LIKE ? OR lower(COALESCE(description,'')) LIKE ? OR lower(taxonomy_json) LIKE ?)
+         ORDER BY updated_at DESC LIMIT 10",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&pattern)
+    .bind(&pattern)
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await?;
+    for (id, title, model_id, severity) in threats {
+        hits.push(SearchHit {
+            kind: "threat".into(),
+            id: id.clone(),
+            title,
+            subtitle: severity,
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=threats"),
+        });
+    }
+
+    let findings: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, title, model_id, status FROM findings
+         WHERE organization_id=? AND lower(title) LIKE ?
+         ORDER BY updated_at DESC LIMIT 8",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await?;
+    for (id, title, model_id, status) in findings {
+        hits.push(SearchHit {
+            kind: "finding".into(),
+            id,
+            title,
+            subtitle: Some(status),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=findings"),
+        });
+    }
+
+    let library: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT library_id, name, severity FROM threat_library_items
+         WHERE (organization_id IS NULL OR organization_id=?)
+           AND (lower(name) LIKE ? OR lower(taxonomy_json) LIKE ?)
+         ORDER BY name LIMIT 8",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&pattern)
+    .bind(&pattern)
+    .fetch_all(pool)
+    .await?;
+    for (library_id, name, severity) in library {
+        hits.push(SearchHit {
+            kind: "library".into(),
+            id: library_id,
+            title: name,
+            subtitle: Some(severity),
+            model_id: None,
+            project_id: None,
+            href: "/projects".into(),
+        });
+    }
+
+    Ok(SearchResponse {
+        query: q.to_string(),
+        hits,
+    })
 }
 
 pub async fn list_templates(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<ModelTemplate>> {

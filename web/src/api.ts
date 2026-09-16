@@ -112,8 +112,10 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  patchThreat: (id: string, body: { status: string }) =>
-    api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  patchThreat: (
+    id: string,
+    body: { status?: string; taxonomy?: Array<{ scheme: string; key: string }> },
+  ) => api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
   patchScenario: (
     id: string,
@@ -299,6 +301,14 @@ export const client = {
     }),
   libraries: () => api<Array<Record<string, unknown>>>("/libraries"),
   controlCatalog: () => api<Array<Record<string, unknown>>>("/control-catalog"),
+  taxonomy: (scheme?: string) =>
+    api<Array<Record<string, unknown>>>(
+      `/taxonomy${scheme ? `?scheme=${encodeURIComponent(scheme)}` : ""}`,
+    ),
+  search: (q: string) =>
+    api<{ query: string; hits: Array<Record<string, unknown>> }>(
+      `/search?q=${encodeURIComponent(q)}`,
+    ),
   tokens: () => api<Array<Record<string, unknown>>>("/api-tokens"),
   createToken: (name: string) =>
     api<{ token: string; record: Record<string, unknown> }>("/api-tokens", {

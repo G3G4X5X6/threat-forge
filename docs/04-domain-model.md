@@ -17,7 +17,7 @@ Domain object plus Canvas container. Supports parent-child nesting and many-to-m
 DataFlow is a dedicated first-class object. Other semantic relationships are domain-specific rather than collapsing everything into a generic graph edge.
 
 ## Threat
-Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references.
+Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, …). Library instantiation and candidate acceptance copy library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy.
 
 ## ThreatScenario
 A Threat may have many scenarios. Each scenario can create multiple Risks.

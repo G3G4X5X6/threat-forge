@@ -23,6 +23,7 @@ export default function AdminPage({ user }: { user: AuthUser }) {
         <RolesPanel />
         <RiskModelsPanel />
         <CatalogPanel />
+        <TaxonomyPanel />
       </div>
     </Shell>
   );
@@ -433,6 +434,75 @@ function CatalogPanel() {
                     ? p.capabilities.join(", ")
                     : "none"}
                 </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function TaxonomyPanel() {
+  const taxonomy = useQuery({ queryKey: ["taxonomy"], queryFn: () => client.taxonomy() });
+  const [scheme, setScheme] = useState("");
+  const rows = (taxonomy.data ?? []).filter((item) => {
+    if (!scheme) return true;
+    return String(item.scheme) === scheme;
+  });
+  const schemes = Array.from(
+    new Set((taxonomy.data ?? []).map((item) => String(item.scheme))),
+  ).sort();
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Taxonomy catalog
+      </h2>
+      <p className="kicker">
+        Built-in STRIDE, CWE, CAPEC, and OWASP references used when mapping library threats and formal
+        threats.
+      </p>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <select
+          aria-label="Filter taxonomy scheme"
+          value={scheme}
+          onChange={(e) => setScheme(e.target.value)}
+        >
+          <option value="">All schemes</option>
+          {schemes.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+      </div>
+      {taxonomy.isError && (
+        <QueryError
+          message={(taxonomy.error as Error).message}
+          onRetry={() => void taxonomy.refetch()}
+        />
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Scheme</th>
+            <th>Key</th>
+            <th>Name</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={3} className="muted">
+                No taxonomy items match this filter.
+              </td>
+            </tr>
+          ) : (
+            rows.map((item) => (
+              <tr key={String(item.id)}>
+                <td>{String(item.scheme)}</td>
+                <td className="mono">{String(item.key)}</td>
+                <td>{String(item.name)}</td>
               </tr>
             ))
           )}

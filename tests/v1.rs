@@ -2445,3 +2445,189 @@ async fn threat_scenarios_can_be_patched() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
 }
+
+#[tokio::test]
+async fn taxonomy_catalog_and_threat_mapping() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, taxonomy) = app
+        .json("GET", "/api/v1/taxonomy", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{taxonomy}");
+    let items = taxonomy.as_array().unwrap();
+    assert!(items.len() >= 10, "{taxonomy}");
+    assert!(
+        items.iter().any(|row| row["scheme"] == "CWE" && row["key"] == "CWE-306"),
+        "{taxonomy}"
+    );
+
+    let (status, filtered) = app
+        .json("GET", "/api/v1/taxonomy?scheme=OWASP", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert!(
+        filtered
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["scheme"] == "OWASP"),
+        "{filtered}"
+    );
+
+    let (status, libraries) = app
+        .json("GET", "/api/v1/libraries", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{libraries}");
+    let csrf = libraries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["library_id"] == "missing-csrf-protection")
+        .expect("csrf library item");
+    assert!(csrf["taxonomy"].as_array().unwrap().len() >= 2, "{csrf}");
+
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Taxonomy Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Taxonomy Model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-csrf-protection"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap();
+    let mappings: Value = serde_json::from_str(threat["taxonomy_json"].as_str().unwrap()).unwrap();
+    assert!(
+        mappings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["scheme"] == "CWE" && row["key"] == "CWE-352"),
+        "{threat}"
+    );
+
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threats/{threat_id}"),
+            Some(json!({
+                "taxonomy": [
+                    {"scheme": "CWE", "key": "CWE-352"},
+                    {"scheme": "OWASP", "key": "A04:2021"}
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let updated: Value = serde_json::from_str(patched["taxonomy_json"].as_str().unwrap()).unwrap();
+    assert_eq!(updated.as_array().unwrap().len(), 2, "{patched}");
+
+    let (status, bad) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threats/{threat_id}"),
+            Some(json!({
+                "taxonomy": [{"scheme": "CWE", "key": "CWE-99999"}]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid taxonomy"),
+        "{bad}"
+    );
+}
+
+#[tokio::test]
+async fn global_search_finds_models_threats_and_library() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Searchable Checkout"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Checkout API Model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (_, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-rate-limit"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(threat["title"], "Missing Rate Limiting");
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=checkout", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let hits = found["hits"].as_array().unwrap();
+    assert!(
+        hits.iter().any(|hit| hit["kind"] == "project" && hit["title"] == "Searchable Checkout"),
+        "{found}"
+    );
+    assert!(
+        hits.iter()
+            .any(|hit| hit["kind"] == "threat_model" && hit["title"] == "Checkout API Model"),
+        "{found}"
+    );
+
+    let (status, threat_hits) = app
+        .json("GET", "/api/v1/search?q=rate%20limit", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat_hits}");
+    assert!(
+        threat_hits["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["kind"] == "threat" || hit["kind"] == "library"),
+        "{threat_hits}"
+    );
+
+    let (status, short) = app
+        .json("GET", "/api/v1/search?q=a", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{short}");
+}

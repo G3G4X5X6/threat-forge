@@ -212,9 +212,27 @@ pub struct Threat {
     pub confidence: Option<f64>,
     pub affected_element_ids_json: String,
     pub evidence_ids_json: String,
+    #[serde(default)]
+    pub taxonomy_json: String,
     pub created_by: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct TaxonomyItem {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub scheme: String,
+    pub key: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TaxonomyMapping {
+    pub scheme: String,
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]

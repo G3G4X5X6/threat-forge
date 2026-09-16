@@ -126,67 +126,175 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .await?;
     }
 
+    let taxonomy = [
+        (
+            "STRIDE",
+            "spoofing",
+            "Spoofing",
+            Some("Pretending to be something or someone else"),
+        ),
+        ("STRIDE", "tampering", "Tampering", Some("Modifying data or code")),
+        (
+            "STRIDE",
+            "repudiation",
+            "Repudiation",
+            Some("Claiming to not have performed an action"),
+        ),
+        (
+            "STRIDE",
+            "information-disclosure",
+            "Information Disclosure",
+            Some("Exposing information to unauthorized actors"),
+        ),
+        (
+            "STRIDE",
+            "denial-of-service",
+            "Denial of Service",
+            Some("Denying or degrading service"),
+        ),
+        (
+            "STRIDE",
+            "elevation-of-privilege",
+            "Elevation of Privilege",
+            Some("Gaining capabilities without proper authorization"),
+        ),
+        ("CWE", "CWE-287", "Improper Authentication", None),
+        (
+            "CWE",
+            "CWE-306",
+            "Missing Authentication for Critical Function",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-319",
+            "Cleartext Transmission of Sensitive Information",
+            None,
+        ),
+        ("CWE", "CWE-352", "Cross-Site Request Forgery (CSRF)", None),
+        ("CWE", "CWE-250", "Execution with Unnecessary Privileges", None),
+        (
+            "CWE",
+            "CWE-915",
+            "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+            None,
+        ),
+        ("CWE", "CWE-778", "Insufficient Logging", None),
+        (
+            "CWE",
+            "CWE-770",
+            "Allocation of Resources Without Limits or Throttling",
+            None,
+        ),
+        ("OWASP", "A01:2021", "Broken Access Control", None),
+        ("OWASP", "A02:2021", "Cryptographic Failures", None),
+        ("OWASP", "A04:2021", "Insecure Design", None),
+        ("OWASP", "A05:2021", "Security Misconfiguration", None),
+        (
+            "OWASP",
+            "A07:2021",
+            "Identification and Authentication Failures",
+            None,
+        ),
+        ("CAPEC", "CAPEC-151", "Identity Spoofing", None),
+        ("CAPEC", "CAPEC-62", "Cross Site Request Forgery", None),
+        ("CAPEC", "CAPEC-233", "Privilege Escalation", None),
+    ];
+    for (scheme, key, name, description) in taxonomy {
+        let id = format!(
+            "tax-{}-{}",
+            scheme.to_ascii_lowercase(),
+            key.to_ascii_lowercase().replace([':', '/'], "-")
+        );
+        sqlx::query(
+            "INSERT OR IGNORE INTO taxonomy_items (id, organization_id, scheme, key, name, description)
+             VALUES (?, NULL, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(scheme)
+        .bind(key)
+        .bind(name)
+        .bind(description)
+        .execute(pool)
+        .await?;
+    }
+
     let library = [
         (
             "missing-authentication",
             "Missing Authentication",
             "high",
             "spoofing",
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"}]"#,
         ),
         (
             "missing-encryption",
             "Missing Encryption in Transit",
             "medium",
             "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
         ),
         (
             "spoofing-entry",
             "Spoofing at System Entry",
             "high",
             "spoofing",
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-287"},{"scheme":"CAPEC","key":"CAPEC-151"}]"#,
         ),
         (
             "boundary-crossing-unencrypted",
             "Unencrypted Trust Boundary Crossing",
             "high",
             "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
         ),
         (
             "missing-csrf-protection",
             "Missing CSRF Protection",
             "medium",
             "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-352"},{"scheme":"CAPEC","key":"CAPEC-62"}]"#,
         ),
         (
             "public-data-store",
             "Public Data Store",
             "high",
             "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
         (
             "privileged-workload",
             "Privileged Container Workload",
             "high",
             "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-250"},{"scheme":"CAPEC","key":"CAPEC-233"}]"#,
         ),
-        ("mass-assignment", "Mass Assignment", "medium", "tampering"),
+        (
+            "mass-assignment",
+            "Mass Assignment",
+            "medium",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-915"},{"scheme":"OWASP","key":"A04:2021"}]"#,
+        ),
         (
             "missing-audit",
             "Missing Audit Logging",
             "medium",
             "repudiation",
+            r#"[{"scheme":"STRIDE","key":"repudiation"},{"scheme":"CWE","key":"CWE-778"}]"#,
         ),
         (
             "missing-rate-limit",
             "Missing Rate Limiting",
             "medium",
             "denial-of-service",
+            r#"[{"scheme":"STRIDE","key":"denial-of-service"},{"scheme":"CWE","key":"CWE-770"}]"#,
         ),
     ];
-    for (library_id, name, severity, stride) in library {
+    for (library_id, name, severity, stride, taxonomy_json) in library {
         sqlx::query(
             "INSERT OR IGNORE INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
-             VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, '[]')",
+             VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
         )
         .bind(library_id)
         .bind(library_id)
@@ -194,6 +302,14 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(name)
         .bind(severity)
         .bind(stride)
+        .bind(taxonomy_json)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "UPDATE threat_library_items SET taxonomy_json=? WHERE library_id=? AND organization_id IS NULL",
+        )
+        .bind(taxonomy_json)
+        .bind(library_id)
         .execute(pool)
         .await?;
     }
@@ -203,47 +319,55 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "authentication-required",
             "Require Authentication",
             "Require strong authentication on internet-exposed interfaces.",
+            r#"[{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"}]"#,
         ),
         (
             "encrypt-in-transit",
             "Encrypt Data in Transit",
             "Use TLS or equivalent for all trust-boundary crossings.",
+            r#"[{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
         ),
         (
             "csrf-protection",
             "CSRF Protection",
             "Require anti-CSRF tokens on cookie-authenticated browser endpoints.",
+            r#"[{"scheme":"CWE","key":"CWE-352"},{"scheme":"CAPEC","key":"CAPEC-62"}]"#,
         ),
         (
             "private-data-store",
             "Private Data Store",
             "Do not expose data stores on public networks.",
+            r#"[{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
         (
             "non-privileged-workload",
             "Non-privileged Workload",
             "Run containers without privileged mode or host namespace access.",
+            r#"[{"scheme":"CWE","key":"CWE-250"}]"#,
         ),
         (
             "allowlist-mass-assignment",
             "Allowlist Mass Assignment",
             "Bind only an explicit allowlist of request fields onto domain objects.",
+            r#"[{"scheme":"CWE","key":"CWE-915"}]"#,
         ),
         (
             "audit-logging",
             "Audit Logging",
             "Record authenticated actor, action, and object for security-relevant events.",
+            r#"[{"scheme":"CWE","key":"CWE-778"}]"#,
         ),
         (
             "rate-limiting",
             "Rate Limiting",
             "Bound unauthenticated and authenticated request rates at internet-facing entry points.",
+            r#"[{"scheme":"CWE","key":"CWE-770"}]"#,
         ),
     ];
-    for (control_id, name, description) in controls {
+    for (control_id, name, description, taxonomy_json) in controls {
         sqlx::query(
             "INSERT OR IGNORE INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, taxonomy_json, created_at)
-             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, '[]', ?)",
+             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(control_id)
         .bind(control_id)
@@ -252,9 +376,15 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(name)
         .bind(description)
         .bind("Review implementation evidence and configuration.")
+        .bind(taxonomy_json)
         .bind(&ts)
         .execute(pool)
         .await?;
+        sqlx::query("UPDATE controls SET taxonomy_json=? WHERE control_id=? AND organization_id IS NULL")
+            .bind(taxonomy_json)
+            .bind(control_id)
+            .execute(pool)
+            .await?;
     }
 
     Ok(())

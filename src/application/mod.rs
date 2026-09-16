@@ -209,7 +209,10 @@ pub struct PatchFinding {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchThreat {
-    pub status: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub taxonomy: Option<Vec<crate::domain::TaxonomyMapping>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1439,9 +1442,11 @@ async fn materialize_threat(
         .parse::<Value>()
         .ok()
         .and_then(|v| v.get("stride").and_then(Value::as_str).map(str::to_string));
+    let taxonomy_json =
+        library_taxonomy_json(pool, &ctx.organization_id, candidate.library_id.as_deref()).await?;
     sqlx::query(
-        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 'rule_engine', ?, ?, '[]', ?, ?, ?)",
+        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, taxonomy_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 'rule_engine', ?, ?, '[]', ?, ?, ?, ?)",
     )
     .bind(&threat_id)
     .bind(&ctx.organization_id)
@@ -1454,6 +1459,7 @@ async fn materialize_threat(
     .bind(&stride)
     .bind(candidate.confidence)
     .bind(&candidate.affected_element_ids_json)
+    .bind(&taxonomy_json)
     .bind(&ctx.user_id)
     .bind(&ts)
     .bind(&ts)
@@ -1598,18 +1604,22 @@ pub async fn create_threat_from_library(
     if library_id.is_empty() {
         return Err(AppError::Validation("library_id is required".into()));
     }
-    type LibraryItemRow = (String, String, Option<String>, String, Option<String>);
+    type LibraryItemRow = (String, String, Option<String>, String, Option<String>, String);
     let item: Option<LibraryItemRow> = sqlx::query_as(
-        "SELECT library_id, name, description, severity, stride FROM threat_library_items
+        "SELECT library_id, name, description, severity, stride, taxonomy_json FROM threat_library_items
          WHERE library_id=? AND (organization_id IS NULL OR organization_id=?)",
     )
     .bind(library_id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?;
-    let Some((library_id, name, description, severity, stride)) = item else {
+    let Some((library_id, name, description, severity, stride, taxonomy_json)) = item else {
         return Err(AppError::NotFound("threat library item".into()));
     };
+    let mappings: Vec<crate::domain::TaxonomyMapping> =
+        serde_json::from_str(&taxonomy_json).unwrap_or_default();
+    validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
+    let taxonomy_json = serde_json::to_string(&mappings)?;
 
     let mut affected = Vec::new();
     if let Some(element_ids) = body.affected_element_ids {
@@ -1644,8 +1654,8 @@ pub async fn create_threat_from_library(
     })
     .to_string();
     sqlx::query(
-        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, 'library', NULL, ?, '[]', ?, ?, ?)",
+        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, taxonomy_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, 'library', NULL, ?, '[]', ?, ?, ?, ?)",
     )
     .bind(&threat_id)
     .bind(&ctx.organization_id)
@@ -1656,6 +1666,7 @@ pub async fn create_threat_from_library(
     .bind(&severity)
     .bind(&stride)
     .bind(&affected_json)
+    .bind(&taxonomy_json)
     .bind(&ctx.user_id)
     .bind(&ts)
     .bind(&ts)
@@ -1778,14 +1789,10 @@ pub async fn patch_threat(
     body: PatchThreat,
 ) -> AppResult<Threat> {
     ctx.require(Permission::ModelWrite)?;
-    let status = body.status.trim().to_ascii_lowercase();
-    match status.as_str() {
-        "open" | "in_progress" | "mitigated" | "accepted" | "closed" => {}
-        _ => {
-            return Err(AppError::Validation(
-                "threat status must be open, in_progress, mitigated, accepted, or closed".into(),
-            ))
-        }
+    if body.status.is_none() && body.taxonomy.is_none() {
+        return Err(AppError::Validation(
+            "provide status and/or taxonomy to update".into(),
+        ));
     }
     let current =
         sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
@@ -1795,20 +1802,95 @@ pub async fn patch_threat(
             .await?
             .ok_or_else(|| AppError::NotFound("threat".into()))?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+
+    let status = if let Some(raw) = body.status.as_ref() {
+        let status = raw.trim().to_ascii_lowercase();
+        match status.as_str() {
+            "open" | "in_progress" | "mitigated" | "accepted" | "closed" => status,
+            _ => {
+                return Err(AppError::Validation(
+                    "threat status must be open, in_progress, mitigated, accepted, or closed".into(),
+                ))
+            }
+        }
+    } else {
+        current.status.clone()
+    };
+
+    let taxonomy_json = if let Some(mappings) = body.taxonomy.as_ref() {
+        validate_taxonomy_mappings(pool, &ctx.organization_id, mappings).await?;
+        serde_json::to_string(mappings)?
+    } else {
+        current.taxonomy_json.clone()
+    };
+
     let ts = now();
-    sqlx::query("UPDATE threats SET status=?, updated_at=? WHERE id=? AND organization_id=?")
-        .bind(&status)
-        .bind(&ts)
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "UPDATE threats SET status=?, taxonomy_json=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&status)
+    .bind(&taxonomy_json)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
     sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .fetch_one(pool)
         .await
         .map_err(AppError::from)
+}
+
+pub async fn validate_taxonomy_mappings(
+    pool: &SqlitePool,
+    organization_id: &str,
+    mappings: &[crate::domain::TaxonomyMapping],
+) -> AppResult<()> {
+    for mapping in mappings {
+        let scheme = mapping.scheme.trim();
+        let key = mapping.key.trim();
+        if scheme.is_empty() || key.is_empty() {
+            return Err(AppError::Validation(
+                "taxonomy mapping requires scheme and key".into(),
+            ));
+        }
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM taxonomy_items
+             WHERE scheme=? AND key=? AND (organization_id IS NULL OR organization_id=?)",
+        )
+        .bind(scheme)
+        .bind(key)
+        .bind(organization_id)
+        .fetch_optional(pool)
+        .await?;
+        if exists.is_none() {
+            return Err(AppError::Validation(format!(
+                "invalid taxonomy reference {scheme}/{key}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+async fn library_taxonomy_json(
+    pool: &SqlitePool,
+    organization_id: &str,
+    library_id: Option<&str>,
+) -> AppResult<String> {
+    let Some(library_id) = library_id.filter(|id| !id.is_empty()) else {
+        return Ok("[]".into());
+    };
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT taxonomy_json FROM threat_library_items
+         WHERE library_id=? AND (organization_id IS NULL OR organization_id=?)",
+    )
+    .bind(library_id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(raw.unwrap_or_else(|| "[]".into()))
 }
 
 pub async fn list_scenarios(

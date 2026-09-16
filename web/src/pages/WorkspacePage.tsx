@@ -19,6 +19,35 @@ import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
+function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
+  if (!row) return [];
+  const raw = row.taxonomy ?? row.taxonomy_json ?? [];
+  let items: unknown = raw;
+  if (typeof raw === "string") {
+    try {
+      items = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(items)) return [];
+  return items
+    .map((item) => {
+      if (!item || typeof item !== "object") return null;
+      const scheme = String((item as { scheme?: string }).scheme ?? "").trim();
+      const key = String((item as { key?: string }).key ?? "").trim();
+      if (!scheme || !key) return null;
+      return { scheme, key };
+    })
+    .filter((item): item is { scheme: string; key: string } => item !== null);
+}
+
+function formatTaxonomy(row: Record<string, unknown>): string {
+  const mappings = parseTaxonomy(row);
+  if (mappings.length === 0) return "—";
+  return mappings.map((m) => `${m.scheme}/${m.key}`).join(", ");
+}
+
 const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
   { id: "canvas", label: "Canvas", primary: true },
   { id: "candidates", label: "Review", primary: true },
@@ -752,16 +781,24 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   }, [filter, q.data]);
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const [threatStatus, setThreatStatus] = useState<(typeof THREAT_STATUSES)[number]>("open");
+  const [threatTaxonomy, setThreatTaxonomy] = useState<Array<{ scheme: string; key: string }>>([]);
+  const [taxonomyPick, setTaxonomyPick] = useState("CWE:CWE-306");
   const [scenarioTitle, setScenarioTitle] = useState("");
   const [scenarioDescription, setScenarioDescription] = useState("");
   const [scenarioActor, setScenarioActor] = useState("");
+  const taxonomyCatalog = useQuery({
+    queryKey: ["taxonomy"],
+    queryFn: () => client.taxonomy(),
+    enabled: kind === "threat",
+  });
   useEffect(() => {
     if (kind !== "threat" || !selected) return;
     const next = String(selected.status ?? "open");
     if ((THREAT_STATUSES as readonly string[]).includes(next)) {
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
-  }, [kind, selected?.id, selected?.status]);
+    setThreatTaxonomy(parseTaxonomy(selected));
+  }, [kind, selected?.id, selected?.status, selected?.taxonomy_json, selected?.taxonomy]);
   useEffect(() => {
     if (kind !== "scenario" || !selected) return;
     setScenarioTitle(String(selected.title ?? ""));
@@ -769,10 +806,11 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     setScenarioActor(String(selected.actor ?? ""));
   }, [kind, selected?.id, selected?.title, selected?.description, selected?.actor]);
   const patchThreat = useMutation({
-    mutationFn: (id: string) => client.patchThreat(id, { status: threatStatus }),
+    mutationFn: (id: string) =>
+      client.patchThreat(id, { status: threatStatus, taxonomy: threatTaxonomy }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
-      toast("Threat status updated");
+      toast("Threat updated");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -863,13 +901,67 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                   ))}
                 </select>
               </label>
+              <div className="stack" style={{ gap: 6 }}>
+                <span className="kicker">Taxonomy mappings</span>
+                <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                  {threatTaxonomy.length === 0 && <span className="muted">None mapped</span>}
+                  {threatTaxonomy.map((m) => (
+                    <button
+                      key={`${m.scheme}:${m.key}`}
+                      type="button"
+                      className="chip"
+                      title="Remove mapping"
+                      onClick={() =>
+                        setThreatTaxonomy((rows) =>
+                          rows.filter((row) => !(row.scheme === m.scheme && row.key === m.key)),
+                        )
+                      }
+                    >
+                      {m.scheme}/{m.key} ×
+                    </button>
+                  ))}
+                </div>
+                <div className="row" style={{ gap: 6 }}>
+                  <select
+                    aria-label="Add taxonomy mapping"
+                    value={taxonomyPick}
+                    onChange={(e) => setTaxonomyPick(e.target.value)}
+                  >
+                    {(taxonomyCatalog.data ?? []).map((item) => {
+                      const scheme = String(item.scheme);
+                      const key = String(item.key);
+                      return (
+                        <option key={`${scheme}:${key}`} value={`${scheme}:${key}`}>
+                          {scheme}/{key} — {String(item.name)}
+                        </option>
+                      );
+                    })}
+                  </select>
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => {
+                      const [scheme, ...rest] = taxonomyPick.split(":");
+                      const key = rest.join(":");
+                      if (!scheme || !key) return;
+                      setThreatTaxonomy((rows) =>
+                        rows.some((row) => row.scheme === scheme && row.key === key)
+                          ? rows
+                          : [...rows, { scheme, key }],
+                      );
+                    }}
+                  >
+                    Add
+                  </button>
+                </div>
+              </div>
               <button
                 className="btn btn-primary"
                 type="button"
                 disabled={patchThreat.isPending}
                 onClick={() => patchThreat.mutate(String(selected.id))}
               >
-                Save threat status
+                Save threat
               </button>
             </div>
           ) : kind === "scenario" && selected ? (
@@ -2558,6 +2650,7 @@ function Libraries({ modelId }: { modelId: string }) {
             <th>Name</th>
             <th>Severity</th>
             <th>STRIDE</th>
+            <th>Taxonomy</th>
             <th />
           </tr>
         </thead>
@@ -2567,6 +2660,9 @@ function Libraries({ modelId }: { modelId: string }) {
               <td>{String(t.name)}</td>
               <td>{String(t.severity)}</td>
               <td>{String(t.stride)}</td>
+              <td className="mono" style={{ fontSize: 12 }}>
+                {formatTaxonomy(t)}
+              </td>
               <td>
                 <button
                   className="btn"
@@ -2590,6 +2686,7 @@ function Libraries({ modelId }: { modelId: string }) {
           <tr>
             <th>Control</th>
             <th>Description</th>
+            <th>Taxonomy</th>
             <th />
           </tr>
         </thead>
@@ -2598,6 +2695,9 @@ function Libraries({ modelId }: { modelId: string }) {
             <tr key={String(c.control_id)}>
               <td className="mono">{String(c.control_id)}</td>
               <td>{String(c.description ?? c.name)}</td>
+              <td className="mono" style={{ fontSize: 12 }}>
+                {formatTaxonomy(c)}
+              </td>
               <td>
                 <button
                   className="btn"

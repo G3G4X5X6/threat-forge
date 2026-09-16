@@ -6,7 +6,7 @@
 - Use SQLx migrations.
 - Keep business-critical fields relational; use JSON only for extensibility.
 - Use indexes on organization_id, project_id, model_id, status, severity, created_at and foreign keys.
-- Use FTS5 for library/search use cases.
+- Organization-wide search (`GET /search`) uses tenant-scoped `LIKE` queries in v1; FTS5 remains the planned acceleration path for large libraries.
 
 ## Important tables
 organizations

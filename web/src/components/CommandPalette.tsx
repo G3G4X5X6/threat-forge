@@ -1,7 +1,9 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import * as VisuallyHidden from "@radix-ui/react-visually-hidden";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
+import { client } from "../api";
 import { useUi, type WorkspaceTab } from "../store";
 
 const VIEWS: WorkspaceTab[] = [
@@ -20,10 +22,18 @@ const VIEWS: WorkspaceTab[] = [
   "audit",
 ];
 
+type Command = {
+  id: string;
+  label: string;
+  hint?: string;
+  run: () => void;
+};
+
 export default function CommandPalette() {
   const open = useUi((s) => s.commandOpen);
   const setOpen = useUi((s) => s.setCommandOpen);
   const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const extra = useUi((s) => s.extraCommands);
   const nav = useNavigate();
   const { modelId } = useParams();
@@ -48,12 +58,19 @@ export default function CommandPalette() {
     }
   }, [open]);
 
+  const search = useQuery({
+    queryKey: ["search", q.trim()],
+    queryFn: () => client.search(q.trim()),
+    enabled: open && q.trim().length >= 2,
+  });
+
   const commands = useMemo(() => {
-    const base = [
+    const base: Command[] = [
       { id: "projects", label: "Go to projects", run: () => nav("/projects") },
+      { id: "findings", label: "Go to findings center", run: () => nav("/findings") },
       { id: "admin", label: "Go to administration", run: () => nav("/admin") },
       ...VIEWS.map((tab) => ({
-        id: tab,
+        id: `view-${tab}`,
         label: `Open ${tab}`,
         hint: modelId ? "this model" : "needs a model",
         run: () => {
@@ -64,8 +81,34 @@ export default function CommandPalette() {
       ...extra,
     ];
     const query = q.trim().toLowerCase();
-    return query ? base.filter((c) => c.label.toLowerCase().includes(query)) : base;
-  }, [extra, modelId, nav, q, setTab]);
+    const local = query ? base.filter((c) => c.label.toLowerCase().includes(query)) : base;
+    const remote: Command[] = (search.data?.hits ?? []).map((hit) => {
+      const kind = String(hit.kind ?? "result");
+      const id = String(hit.id ?? "");
+      const title = String(hit.title ?? id);
+      const href = String(hit.href ?? "/projects");
+      const hitModelId = hit.model_id ? String(hit.model_id) : "";
+      return {
+        id: `hit-${kind}-${id}`,
+        label: title,
+        hint: [kind, hit.subtitle ? String(hit.subtitle) : ""].filter(Boolean).join(" · "),
+        run: () => {
+          if (kind === "threat" && hitModelId) {
+            setSelectedId(id);
+            nav(href);
+            return;
+          }
+          if (kind === "finding" && hitModelId) {
+            setSelectedId(id);
+            nav(href);
+            return;
+          }
+          nav(href);
+        },
+      };
+    });
+    return [...remote, ...local];
+  }, [extra, modelId, nav, q, search.data, setSelectedId, setTab]);
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>
@@ -77,7 +120,7 @@ export default function CommandPalette() {
           </VisuallyHidden.Root>
           <input
             autoFocus
-            placeholder="Jump to a view or action"
+            placeholder="Search models, threats, findings, or jump to a view"
             value={q}
             onChange={(e) => {
               setQ(e.target.value);
@@ -98,7 +141,13 @@ export default function CommandPalette() {
               }
             }}
           />
-          {commands.length === 0 && <div className="empty" style={{ padding: 14 }}>No matching commands.</div>}
+          {commands.length === 0 && (
+            <div className="empty" style={{ padding: 14 }}>
+              {q.trim().length >= 2 && search.isFetching
+                ? "Searching…"
+                : "No matching commands or records."}
+            </div>
+          )}
           {commands.map((c, i) => (
             <button
               key={c.id}

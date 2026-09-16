@@ -150,6 +150,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api-tokens/{id}", delete(revoke_token))
         .route("/libraries", get(list_libraries))
         .route("/control-catalog", get(list_control_catalog))
+        .route("/taxonomy", get(list_taxonomy))
+        .route("/search", get(search))
         .route("/templates", get(list_templates))
         .route("/plugins", get(list_plugins))
         .route("/threat-models/{id}/revisions", get(list_revisions))
@@ -1231,6 +1233,36 @@ async fn list_control_catalog(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v1::list_control_catalog(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct TaxonomyQuery {
+    scheme: Option<String>,
+}
+
+async fn list_taxonomy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Query(query): Query<TaxonomyQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_taxonomy(&state.pool, &ctx, query.scheme.as_deref()).await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn search(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Query(query): Query<SearchQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::search(&state.pool, &ctx, &query.q).await?,
     )?))
 }
 

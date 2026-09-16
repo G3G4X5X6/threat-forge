@@ -18,8 +18,9 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Rule Packs
 - Analysis Runs
 - Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, print CSS for PDF). Organization template editing and native PDF remain deferred.
-- Administration includes a Rule Packs catalog (filterable published versions) and plugin capability listing.
+- Administration includes a Rule Packs catalog (filterable published versions), a Taxonomy catalog (STRIDE/CWE/CAPEC/OWASP), and plugin capability listing.
 - Audit
+- Command Palette (`Ctrl/Cmd+K`) jumps to views and searches projects, models, threats, findings, and library items via `GET /search?q=`.
 
 ## Canvas
 - Node/edge model is projected from domain state.
@@ -59,7 +60,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
 - Data objects can likewise link to architecture elements and jump to the canvas.
 - Controls can be added from the catalog (Controls tab or Libraries → Add to model), optionally linked to a threat, then verified.
-- Threat library items can be added to the open model (Libraries → Add to model), creating a formal threat plus scenario, risk, finding, remediation, and evidence (`generated_by=library`).
+- Threat library items can be added to the open model (Libraries → Add to model), creating a formal threat plus scenario, risk, finding, remediation, and evidence (`generated_by=library`). Library and control catalog rows show taxonomy mappings; Threats inspector can edit mappings against the shared catalog.
 - Scenarios can be edited in the Scenarios inspector (title, actor, description) via `PATCH /scenarios/{id}`.
 - Findings can open an additional remediation task beyond the one created on accept.
 - Planned: additional stamp vocabularies.
