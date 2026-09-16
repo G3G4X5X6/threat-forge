@@ -89,6 +89,7 @@ export const client = {
   createProject: (body: object) => api<Record<string, string>>("/projects", { method: "POST", body: JSON.stringify(body) }),
   patchProject: (id: string, body: { name?: string; description?: string }) =>
     api<Record<string, unknown>>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteProject: (id: string) => api<void>(`/projects/${id}`, { method: "DELETE" }),
   models: (projectId: string) => api<Array<Record<string, unknown>>>(`/projects/${projectId}/threat-models`),
   createModel: (projectId: string, body: object) =>
     api<Record<string, string>>(`/projects/${projectId}/threat-models`, { method: "POST", body: JSON.stringify(body) }),
@@ -98,6 +99,7 @@ export const client = {
     api<Architecture>(`/threat-models/${id}/architecture`, { method: "PUT", body: JSON.stringify(body) }),
   patchModel: (id: string, body: object) =>
     api<Record<string, unknown>>(`/threat-models/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  deleteModel: (id: string) => api<void>(`/threat-models/${id}`, { method: "DELETE" }),
   validate: (id: string) => api<{ issues: Issue[] }>(`/threat-models/${id}/validate`, { method: "POST", body: "{}" }),
   analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),

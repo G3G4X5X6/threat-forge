@@ -348,6 +348,10 @@ select:disabled {
 .project-section .table td:last-child {
   text-align: right;
 }
+.project-section .table-actions {
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
 .muted { color: var(--mute); }
 .rename-row {
   display: flex;

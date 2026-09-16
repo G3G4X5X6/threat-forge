@@ -71,12 +71,18 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/{id}", get(get_project).patch(patch_project))
+        .route(
+            "/projects/{id}",
+            get(get_project).patch(patch_project).delete(delete_project),
+        )
         .route(
             "/projects/{id}/threat-models",
             get(list_models).post(create_model),
         )
-        .route("/threat-models/{id}", get(get_model).patch(patch_model))
+        .route(
+            "/threat-models/{id}",
+            get(get_model).patch(patch_model).delete(delete_model),
+        )
         .route("/threat-models/{id}/lock", post(lock_model))
         .route("/threat-models/{id}/unlock", post(unlock_model))
         .route(
@@ -388,6 +394,15 @@ async fn patch_project(
     )?))
 }
 
+async fn delete_project(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_project(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn list_models(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -431,6 +446,15 @@ async fn patch_model(
     Ok(Json(serde_json::to_value(
         application::patch_model(&state.pool, &ctx, &id, body).await?,
     )?))
+}
+
+async fn delete_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_model(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn lock_model(

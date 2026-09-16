@@ -14,7 +14,7 @@ import { useUi } from "../store";
  * - Match global style: page-head, display titles, .table, plate background — no sheet bands.
  * - Useful fields without density panic: status, kit, env, lock, updated.
  * - Separate projects with spacing only (no ink rules between sections); keep normal table row rules.
- * - Only the model name link navigates; rename is on-demand with standard controls.
+ * - Only the model name link navigates; rename/delete are on-demand with standard controls.
  */
 
 const KIT_LABELS: Record<string, string> = {
@@ -153,6 +153,15 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const deleteProject = useMutation({
+    mutationFn: () => client.deleteProject(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast("Project deleted");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const createModel = useMutation({
     mutationFn: () =>
       client.createModel(id, {
@@ -227,9 +236,28 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
         </div>
         <div className="project-section-actions row">
           {!editing && (
-            <button className="btn" type="button" onClick={() => setEditing(true)}>
-              Rename
-            </button>
+            <>
+              <button className="btn" type="button" onClick={() => setEditing(true)}>
+                Rename
+              </button>
+              <button
+                className="btn btn-danger"
+                type="button"
+                disabled={deleteProject.isPending}
+                onClick={() => {
+                  if (
+                    !window.confirm(
+                      `Delete project “${String(project.name)}” and all of its threat models?`,
+                    )
+                  ) {
+                    return;
+                  }
+                  deleteProject.mutate();
+                }}
+              >
+                Delete
+              </button>
+            </>
           )}
           <select
             value={profile}
@@ -252,10 +280,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
         <QueryError message={(models.error as Error).message} onRetry={() => void models.refetch()} />
       )}
       {models.isLoading && <div className="busy">Loading models…</div>}
-      {!models.isLoading && !models.isError && modelCount === 0 && (
-        <div className="empty">No threat models yet. Create one to open the canvas.</div>
-      )}
-      {modelCount > 0 && (
+      {!models.isLoading && !models.isError && (
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -270,9 +295,17 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
               </tr>
             </thead>
             <tbody>
-              {(models.data ?? []).map((m) => (
-                <ModelRow key={String(m.id)} projectId={id} model={m} />
-              ))}
+              {modelCount === 0 ? (
+                <tr>
+                  <td colSpan={7} className="muted">
+                    No threat models yet. Create one to open the canvas.
+                  </td>
+                </tr>
+              ) : (
+                (models.data ?? []).map((m) => (
+                  <ModelRow key={String(m.id)} projectId={id} model={m} />
+                ))
+              )}
             </tbody>
           </table>
         </div>
@@ -298,6 +331,15 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       setEditing(false);
       toast("Threat model renamed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const remove = useMutation({
+    mutationFn: () => client.deleteModel(modelId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["models", projectId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast("Threat model deleted");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -357,9 +399,22 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
       <td>{locked ? <span className="chip">locked</span> : <span className="muted">open</span>}</td>
       <td className="mono">{formatDate(model.updated_at)}</td>
       <td>
-        <button className="btn" type="button" onClick={() => setEditing(true)}>
-          Rename
-        </button>
+        <div className="row table-actions">
+          <button className="btn" type="button" onClick={() => setEditing(true)}>
+            Rename
+          </button>
+          <button
+            className="btn btn-danger"
+            type="button"
+            disabled={remove.isPending}
+            onClick={() => {
+              if (!window.confirm(`Delete threat model “${String(model.name)}”?`)) return;
+              remove.mutate();
+            }}
+          >
+            Delete
+          </button>
+        </div>
       </td>
     </tr>
   );

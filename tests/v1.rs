@@ -1810,6 +1810,102 @@ async fn projects_and_threat_models_can_be_renamed() {
 }
 
 #[tokio::test]
+async fn projects_and_threat_models_can_be_deleted() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Doomed Project", "description": "gone soon"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Doomed Model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (_, keep_model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Keep Then Cascade", "environment": "production", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let keep_model_id = keep_model["id"].as_str().unwrap();
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, missing) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+
+    let (status, models) = app
+        .json(
+            "GET",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    assert_eq!(models.as_array().unwrap().len(), 1);
+    assert_eq!(models[0]["id"], keep_model_id);
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/projects/{project_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, missing_project) = app
+        .json(
+            "GET",
+            &format!("/api/v1/projects/{project_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing_project}");
+
+    let (status, missing_keep) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{keep_model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing_keep}");
+}
+
+#[tokio::test]
 async fn threat_library_item_can_be_added_to_model() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

@@ -582,6 +582,42 @@ pub async fn patch_project(
     get_project(pool, ctx, id).await
 }
 
+pub async fn delete_project(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let project = get_project(pool, ctx, id).await?;
+    on_project(pool, ctx, id, Permission::ProjectWrite).await?;
+    // Break non-cascade FKs that can block nested threat_model deletion.
+    let model_ids: Vec<(String,)> = sqlx::query_as(
+        "SELECT id FROM threat_models WHERE project_id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    for (model_id,) in &model_ids {
+        clear_model_fk_blockers(pool, &ctx.organization_id, model_id).await?;
+    }
+    let result = sqlx::query("DELETE FROM projects WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("project".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "project",
+        Some(id),
+        "delete",
+        None,
+        json!({"name": project.name}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn get_project(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Project> {
     let project =
         sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ? AND organization_id = ?")
@@ -673,6 +709,54 @@ pub async fn get_model_for(
     .ok_or_else(|| AppError::NotFound("threat model".into()))?;
     on_project(pool, ctx, &model.project_id, permission).await?;
     Ok(model)
+}
+
+pub async fn delete_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let model = get_model_for(pool, ctx, id, Permission::ModelWrite).await?;
+    clear_model_fk_blockers(pool, &ctx.organization_id, id).await?;
+    let result = sqlx::query("DELETE FROM threat_models WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("threat model".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(id),
+        "delete",
+        None,
+        json!({"name": model.name, "project_id": model.project_id}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Null optional FKs that lack ON DELETE CASCADE so model/project deletes succeed.
+async fn clear_model_fk_blockers(
+    pool: &SqlitePool,
+    organization_id: &str,
+    model_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE risks SET threat_id=NULL, scenario_id=NULL WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "UPDATE threats SET candidate_id=NULL WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub async fn patch_model(

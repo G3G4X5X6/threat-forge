@@ -54,7 +54,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
 - Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
 - Assets tab lists and creates model-scoped Assets and Data objects (domain inventory separate from canvas stamps).
-- Projects and threat models can be renamed from the Projects page. Each project is a section (title, status/meta, actions) with a nested model table (status, kit, environment, lock, updated). Only the model name link opens the workspace.
+- Projects and threat models can be renamed or deleted from the Projects page. Each project is a section (title, status/meta, actions) with a nested model table (status, kit, environment, lock, updated). Only the model name link opens the workspace.
 - Assets and Data object rows can be removed from the inventory (tenant-scoped delete).
 - Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
 - Data objects can likewise link to architecture elements and jump to the canvas.
