@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid } from "./copy";
+import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -26,6 +26,14 @@ describe("downloadText", () => {
 describe("workspace copy helpers", () => {
   it("pretty-prints status tokens", () => {
     expect(prettyStatus("in_review")).toBe("in review");
+  });
+
+  it("reads linked architecture element ids from asset properties", () => {
+    expect(assetElementIds({ properties_json: "{\"element_ids\":[\"api\",\"db\"]}" })).toEqual([
+      "api",
+      "db",
+    ]);
+    expect(assetElementIds({ properties_json: "{}" })).toEqual([]);
   });
 
   it("reads evidence text when JSON is well formed", () => {

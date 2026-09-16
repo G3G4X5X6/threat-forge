@@ -16,7 +16,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
 const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
@@ -725,6 +725,8 @@ function WorkInspector({
 }
 
 function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario"; empty: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
   const [filter, setFilter] = useState("");
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
@@ -737,6 +739,22 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     return (q.data ?? []).filter((row) => JSON.stringify(row).toLowerCase().includes(query));
   }, [filter, q.data]);
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [threatStatus, setThreatStatus] = useState<(typeof THREAT_STATUSES)[number]>("open");
+  useEffect(() => {
+    if (kind !== "threat" || !selected) return;
+    const next = String(selected.status ?? "open");
+    if ((THREAT_STATUSES as readonly string[]).includes(next)) {
+      setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
+    }
+  }, [kind, selected?.id, selected?.status]);
+  const patchThreat = useMutation({
+    mutationFn: (id: string) => client.patchThreat(id, { status: threatStatus }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      toast("Threat status updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -794,6 +812,34 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         selected={selected}
         catalog={catalog}
         empty="Select a record to read its evidence and linked work."
+        actions={
+          kind === "threat" && selected ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Status</span>
+                <select
+                  aria-label="Threat status"
+                  value={threatStatus}
+                  onChange={(e) => setThreatStatus(e.target.value as (typeof THREAT_STATUSES)[number])}
+                >
+                  {THREAT_STATUSES.map((item) => (
+                    <option key={item} value={item}>
+                      {prettyStatus(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={patchThreat.isPending}
+                onClick={() => patchThreat.mutate(String(selected.id))}
+              >
+                Save threat status
+              </button>
+            </div>
+          ) : null
+        }
       />
     </div>
   );
@@ -1491,6 +1537,7 @@ function Remediation({ modelId }: { modelId: string }) {
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const [status, setStatus] = useState<(typeof REMEDIATION_STATUSES)[number]>("in_progress");
   const [assignee, setAssignee] = useState("");
+  const [dueAt, setDueAt] = useState("");
   useEffect(() => {
     if (!selected) return;
     const next = String(selected.status ?? "open");
@@ -1498,12 +1545,15 @@ function Remediation({ modelId }: { modelId: string }) {
       setStatus(next as (typeof REMEDIATION_STATUSES)[number]);
     }
     setAssignee(String(selected.assignee ?? ""));
-  }, [selected?.id, selected?.status, selected?.assignee]);
+    const rawDue = String(selected.due_at ?? "");
+    setDueAt(rawDue.length >= 10 ? rawDue.slice(0, 10) : "");
+  }, [selected?.id, selected?.status, selected?.assignee, selected?.due_at]);
   const patch = useMutation({
     mutationFn: (id: string) =>
       client.patchRemediation(id, {
         status,
         assignee: assignee.trim(),
+        due_at: dueAt.trim(),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
@@ -1530,6 +1580,7 @@ function Remediation({ modelId }: { modelId: string }) {
               <tr>
                 <th>Task</th>
                 <th>Assignee</th>
+                <th>Due</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -1543,6 +1594,7 @@ function Remediation({ modelId }: { modelId: string }) {
                 >
                   <td>{String(t.title)}</td>
                   <td>{String(t.assignee ?? "—")}</td>
+                  <td className="mono">{String(t.due_at ?? "—").slice(0, 10)}</td>
                   <td>{prettyStatus(String(t.status))}</td>
                 </tr>
               ))}
@@ -1581,6 +1633,15 @@ function Remediation({ modelId }: { modelId: string }) {
                   value={assignee}
                   onChange={(e) => setAssignee(e.target.value)}
                   placeholder="Owner or team"
+                />
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Due date</span>
+                <input
+                  type="date"
+                  aria-label="Remediation due date"
+                  value={dueAt}
+                  onChange={(e) => setDueAt(e.target.value)}
                 />
               </label>
               <button
@@ -1701,15 +1762,24 @@ function Revisions({ modelId }: { modelId: string }) {
 function AssetsData({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setFocusIds = useUi((s) => s.setFocusIds);
+  const setTab = useUi((s) => s.setTab);
   const [assetName, setAssetName] = useState("");
   const [assetClass, setAssetClass] = useState("confidential");
   const [dataName, setDataName] = useState("");
   const [dataSensitivity, setDataSensitivity] = useState("high");
+  const [linkByAsset, setLinkByAsset] = useState<Record<string, string>>({});
+  const [linkByData, setLinkByData] = useState<Record<string, string>>({});
   const assets = useQuery({ queryKey: ["assets", modelId], queryFn: () => client.assets(modelId) });
+  const architecture = useQuery({
+    queryKey: ["architecture", modelId],
+    queryFn: () => client.architecture(modelId),
+  });
   const dataObjects = useQuery({
     queryKey: ["data-objects", modelId],
     queryFn: () => client.dataObjects(modelId),
   });
+  const elements = architecture.data?.elements ?? [];
   const createAsset = useMutation({
     mutationFn: () =>
       client.createAsset(modelId, {
@@ -1753,6 +1823,24 @@ function AssetsData({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const linkAsset = useMutation({
+    mutationFn: ({ id, elementIds }: { id: string; elementIds: string[] }) =>
+      client.patchAsset(id, { element_ids: elementIds }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      toast("Asset linked to architecture");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const linkData = useMutation({
+    mutationFn: ({ id, elementIds }: { id: string; elementIds: string[] }) =>
+      client.patchDataObject(id, { element_ids: elementIds }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      toast("Data object linked to architecture");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   return (
     <div className="workspace-body">
@@ -1760,7 +1848,9 @@ function AssetsData({ modelId }: { modelId: string }) {
         <h2 className="display" style={{ fontSize: 22, marginTop: 0 }}>
           Assets
         </h2>
-        <p className="kicker">Business assets in scope for this threat model — not canvas stamps.</p>
+        <p className="kicker">
+          Business assets in scope for this threat model — link them to canvas elements when known.
+        </p>
         <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
           <input
             className="search"
@@ -1800,28 +1890,90 @@ function AssetsData({ modelId }: { modelId: string }) {
               <tr>
                 <th>Name</th>
                 <th>Classification</th>
-                <th>Created</th>
+                <th>Linked elements</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {(assets.data ?? []).map((row) => (
-                <tr key={String(row.id)}>
-                  <td>{String(row.name)}</td>
-                  <td className="mono">{String(row.classification ?? "—")}</td>
-                  <td className="mono">{String(row.created_at)}</td>
-                  <td>
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={removeAsset.isPending}
-                      onClick={() => removeAsset.mutate(String(row.id))}
-                    >
-                      Remove
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {(assets.data ?? []).map((row) => {
+                const assetId = String(row.id);
+                const linked = assetElementIds(row);
+                const linkedNames = linked
+                  .map((id) => elements.find((el) => el.id === id)?.name ?? id)
+                  .join(", ");
+                const pick = linkByAsset[assetId] ?? "";
+                return (
+                  <tr key={assetId}>
+                    <td>{String(row.name)}</td>
+                    <td className="mono">{String(row.classification ?? "—")}</td>
+                    <td>
+                      <div className="stack" style={{ gap: 6 }}>
+                        <span className="mono">{linkedNames || "—"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <select
+                            aria-label={`Link element for ${String(row.name)}`}
+                            value={pick}
+                            onChange={(e) =>
+                              setLinkByAsset((prev) => ({ ...prev, [assetId]: e.target.value }))
+                            }
+                          >
+                            <option value="">Select element</option>
+                            {elements.map((el) => (
+                              <option key={el.id} value={el.id}>
+                                {el.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={!pick || linkAsset.isPending}
+                            onClick={() => {
+                              const next = linked.includes(pick) ? linked : [...linked, pick];
+                              linkAsset.mutate({ id: assetId, elementIds: next });
+                            }}
+                          >
+                            Link
+                          </button>
+                          {linked.length > 0 ? (
+                            <>
+                              <button
+                                className="btn"
+                                type="button"
+                                disabled={linkAsset.isPending}
+                                onClick={() => {
+                                  setFocusIds(linked);
+                                  setTab("canvas");
+                                }}
+                              >
+                                Show on canvas
+                              </button>
+                              <button
+                                className="btn"
+                                type="button"
+                                disabled={linkAsset.isPending}
+                                onClick={() => linkAsset.mutate({ id: assetId, elementIds: [] })}
+                              >
+                                Clear links
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={removeAsset.isPending}
+                        onClick={() => removeAsset.mutate(assetId)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -1829,7 +1981,7 @@ function AssetsData({ modelId }: { modelId: string }) {
         <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
           Data objects
         </h2>
-        <p className="kicker">Sensitive data types that may flow through the architecture.</p>
+        <p className="kicker">Sensitive data types that may flow through the architecture — link them to components or stores.</p>
         <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
           <input
             className="search"
@@ -1872,28 +2024,90 @@ function AssetsData({ modelId }: { modelId: string }) {
               <tr>
                 <th>Name</th>
                 <th>Sensitivity</th>
-                <th>Classification</th>
+                <th>Linked elements</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {(dataObjects.data ?? []).map((row) => (
-                <tr key={String(row.id)}>
-                  <td>{String(row.name)}</td>
-                  <td className="mono">{String(row.sensitivity ?? "—")}</td>
-                  <td className="mono">{String(row.classification ?? "—")}</td>
-                  <td>
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={removeData.isPending}
-                      onClick={() => removeData.mutate(String(row.id))}
-                    >
-                      Remove
-                    </button>
-                  </td>
-                </tr>
-              ))}
+              {(dataObjects.data ?? []).map((row) => {
+                const dataId = String(row.id);
+                const linked = assetElementIds(row);
+                const linkedNames = linked
+                  .map((id) => elements.find((el) => el.id === id)?.name ?? id)
+                  .join(", ");
+                const pick = linkByData[dataId] ?? "";
+                return (
+                  <tr key={dataId}>
+                    <td>{String(row.name)}</td>
+                    <td className="mono">{String(row.sensitivity ?? "—")}</td>
+                    <td>
+                      <div className="stack" style={{ gap: 6 }}>
+                        <span className="mono">{linkedNames || "—"}</span>
+                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                          <select
+                            aria-label={`Link element for ${String(row.name)}`}
+                            value={pick}
+                            onChange={(e) =>
+                              setLinkByData((prev) => ({ ...prev, [dataId]: e.target.value }))
+                            }
+                          >
+                            <option value="">Select element</option>
+                            {elements.map((el) => (
+                              <option key={el.id} value={el.id}>
+                                {el.name}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={!pick || linkData.isPending}
+                            onClick={() => {
+                              const next = linked.includes(pick) ? linked : [...linked, pick];
+                              linkData.mutate({ id: dataId, elementIds: next });
+                            }}
+                          >
+                            Link
+                          </button>
+                          {linked.length > 0 ? (
+                            <>
+                              <button
+                                className="btn"
+                                type="button"
+                                disabled={linkData.isPending}
+                                onClick={() => {
+                                  setFocusIds(linked);
+                                  setTab("canvas");
+                                }}
+                              >
+                                Show on canvas
+                              </button>
+                              <button
+                                className="btn"
+                                type="button"
+                                disabled={linkData.isPending}
+                                onClick={() => linkData.mutate({ id: dataId, elementIds: [] })}
+                              >
+                                Clear links
+                              </button>
+                            </>
+                          ) : null}
+                        </div>
+                      </div>
+                    </td>
+                    <td>
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={removeData.isPending}
+                        onClick={() => removeData.mutate(dataId)}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

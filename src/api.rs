@@ -17,7 +17,8 @@ use utoipa::OpenApi;
 
 use crate::application::{
     self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
-    CreateModel, CreateProject, CreateReport, LoginRequest, PatchFinding, PatchModel, ReviewAction,
+    CreateModel, CreateProject, CreateReport, LoginRequest, PatchAsset, PatchDataObject, PatchFinding,
+    PatchModel, PatchThreat, ReviewAction,
     RiskOverride, RiskTreat, SetupRequest, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
@@ -87,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/analysis-runs", get(list_runs))
         .route("/threat-models/{id}/candidates", get(list_candidates))
         .route("/threat-models/{id}/threats", get(list_threats))
+        .route("/threats/{id}", axum::routing::patch(patch_threat))
         .route("/threat-models/{id}/scenarios", get(list_scenarios))
         .route("/threat-models/{id}/risks", get(list_risks))
         .route(
@@ -152,8 +154,11 @@ pub fn router(state: AppState) -> Router {
         .route("/candidates/{id}/accept", post(accept_candidate))
         .route("/candidates/{id}/reject", post(reject_candidate))
         .route("/candidates/{id}/suppress", post(suppress_candidate))
-        .route("/assets/{id}", delete(delete_asset))
-        .route("/data-objects/{id}", delete(delete_data_object))
+        .route("/assets/{id}", axum::routing::patch(patch_asset).delete(delete_asset))
+        .route(
+            "/data-objects/{id}",
+            axum::routing::patch(patch_data_object).delete(delete_data_object),
+        )
         .route("/risks/{id}/override", post(override_risk))
         .route("/risks/{id}/treat", post(treat_risk))
         .route("/controls/{id}/verify", post(verify_control))
@@ -512,6 +517,17 @@ async fn list_threats(
     )?))
 }
 
+async fn patch_threat(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchThreat>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_threat(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
 async fn list_scenarios(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -625,6 +641,17 @@ async fn create_asset(
     ))
 }
 
+async fn patch_asset(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchAsset>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_asset(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
 async fn list_data_objects(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -647,6 +674,17 @@ async fn create_data_object(
             application::create_data_object(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+async fn patch_data_object(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchDataObject>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_data_object(&state.pool, &ctx, &id, body).await?,
+    )?))
 }
 
 async fn delete_asset(

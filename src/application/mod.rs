@@ -173,6 +173,13 @@ pub struct CreateAsset {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchAsset {
+    pub description: Option<String>,
+    pub classification: Option<String>,
+    pub element_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateDataObject {
     pub name: String,
     pub classification: Option<String>,
@@ -180,7 +187,19 @@ pub struct CreateDataObject {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchDataObject {
+    pub classification: Option<String>,
+    pub sensitivity: Option<String>,
+    pub element_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchFinding {
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchThreat {
     pub status: String,
 }
 
@@ -1402,6 +1421,45 @@ pub async fn list_threats(
     .await?)
 }
 
+pub async fn patch_threat(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchThreat,
+) -> AppResult<Threat> {
+    ctx.require(Permission::ModelWrite)?;
+    let status = body.status.trim().to_ascii_lowercase();
+    match status.as_str() {
+        "open" | "in_progress" | "mitigated" | "accepted" | "closed" => {}
+        _ => {
+            return Err(AppError::Validation(
+                "threat status must be open, in_progress, mitigated, accepted, or closed".into(),
+            ))
+        }
+    }
+    let current = sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("threat".into()))?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let ts = now();
+    sqlx::query("UPDATE threats SET status=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(&status)
+        .bind(&ts)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
 pub async fn list_scenarios(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -1809,6 +1867,69 @@ pub async fn create_asset(
         .map_err(AppError::from)
 }
 
+pub async fn patch_asset(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchAsset,
+) -> AppResult<Asset> {
+    ctx.require(Permission::ModelWrite)?;
+    let current = sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("asset".into()))?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+
+    let mut props: serde_json::Map<String, Value> =
+        serde_json::from_str(&current.properties_json).unwrap_or_default();
+    if let Some(element_ids) = body.element_ids {
+        let mut unique = Vec::new();
+        for element_id in element_ids {
+            let trimmed = element_id.trim();
+            if trimmed.is_empty() || unique.iter().any(|id: &String| id == trimmed) {
+                continue;
+            }
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM architecture_elements WHERE id=? AND model_id=? AND organization_id=?",
+            )
+            .bind(trimmed)
+            .bind(&current.model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+            if exists.is_none() {
+                return Err(AppError::Validation(format!(
+                    "element `{trimmed}` is not on this threat model architecture"
+                )));
+            }
+            unique.push(trimmed.to_string());
+        }
+        props.insert("element_ids".into(), json!(unique));
+    }
+
+    let description = body.description.or(current.description);
+    let classification = body.classification.or(current.classification);
+    let properties_json = serde_json::to_string(&Value::Object(props))?;
+    sqlx::query(
+        "UPDATE assets SET description=?, classification=?, properties_json=? WHERE id=? AND organization_id=?",
+    )
+    .bind(description)
+    .bind(classification)
+    .bind(properties_json)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
 pub async fn delete_asset(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
     ctx.require(Permission::ModelWrite)?;
     let asset = sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
@@ -1875,6 +1996,71 @@ pub async fn create_data_object(
     .bind(&body.classification)
     .bind(&body.sensitivity)
     .bind(&ts)
+    .execute(pool)
+    .await?;
+    sqlx::query_as::<_, DataObject>("SELECT * FROM data_objects WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
+pub async fn patch_data_object(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchDataObject,
+) -> AppResult<DataObject> {
+    ctx.require(Permission::ModelWrite)?;
+    let current = sqlx::query_as::<_, DataObject>(
+        "SELECT * FROM data_objects WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("data object".into()))?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+
+    let mut props: serde_json::Map<String, Value> =
+        serde_json::from_str(&current.properties_json).unwrap_or_default();
+    if let Some(element_ids) = body.element_ids {
+        let mut unique = Vec::new();
+        for element_id in element_ids {
+            let trimmed = element_id.trim();
+            if trimmed.is_empty() || unique.iter().any(|id: &String| id == trimmed) {
+                continue;
+            }
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM architecture_elements WHERE id=? AND model_id=? AND organization_id=?",
+            )
+            .bind(trimmed)
+            .bind(&current.model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+            if exists.is_none() {
+                return Err(AppError::Validation(format!(
+                    "element `{trimmed}` is not on this threat model architecture"
+                )));
+            }
+            unique.push(trimmed.to_string());
+        }
+        props.insert("element_ids".into(), json!(unique));
+    }
+
+    let classification = body.classification.or(current.classification);
+    let sensitivity = body.sensitivity.or(current.sensitivity);
+    let properties_json = serde_json::to_string(&Value::Object(props))?;
+    sqlx::query(
+        "UPDATE data_objects SET classification=?, sensitivity=?, properties_json=? WHERE id=? AND organization_id=?",
+    )
+    .bind(classification)
+    .bind(sensitivity)
+    .bind(properties_json)
+    .bind(id)
+    .bind(&ctx.organization_id)
     .execute(pool)
     .await?;
     sqlx::query_as::<_, DataObject>("SELECT * FROM data_objects WHERE id=? AND organization_id=?")

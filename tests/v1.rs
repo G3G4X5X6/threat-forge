@@ -1319,8 +1319,65 @@ async fn assets_and_data_objects_are_model_scoped_domain_inventory() {
     assert_eq!(assets.as_array().unwrap().len(), 1, "{assets}");
     assert_eq!(data_objects.as_array().unwrap().len(), 1, "{data_objects}");
 
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"content": example})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, arch) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let element_id = arch["elements"].as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap();
     let asset_id = asset["id"].as_str().unwrap();
+    let (status, linked) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/assets/{asset_id}"),
+            Some(json!({"element_ids": [element_id]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+    let props: serde_json::Value =
+        serde_json::from_str(linked["properties_json"].as_str().unwrap()).unwrap();
+    assert_eq!(props["element_ids"], json!([element_id]));
+
+    let (status, bad_link) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/assets/{asset_id}"),
+            Some(json!({"element_ids": ["missing-element"]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_link}");
+
     let data_id = data["id"].as_str().unwrap();
+    let (status, data_linked) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/data-objects/{data_id}"),
+            Some(json!({"element_ids": [element_id]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{data_linked}");
+    let data_props: serde_json::Value =
+        serde_json::from_str(data_linked["properties_json"].as_str().unwrap()).unwrap();
+    assert_eq!(data_props["element_ids"], json!([element_id]));
+
     let (status, _) = app
         .json(
             "DELETE",
@@ -1522,7 +1579,8 @@ async fn risk_treatment_and_control_verification_accept_notes() {
             &format!("/api/v1/remediation/{remediation_id}"),
             Some(json!({
                 "status": "in_progress",
-                "assignee": "sec-eng"
+                "assignee": "sec-eng",
+                "due_at": "2026-10-01"
             })),
             Some(&token),
         )
@@ -1530,6 +1588,18 @@ async fn risk_treatment_and_control_verification_accept_notes() {
     assert_eq!(status, StatusCode::OK, "{patched}");
     assert_eq!(patched["status"], "in_progress");
     assert_eq!(patched["assignee"], "sec-eng");
+    assert_eq!(patched["due_at"], "2026-10-01");
+
+    let (status, cleared_due) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/remediation/{remediation_id}"),
+            Some(json!({"due_at": ""})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared_due}");
+    assert!(cleared_due["due_at"].is_null(), "{cleared_due}");
 
     let (status, bad_status) = app
         .json(
@@ -1540,6 +1610,36 @@ async fn risk_treatment_and_control_verification_accept_notes() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_status}");
+
+    let (_, threats) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let threat_id_for_status = threats.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, threat_patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threats/{threat_id_for_status}"),
+            Some(json!({"status": "mitigated"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat_patched}");
+    assert_eq!(threat_patched["status"], "mitigated");
+
+    let (status, bad_threat) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threats/{threat_id_for_status}"),
+            Some(json!({"status": "archived"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_threat}");
 
     let (_, findings) = app
         .json(

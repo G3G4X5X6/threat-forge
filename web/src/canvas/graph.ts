@@ -472,7 +472,7 @@ const STRIDE_ALIASES: Record<string, string> = {
   eop: "elevation-of-privilege",
 };
 
-const INACTIVE_STRIDE = new Set(["closed", "rejected", "suppressed", "discarded"]);
+const INACTIVE_STRIDE = new Set(["closed", "rejected", "suppressed", "discarded", "mitigated", "accepted"]);
 
 function normalizeStride(raw: unknown): string | null {
   if (typeof raw !== "string") return null;

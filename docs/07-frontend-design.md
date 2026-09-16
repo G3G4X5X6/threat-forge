@@ -42,8 +42,9 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Each kit states its modeling method on the palette (SDL walks STRIDE per process; Cloud flags public data and privileged pods).
 - Review shows candidate evidence plus an explanation of evaluated rule conditions and the recorded rule pack version.
 - Risks inspector records treatment strategy/notes and scored overrides with required reasons; Controls inspector records pass/partial/fail verification with notes.
-- Remediation inspector updates status (`open` / `in_progress` / `done` / `cancelled`) and assignee.
+- Remediation inspector updates status (`open` / `in_progress` / `done` / `cancelled`), assignee, and due date.
 - Findings inspector updates lifecycle status (`open` / `in_progress` / `resolved` / `accepted_risk` / `closed`).
+- Threats inspector updates lifecycle status (`open` / `in_progress` / `mitigated` / `accepted` / `closed`); mitigated and accepted leave STRIDE gap coverage like closed.
 - Internet-facing processes expose audit logging, rate limiting, privileged workload, and mass assignment as rule inputs for repudiation, denial-of-service, elevation of privilege, and tampering. Data stores expose public reachability for information disclosure.
 - Arrange lays a DFD left-to-right and wraps trust boundaries around members; nested zones keep a parent ring around their children instead of stacking the same box.
 - Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
@@ -54,6 +55,8 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
 - Assets tab lists and creates model-scoped Assets and Data objects (domain inventory separate from canvas stamps).
 - Assets and Data object rows can be removed from the inventory (tenant-scoped delete).
+- Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
+- Data objects can likewise link to architecture elements and jump to the canvas.
 - Controls can be added from the catalog (Controls tab or Libraries → Add to model), optionally linked to a threat, then verified.
 - Findings can open an additional remediation task beyond the one created on accept.
 - Planned: additional stamp vocabularies.

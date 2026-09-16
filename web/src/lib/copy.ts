@@ -85,9 +85,20 @@ export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer"]
 export const CONTROL_VERIFY_RESULTS = ["pass", "partial", "fail"] as const;
 export const REMEDIATION_STATUSES = ["open", "in_progress", "done", "cancelled"] as const;
 export const FINDING_STATUSES = ["open", "in_progress", "resolved", "accepted_risk", "closed"] as const;
+export const THREAT_STATUSES = ["open", "in_progress", "mitigated", "accepted", "closed"] as const;
 
 export function prettyStatus(value: string) {
   return value.replaceAll("_", " ");
+}
+
+export function assetElementIds(row: Record<string, unknown>): string[] {
+  try {
+    const props = JSON.parse(String(row.properties_json ?? "{}")) as { element_ids?: unknown };
+    if (!Array.isArray(props.element_ids)) return [];
+    return props.element_ids.map((id) => String(id)).filter(Boolean);
+  } catch {
+    return [];
+  }
 }
 
 const TRANSITIONS: Record<string, { next: string; label: string }> = {

@@ -608,12 +608,17 @@ pub async fn patch_remediation(
         Some(value) => Some(value.trim().to_string()),
         None => current.assignee,
     };
+    let due_at = match req.due_at {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => current.due_at,
+    };
     sqlx::query(
         "UPDATE remediation_tasks SET status=?, assignee=?, due_at=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(status)
     .bind(assignee)
-    .bind(req.due_at.or(current.due_at))
+    .bind(due_at)
     .bind(now())
     .bind(id)
     .bind(&ctx.organization_id)

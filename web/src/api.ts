@@ -100,6 +100,8 @@ export const client = {
   analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
   threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
+  patchThreat: (id: string, body: { status: string }) =>
+    api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
@@ -122,6 +124,10 @@ export const client = {
       body: JSON.stringify(body),
     }),
   deleteAsset: (id: string) => api<void>(`/assets/${id}`, { method: "DELETE" }),
+  patchAsset: (
+    id: string,
+    body: { description?: string; classification?: string; element_ids?: string[] },
+  ) => api<Record<string, unknown>>(`/assets/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   dataObjects: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/data-objects`),
   createDataObject: (
     modelId: string,
@@ -132,6 +138,14 @@ export const client = {
       body: JSON.stringify(body),
     }),
   deleteDataObject: (id: string) => api<void>(`/data-objects/${id}`, { method: "DELETE" }),
+  patchDataObject: (
+    id: string,
+    body: { classification?: string; sensitivity?: string; element_ids?: string[] },
+  ) =>
+    api<Record<string, unknown>>(`/data-objects/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   createEvidence: (
     modelId: string,
     body: {
@@ -209,7 +223,7 @@ export const client = {
     }),
   patchRemediation: (
     id: string,
-    body: { status?: string; assignee?: string; due_at?: string },
+    body: { status?: string; assignee?: string; due_at?: string | null },
   ) =>
     api<Record<string, unknown>>(`/remediation/${id}`, {
       method: "PATCH",
