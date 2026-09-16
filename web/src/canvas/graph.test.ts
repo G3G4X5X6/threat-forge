@@ -1,16 +1,20 @@
 import { describe, expect, it } from "vitest";
 import { toWrite, type Architecture } from "../api";
 import {
+  affectedIdsForRecord,
   applyBoundaryDelta,
   applyFlagToElements,
   applyLayout,
+  architectureFromGraph,
   boundaryDepth,
   clickConnect,
   draftFlow,
   flowCrossesTrustBoundary,
   isElementPair,
   issuesBySubject,
+  kitFromProfile,
   kitOf,
+  kits,
   layoutGraph,
   linkedRecordsFor,
   membershipsFromGeometry,
@@ -20,6 +24,7 @@ import {
   placeNestedZone,
   placeStampInZone,
   projectBoundaries,
+  projectFlows,
   readFlag,
   removeByIds,
   riskHeatByElement,
@@ -553,5 +558,101 @@ describe("canvas architecture projection", () => {
       { ...openFirst, width: 180, height: 72 },
     ]);
     expect(openSecond.x !== openFirst.x || openSecond.y !== openFirst.y).toBe(true);
+  });
+
+  it("projects graph nodes and edges back into domain architecture with memberships and crossing flows", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+        {
+          id: "prod",
+          type: "boundary",
+          position: { x: 220, y: 48 },
+          data: { label: "Production" },
+          style: { width: 520, height: 280 },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          label: "HTTPS",
+          data: { authentication_json: '{"required":false}', encryption_json: '{"enabled":true}' },
+        },
+      ],
+      current,
+    );
+    expect(next.elements.map((el) => el.id)).toEqual(["internet", "api"]);
+    expect(next.memberships).toEqual([{ boundary_id: "prod", element_id: "api" }]);
+    expect(next.boundaries[0]).toMatchObject({ id: "prod", name: "Production", parent_id: null });
+    expect(JSON.parse(next.flows[0]!.properties_json).crosses_trust_boundary).toBe(true);
+    expect(next.flows[0]).toMatchObject({
+      id: "flow-1",
+      source_id: "internet",
+      target_id: "api",
+      protocol: "HTTPS",
+    });
+  });
+
+  it("resolves canvas subjects for scenarios, risks, and controls through the linked threat", () => {
+    const catalog = {
+      threats: [
+        {
+          id: "t1",
+          affected_element_ids_json: '["api","flow-1"]',
+        },
+      ],
+    };
+    expect(affectedIdsForRecord({ affected_element_ids_json: '["db"]' }, catalog)).toEqual(["db"]);
+    expect(affectedIdsForRecord({ threat_id: "t1" }, catalog)).toEqual(["api", "flow-1"]);
+    expect(affectedIdsForRecord({ threat_id: "missing" }, catalog)).toEqual([]);
+  });
+
+  it("maps a stored model profile onto the matching modeling kit", () => {
+    expect(kits().map((kit) => kit.id)).toEqual(["sdl", "web-api", "cloud", "microservice"]);
+    expect(kitFromProfile("sdl")).toBe("sdl");
+    expect(kitFromProfile("cloud-native")).toBe("cloud");
+    expect(kitFromProfile("services")).toBe("microservice");
+    expect(kitFromProfile("unknown")).toBe("web-api");
+  });
+
+  it("paints threat overlay marks onto flows as well as components", () => {
+    const marks = overlayByElement([
+      {
+        status: "candidate",
+        severity: "high",
+        affected_element_ids_json: '["flow-1"]',
+      },
+    ]);
+    const flows = projectFlows(
+      [
+        {
+          id: "flow-1",
+          source_id: "internet",
+          target_id: "api",
+          protocol: "HTTPS",
+          authentication_json: '{"required":false}',
+          encryption_json: '{"enabled":true}',
+          properties_json: '{"crosses_trust_boundary":true}',
+        },
+      ],
+      marks,
+      new Map(),
+    );
+    expect(flows[0]?.overlay).toEqual({ count: 1, severity: "high" });
+    expect(flows[0]?.crosses).toBe(true);
   });
 });

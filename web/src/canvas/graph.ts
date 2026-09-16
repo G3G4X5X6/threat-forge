@@ -1,3 +1,8 @@
+import type { Architecture } from "../api";
+
+export const ELEMENT_SIZE = { width: 180, height: 72 };
+export const BOUNDARY_SIZE = { width: 480, height: 280 };
+
 export type Rect = {
   id: string;
   x: number;
@@ -276,6 +281,18 @@ export function parseAffectedIds(raw: string): string[] {
   } catch {
     return [];
   }
+}
+
+export function affectedIdsForRecord(
+  row: Record<string, unknown>,
+  catalog: { threats: Array<Record<string, unknown>> },
+): string[] {
+  const direct = parseAffectedIds(String(row.affected_element_ids_json ?? "[]"));
+  if (direct.length > 0) return direct;
+  const threatId = String(row.threat_id ?? "");
+  if (!threatId) return [];
+  const threat = catalog.threats.find((item) => String(item.id) === threatId);
+  return threat ? parseAffectedIds(String(threat.affected_element_ids_json ?? "[]")) : [];
 }
 
 export function parseJsonObject(raw: string): Record<string, unknown> {
@@ -818,6 +835,29 @@ export function nextKit(id: ModelingKitId): ModelingKitId {
   return KIT_ORDER[(KIT_ORDER.indexOf(id) + 1) % KIT_ORDER.length] ?? "web-api";
 }
 
+export function kits(): ModelingKit[] {
+  return KIT_ORDER.map((id) => KITS[id]);
+}
+
+const PROFILE_ALIASES: Record<string, ModelingKitId> = {
+  sdl: "sdl",
+  "web-api": "web-api",
+  web: "web-api",
+  api: "web-api",
+  cloud: "cloud",
+  "cloud-native": "cloud",
+  microservice: "microservice",
+  services: "microservice",
+  service: "microservice",
+};
+
+export function kitFromProfile(profile?: string | null): ModelingKitId {
+  const key = String(profile ?? "")
+    .trim()
+    .toLowerCase();
+  return PROFILE_ALIASES[key] ?? "web-api";
+}
+
 export function applyFlagToElements<T extends { id: string; properties_json: string }>(
   elements: T[],
   ids: string[],
@@ -884,4 +924,153 @@ export function removeByIds<
 
 export function isElementPair(sourceType?: string | null, targetType?: string | null): boolean {
   return sourceType === "element" && targetType === "element";
+}
+
+export type GraphNode = {
+  id: string;
+  type?: string;
+  position: { x: number; y: number };
+  data?: { label?: string; type?: string };
+  style?: { width?: number | string; height?: number | string };
+  measured?: { width?: number; height?: number };
+};
+
+export type GraphEdge = {
+  id: string;
+  source: string;
+  target: string;
+  label?: unknown;
+  data?: { authentication_json?: string; encryption_json?: string };
+};
+
+export type ProjectedFlow = {
+  id: string;
+  source: string;
+  target: string;
+  protocol?: string;
+  authentication_json: string;
+  encryption_json: string;
+  crosses: boolean;
+  overlay?: OverlayMark;
+  issue?: IssueMark;
+};
+
+export function graphNodeRect(node: GraphNode): Rect {
+  const isBoundary = node.type === "boundary";
+  return {
+    id: node.id,
+    x: node.position.x,
+    y: node.position.y,
+    width: Number(
+      node.measured?.width ?? node.style?.width ?? (isBoundary ? BOUNDARY_SIZE.width : ELEMENT_SIZE.width),
+    ),
+    height: Number(
+      node.measured?.height ?? node.style?.height ?? (isBoundary ? BOUNDARY_SIZE.height : ELEMENT_SIZE.height),
+    ),
+  };
+}
+
+export function projectFlows(
+  flows: Architecture["flows"],
+  overlayMarks: Map<string, OverlayMark>,
+  issueMarks: Map<string, IssueMark>,
+): ProjectedFlow[] {
+  return flows.map((flow) => ({
+    id: flow.id,
+    source: flow.source_id,
+    target: flow.target_id,
+    protocol: flow.protocol ?? undefined,
+    authentication_json: flow.authentication_json,
+    encryption_json: flow.encryption_json,
+    crosses: Boolean(parseJsonObject(flow.properties_json).crosses_trust_boundary),
+    overlay: overlayMarks.get(flow.id),
+    issue: issueMarks.get(flow.id),
+  }));
+}
+
+export function architectureFromGraph(
+  nextNodes: GraphNode[],
+  nextEdges: GraphEdge[],
+  current: Architecture,
+  patch?: Partial<Architecture>,
+): Architecture {
+  const byId = new Map((patch?.elements ?? current.elements).map((e) => [e.id, e]));
+  const elements = nextNodes
+    .filter((n) => n.type === "element")
+    .map((n) => {
+      const prev = byId.get(n.id);
+      const rect = graphNodeRect(n);
+      return {
+        id: n.id,
+        type: String(n.data?.type ?? prev?.type ?? "process"),
+        subtype: prev?.subtype,
+        name: String(n.data?.label ?? prev?.name ?? n.id),
+        description: prev?.description,
+        position_x: n.position.x,
+        position_y: n.position.y,
+        width: rect.width,
+        height: rect.height,
+        tags_json: prev?.tags_json ?? "[]",
+        properties_json: prev?.properties_json ?? "{}",
+      };
+    });
+  const graphZones = nextNodes
+    .filter((n) => n.type === "boundary")
+    .map((n) => {
+      const rect = graphNodeRect(n);
+      return {
+        id: n.id,
+        name: String(n.data?.label ?? ""),
+        x: n.position.x,
+        y: n.position.y,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  const boundaries =
+    graphZones.length > 0
+      ? projectBoundaries(graphZones, current.boundaries)
+      : (patch?.boundaries ?? projectBoundaries([], current.boundaries));
+  const boundaryRects = boundaries.map((b) => ({
+    id: b.id,
+    x: b.position_x,
+    y: b.position_y,
+    width: b.width,
+    height: b.height,
+  }));
+  const memberships = membershipsFromGeometry(
+    elements.map((el) => ({ id: el.id, x: el.position_x, y: el.position_y, width: el.width, height: el.height })),
+    boundaryRects,
+  );
+  const markCrossing = (flow: Architecture["flows"][number]) => {
+    const properties = parseJsonObject(flow.properties_json);
+    properties.crosses_trust_boundary = flowCrossesTrustBoundary(flow.source_id, flow.target_id, memberships);
+    return { ...flow, properties_json: JSON.stringify(properties) };
+  };
+  const flows = (
+    patch?.flows ??
+    nextEdges.map((e) => {
+      const prev = current.flows.find((f) => f.id === e.id);
+      const data = e.data ?? {};
+      const draft = draftFlow(e.source, e.target);
+      return {
+        id: e.id,
+        source_id: e.source,
+        target_id: e.target,
+        name: prev?.name,
+        protocol: String(e.label ?? prev?.protocol ?? draft.protocol),
+        authentication_json: data.authentication_json ?? prev?.authentication_json ?? draft.authentication_json,
+        encryption_json: data.encryption_json ?? prev?.encryption_json ?? draft.encryption_json,
+        properties_json: prev?.properties_json ?? "{}",
+      };
+    })
+  ).map(markCrossing);
+  return {
+    ...current,
+    ...patch,
+    elements: patch?.elements ?? elements,
+    flows,
+    boundaries,
+    memberships,
+  };
 }

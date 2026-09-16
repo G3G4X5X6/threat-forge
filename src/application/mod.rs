@@ -50,6 +50,8 @@ pub struct CreateModel {
     pub description: Option<String>,
     pub environment: Option<String>,
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -59,6 +61,8 @@ pub struct PatchModel {
     pub environment: Option<String>,
     pub status: Option<String>,
     pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub profile: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -512,9 +516,10 @@ pub async fn create_model(
     let id = new_id();
     let ts = now();
     let tags = serde_json::to_string(&req.tags.unwrap_or_default())?;
+    let profile = modeling_profile(req.profile)?;
     sqlx::query(
-        "INSERT INTO threat_models (id, organization_id, project_id, name, description, environment, status, architecture_locked, tags_json, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?)",
+        "INSERT INTO threat_models (id, organization_id, project_id, name, description, environment, status, architecture_locked, tags_json, profile, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -523,6 +528,7 @@ pub async fn create_model(
     .bind(&req.description)
     .bind(&req.environment)
     .bind(tags)
+    .bind(&profile)
     .bind(&ctx.user_id)
     .bind(&ts)
     .bind(&ts)
@@ -580,20 +586,43 @@ pub async fn patch_model(
     } else {
         current.tags_json
     };
+    let profile = if req.profile.is_some() {
+        modeling_profile(req.profile)?
+    } else {
+        current.profile
+    };
     sqlx::query(
-        "UPDATE threat_models SET name=?, description=?, environment=?, status=?, tags_json=?, updated_at=? WHERE id=? AND organization_id=?",
+        "UPDATE threat_models SET name=?, description=?, environment=?, status=?, tags_json=?, profile=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(name)
     .bind(description)
     .bind(environment)
     .bind(status)
     .bind(tags)
+    .bind(profile)
     .bind(now())
     .bind(id)
     .bind(&ctx.organization_id)
     .execute(pool)
     .await?;
     get_model(pool, ctx, id).await
+}
+
+fn modeling_profile(raw: Option<String>) -> AppResult<Option<String>> {
+    let Some(value) = raw
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+    else {
+        return Ok(None);
+    };
+    match value.as_str() {
+        "sdl" | "web-api" | "cloud" | "microservice" => Ok(Some(value)),
+        "cloud-native" => Ok(Some("cloud".into())),
+        "services" => Ok(Some("microservice".into())),
+        _ => Err(AppError::Validation(
+            "profile must be sdl, web-api, cloud, or microservice".into(),
+        )),
+    }
 }
 
 pub async fn set_lock(

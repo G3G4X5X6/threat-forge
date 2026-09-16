@@ -116,9 +116,14 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
   const toast = useUi((s) => s.toast);
   const id = String(project.id);
   const models = useQuery({ queryKey: ["models", id], queryFn: () => client.models(id) });
+  const [profile, setProfile] = useState("web-api");
   const createModel = useMutation({
     mutationFn: () =>
-      client.createModel(id, { name: `${String(project.name)} model`, environment: "production" }),
+      client.createModel(id, {
+        name: `${String(project.name)} model`,
+        environment: "production",
+        profile,
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["models", id] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
@@ -142,9 +147,22 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
           </Link>
         ))}
       </div>
-      <button className="btn" onClick={() => createModel.mutate()} disabled={createModel.isPending}>
-        New threat model
-      </button>
+      <div className="row">
+        <select
+          value={profile}
+          onChange={(e) => setProfile(e.target.value)}
+          aria-label="Modeling kit"
+          disabled={createModel.isPending}
+        >
+          <option value="sdl">SDL</option>
+          <option value="web-api">Web/API</option>
+          <option value="cloud">Cloud</option>
+          <option value="microservice">Services</option>
+        </select>
+        <button className="btn" onClick={() => createModel.mutate()} disabled={createModel.isPending}>
+          New threat model
+        </button>
+      </div>
     </article>
   );
 }

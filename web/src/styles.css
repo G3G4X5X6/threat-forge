@@ -363,10 +363,18 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 .palette-method {
   margin: 0;
-  padding: 0 2px 4px;
+  padding: 8px 12px 10px;
   color: var(--mute);
   font-size: 12px;
   line-height: 1.35;
+}
+.palette-kits {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+.palette-kits .btn {
+  padding: 8px 10px;
+  font-size: 12px;
 }
 .canvas-stage {
   position: relative;
@@ -589,6 +597,10 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 .react-flow__edge.flow-crossing .react-flow__edge-text {
   fill: var(--oxide);
+}
+.react-flow__edge.flow-mark-high .react-flow__edge-path,
+.react-flow__edge.flow-mark-critical .react-flow__edge-path {
+  stroke-width: 2.4;
 }
 .react-flow__resize-control {
   border-color: var(--patina);

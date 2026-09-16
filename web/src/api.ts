@@ -70,6 +70,8 @@ export const client = {
   architecture: (id: string) => api<Architecture>(`/threat-models/${id}/architecture`),
   saveArchitecture: (id: string, body: ArchitectureWrite) =>
     api<Architecture>(`/threat-models/${id}/architecture`, { method: "PUT", body: JSON.stringify(body) }),
+  patchModel: (id: string, body: object) =>
+    api<Record<string, unknown>>(`/threat-models/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   validate: (id: string) => api<{ issues: Issue[] }>(`/threat-models/${id}/validate`, { method: "POST", body: "{}" }),
   analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),

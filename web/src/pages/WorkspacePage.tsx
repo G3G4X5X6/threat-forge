@@ -5,7 +5,7 @@ import { useParams } from "react-router-dom";
 import type { AuthUser, Candidate, Issue } from "../api";
 import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
-import { parseAffectedIds } from "../canvas/graph";
+import { affectedIdsForRecord, parseAffectedIds } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
@@ -154,7 +154,19 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             </div>
           </div>
           <Tabs.Content className="workspace-panel" value="canvas">
-            <ArchitectureCanvas modelId={modelId} locked={locked} />
+            <ArchitectureCanvas
+              modelId={modelId}
+              locked={locked}
+              profile={typeof model.data?.profile === "string" ? model.data.profile : null}
+              onKitChange={(kit) => {
+                void client.patchModel(modelId, { profile: kit }).then(
+                  () => {
+                    void qc.invalidateQueries({ queryKey: ["model", modelId] });
+                  },
+                  (err: Error) => toast(err.message),
+                );
+              }}
+            />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="candidates">
             <Candidates modelId={modelId} />
@@ -386,6 +398,8 @@ function RecordTable({
   const setTab = useUi((s) => s.setTab);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const catalog = { threats: threats.data ?? [] };
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
     return (q.data ?? []).filter((row) => JSON.stringify(row).toLowerCase().includes(query));
@@ -408,17 +422,19 @@ function RecordTable({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {rows.map((row) => {
+            const focusIds = affectedIdsForRecord(row, catalog);
+            return (
             <tr key={String(row.id)}>
               <td>{String(row.title ?? row.control_id ?? row.id)}</td>
               <td>{String(row.severity ?? row.final_score ?? "")}</td>
               <td>{prettyStatus(String(row.status ?? ""))}</td>
               <td>
-                {row.affected_element_ids_json ? (
+                {focusIds.length > 0 ? (
                   <button
                     className="btn"
                     onClick={() => {
-                      setFocusIds(parseAffectedIds(String(row.affected_element_ids_json)));
+                      setFocusIds(focusIds);
                       setTab("canvas");
                     }}
                   >
@@ -427,7 +443,8 @@ function RecordTable({
                 ) : null}
               </td>
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -437,7 +454,11 @@ function RecordTable({
 function Risks({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const q = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const catalog = { threats: threats.data ?? [] };
   const treat = useMutation({
     mutationFn: ({ id, strategy }: { id: string; strategy: string }) => client.treatRisk(id, strategy),
     onSuccess: () => {
@@ -487,6 +508,17 @@ function Risks({ modelId }: { modelId: string }) {
               <td>{String(r.final_score)}</td>
               <td>{prettyStatus(String(r.status))}</td>
               <td className="row">
+                {affectedIdsForRecord(r, catalog).length > 0 && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setFocusIds(affectedIdsForRecord(r, catalog));
+                      setTab("canvas");
+                    }}
+                  >
+                    Show on canvas
+                  </button>
+                )}
                 <button className="btn" onClick={() => treat.mutate({ id: String(r.id), strategy: "mitigate" })}>
                   Mitigate
                 </button>
@@ -505,7 +537,11 @@ function Risks({ modelId }: { modelId: string }) {
 function Controls({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const q = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const catalog = { threats: threats.data ?? [] };
   const verify = useMutation({
     mutationFn: (id: string) => client.verifyControl(id, "pass"),
     onSuccess: () => {
@@ -537,6 +573,17 @@ function Controls({ modelId }: { modelId: string }) {
               <td className="mono">{String(c.control_id)}</td>
               <td>{prettyStatus(String(c.status))}</td>
               <td>
+                {affectedIdsForRecord(c, catalog).length > 0 && (
+                  <button
+                    className="btn"
+                    onClick={() => {
+                      setFocusIds(affectedIdsForRecord(c, catalog));
+                      setTab("canvas");
+                    }}
+                  >
+                    Show on canvas
+                  </button>
+                )}
                 <button className="btn btn-primary" onClick={() => verify.mutate(String(c.id))}>
                   Verify
                 </button>
