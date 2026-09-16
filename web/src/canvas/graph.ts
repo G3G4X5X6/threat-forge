@@ -285,11 +285,16 @@ export function parseAffectedIds(raw: string): string[] {
 
 export function affectedIdsForRecord(
   row: Record<string, unknown>,
-  catalog: { threats: Array<Record<string, unknown>> },
+  catalog: { threats: Array<Record<string, unknown>>; findings?: Array<Record<string, unknown>> },
 ): string[] {
   const direct = parseAffectedIds(String(row.affected_element_ids_json ?? "[]"));
   if (direct.length > 0) return direct;
-  const threatId = String(row.threat_id ?? "");
+  let threatId = String(row.threat_id ?? "");
+  if (!threatId) {
+    const findingId = String(row.finding_id ?? "");
+    const finding = (catalog.findings ?? []).find((item) => String(item.id) === findingId);
+    threatId = String(finding?.threat_id ?? "");
+  }
   if (!threatId) return [];
   const threat = catalog.threats.find((item) => String(item.id) === threatId);
   return threat ? parseAffectedIds(String(threat.affected_element_ids_json ?? "[]")) : [];
@@ -330,16 +335,95 @@ export function writeFlag(raw: string, path: string[], value: boolean): string {
   return JSON.stringify(root);
 }
 
-export type WorkspaceJump = "candidates" | "threats" | "scenarios" | "risks" | "controls";
+export type WorkspaceJump = "candidates" | "threats" | "scenarios" | "risks" | "controls" | "findings" | "remediation";
 
 export type LinkedRecord = {
-  kind: "candidate" | "threat" | "scenario" | "risk" | "control";
+  kind: "candidate" | "threat" | "scenario" | "risk" | "control" | "finding" | "remediation";
   id: string;
   title: string;
   status?: string;
   severity?: string;
   tab: WorkspaceJump;
 };
+
+export type WorkCatalog = {
+  threats?: Array<Record<string, unknown>>;
+  scenarios: Array<Record<string, unknown>>;
+  risks: Array<Record<string, unknown>>;
+  controls: Array<Record<string, unknown>>;
+  findings?: Array<Record<string, unknown>>;
+  remediations?: Array<Record<string, unknown>>;
+};
+
+export function acceptedThreatForCandidate(
+  candidateId: string,
+  threats: Array<Record<string, unknown>>,
+): Record<string, unknown> | undefined {
+  return threats.find((row) => String(row.candidate_id ?? "") === candidateId);
+}
+
+export function workChainForThreat(threatId: string, catalog: WorkCatalog): LinkedRecord[] {
+  const scenarioHits = catalog.scenarios.filter((row) => String(row.threat_id ?? "") === threatId);
+  const riskHits = catalog.risks.filter((row) => String(row.threat_id ?? "") === threatId);
+  const controlHits = catalog.controls.filter((row) => String(row.threat_id ?? "") === threatId);
+  const findingHits = (catalog.findings ?? []).filter((row) => String(row.threat_id ?? "") === threatId);
+  const findingIds = new Set(findingHits.map((row) => String(row.id)));
+  const remediationHits = (catalog.remediations ?? []).filter((row) => findingIds.has(String(row.finding_id ?? "")));
+  return [
+    ...scenarioHits.map((row) => ({
+      kind: "scenario" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      tab: "scenarios" as const,
+    })),
+    ...riskHits.map((row) => ({
+      kind: "risk" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      status: String(row.status ?? ""),
+      severity: String(row.final_score ?? ""),
+      tab: "risks" as const,
+    })),
+    ...controlHits.map((row) => ({
+      kind: "control" as const,
+      id: String(row.id),
+      title: String(row.control_id ?? row.id),
+      status: String(row.status ?? ""),
+      tab: "controls" as const,
+    })),
+    ...findingHits.map((row) => ({
+      kind: "finding" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      status: String(row.status ?? ""),
+      severity: String(row.severity ?? ""),
+      tab: "findings" as const,
+    })),
+    ...remediationHits.map((row) => ({
+      kind: "remediation" as const,
+      id: String(row.id),
+      title: String(row.title ?? row.id),
+      status: String(row.status ?? ""),
+      tab: "remediation" as const,
+    })),
+  ];
+}
+
+export function evidenceForRelated(
+  relatedType: string,
+  relatedId: string,
+  evidence: Array<Record<string, unknown>>,
+): Array<{ id: string; title: string; body: string }> {
+  return evidence
+    .filter(
+      (row) => String(row.related_type ?? "") === relatedType && String(row.related_id ?? "") === relatedId,
+    )
+    .map((row) => ({
+      id: String(row.id ?? ""),
+      title: String(row.title ?? row.id ?? ""),
+      body: String(row.body ?? ""),
+    }));
+}
 
 export type DomainCatalog = {
   candidates: Array<{
@@ -766,6 +850,7 @@ export type ModelingKit = {
   id: ModelingKitId;
   label: string;
   method: string;
+  packs: string[];
   stamps: Stamp[];
   zones: ZoneStamp[];
 };
@@ -775,6 +860,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
     id: "sdl",
     label: "SDL",
     method: "Stamp actor, process, and store. Wrap a trust boundary. Analyze, then walk STRIDE on each process.",
+    packs: ["core", "stride"],
     stamps: [
       { type: "external_entity", label: "Actor" },
       { type: "process", label: "Process" },
@@ -786,6 +872,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
     id: "web-api",
     label: "Web/API",
     method: "Internet to application and API to store. Mark exposure and authentication, then Analyze.",
+    packs: ["core", "stride", "web", "api"],
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "application", label: "Application" },
@@ -798,6 +885,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
     id: "cloud",
     label: "Cloud",
     method: "Place workloads and stores inside VPC or Cluster. Flag public data and privileged pods, then Analyze.",
+    packs: ["core", "stride", "cloud", "container"],
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "api_endpoint", label: "API" },
@@ -814,6 +902,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
     id: "microservice",
     label: "Services",
     method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls become spoofing candidates.",
+    packs: ["core", "stride", "api", "container", "microservice"],
     stamps: [
       { type: "external_entity", label: "Client" },
       { type: "api_endpoint", label: "Gateway" },

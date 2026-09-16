@@ -17,7 +17,10 @@ import {
   kits,
   layoutGraph,
   linkedRecordsFor,
+  acceptedThreatForCandidate,
+  evidenceForRelated,
   membershipsFromGeometry,
+  workChainForThreat,
   nestedParentId,
   nextStrideStep,
   overlayByElement,
@@ -293,12 +296,16 @@ describe("canvas architecture projection", () => {
   it("exposes SDL, Web/API, Cloud, and Services stamp kits", () => {
     expect(kitOf("sdl").stamps.map((stamp) => stamp.type)).toEqual(["external_entity", "process", "data_store"]);
     expect(kitOf("sdl").method).toMatch(/STRIDE/i);
+    expect(kitOf("sdl").packs).toEqual(["core", "stride"]);
     expect(kitOf("web-api").stamps.map((stamp) => stamp.type)).toContain("api_endpoint");
     expect(kitOf("web-api").method).toMatch(/API/i);
+    expect(kitOf("web-api").packs).toEqual(["core", "stride", "web", "api"]);
     expect(kitOf("cloud").zones.map((zone) => zone.label)).toEqual(["VPC", "Cluster"]);
     expect(kitOf("cloud").method).toMatch(/VPC/i);
+    expect(kitOf("cloud").packs).toEqual(["core", "stride", "cloud", "container"]);
     expect(kitOf("microservice").stamps.map((stamp) => stamp.type)).toContain("microservice");
     expect(kitOf("microservice").method).toMatch(/gateway/i);
+    expect(kitOf("microservice").packs).toEqual(["core", "stride", "api", "container", "microservice"]);
   });
 
   it("exposes STRIDE T/I/E rule flags on store, process, API, and workload types", () => {
@@ -654,5 +661,70 @@ describe("canvas architecture projection", () => {
     );
     expect(flows[0]?.overlay).toEqual({ count: 1, severity: "high" });
     expect(flows[0]?.crosses).toBe(true);
+  });
+});
+
+describe("accepted threat work chain", () => {
+  const catalog = {
+    threats: [
+      {
+        id: "t1",
+        title: "Missing auth",
+        candidate_id: "c1",
+        status: "open",
+        severity: "high",
+        description: '{"text":"No auth on inbound HTTPS"}',
+        affected_element_ids_json: '["api"]',
+      },
+    ],
+    scenarios: [{ id: "s1", title: "Missing auth scenario", threat_id: "t1", actor: "unspecified attacker" }],
+    risks: [{ id: "r1", title: "Missing auth", threat_id: "t1", status: "open", final_score: 16 }],
+    controls: [{ id: "k1", control_id: "authn-required", threat_id: "t1", status: "not_implemented" }],
+    findings: [{ id: "f1", title: "Missing auth", threat_id: "t1", status: "open", severity: "high" }],
+    remediations: [{ id: "m1", title: "Remediate Missing auth", finding_id: "f1", status: "open" }],
+    evidence: [
+      {
+        id: "e1",
+        title: "Evidence for Missing auth",
+        related_type: "threat",
+        related_id: "t1",
+        body: '{"text":"No auth on inbound HTTPS"}',
+      },
+      { id: "e2", title: "Other", related_type: "threat", related_id: "t2", body: "{}" },
+    ],
+  };
+
+  it("finds the threat created from an accepted candidate", () => {
+    expect(acceptedThreatForCandidate("c1", catalog.threats)?.id).toBe("t1");
+    expect(acceptedThreatForCandidate("missing", catalog.threats)).toBeUndefined();
+  });
+
+  it("builds the scenario, risk, control, finding, and remediation chain for a threat", () => {
+    const chain = workChainForThreat("t1", catalog);
+    expect(chain.map((row) => row.kind)).toEqual(["scenario", "risk", "control", "finding", "remediation"]);
+    expect(chain.find((row) => row.kind === "risk")?.title).toBe("Missing auth");
+    expect(chain.find((row) => row.kind === "risk")?.severity).toBe("16");
+    expect(chain.find((row) => row.kind === "finding")?.tab).toBe("findings");
+    expect(chain.find((row) => row.kind === "remediation")?.tab).toBe("remediation");
+  });
+
+  it("collects evidence attached to a related record", () => {
+    const items = evidenceForRelated("threat", "t1", catalog.evidence);
+    expect(items).toHaveLength(1);
+    expect(items[0]?.title).toBe("Evidence for Missing auth");
+    expect(items[0]?.body).toBe('{"text":"No auth on inbound HTTPS"}');
+  });
+
+  it("resolves canvas focus from a finding through its parent threat", () => {
+    expect(affectedIdsForRecord({ id: "f1", threat_id: "t1" }, { threats: catalog.threats })).toEqual(["api"]);
+  });
+
+  it("resolves canvas focus from a remediation task through its finding", () => {
+    expect(
+      affectedIdsForRecord(
+        { id: "m1", finding_id: "f1" },
+        { threats: catalog.threats, findings: catalog.findings },
+      ),
+    ).toEqual(["api"]);
   });
 });

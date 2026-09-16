@@ -179,11 +179,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &[],
                     &[],
                     &[],
+                    &[],
                     None,
                 )?
             } else {
                 threat_modeling::engines::report::render_technical(
                     &parsed,
+                    &[],
+                    &[],
                     &[],
                     &[],
                     &[],

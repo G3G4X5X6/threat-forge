@@ -1,11 +1,19 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams } from "react-router-dom";
 import type { AuthUser, Candidate, Issue } from "../api";
 import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
-import { affectedIdsForRecord, parseAffectedIds } from "../canvas/graph";
+import {
+  acceptedThreatForCandidate,
+  affectedIdsForRecord,
+  evidenceForRelated,
+  parseAffectedIds,
+  riskBand,
+  workChainForThreat,
+  type LinkedRecord,
+} from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
@@ -172,18 +180,16 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <Candidates modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="threats">
-            <RecordTable
+            <DomainWork
               modelId={modelId}
-              queryKey="threats"
-              loader={client.threats}
-              empty="No accepted threats yet. Review candidates first."
+              kind="threat"
+              empty="No accepted threats yet. Review a candidate to create the first threat."
             />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="scenarios">
-            <RecordTable
+            <DomainWork
               modelId={modelId}
-              queryKey="scenarios"
-              loader={client.scenarios}
+              kind="scenario"
               empty="Scenarios appear when a candidate is accepted."
             />
           </Tabs.Content>
@@ -194,10 +200,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <Controls modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="findings">
-            <RecordTable
+            <DomainWork
               modelId={modelId}
-              queryKey="findings"
-              loader={client.findings}
+              kind="finding"
               empty="Findings are created from accepted threats."
             />
           </Tabs.Content>
@@ -275,13 +280,22 @@ function Candidates({ modelId }: { modelId: string }) {
       if (action === "reject") return client.reject(id, reason ?? "false positive");
       return client.suppress(id, reason ?? "tracked elsewhere");
     },
-    onSuccess: (_, vars) => {
+    onSuccess: async (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      if (vars.action === "accept") {
+        const threats = await client.threats(modelId);
+        qc.setQueryData(["threats", modelId], threats);
+        const created = acceptedThreatForCandidate(vars.id, threats);
+        if (created) setSelectedId(String(created.id));
+        setTab("threats");
+      }
       toast(vars.action === "accept" ? "Candidate accepted as a threat" : `Candidate ${vars.action}ed`);
     },
     onError: (err: Error) => toast(err.message),
@@ -383,6 +397,237 @@ function Candidates({ modelId }: { modelId: string }) {
   );
 }
 
+type DomainKind = "threat" | "scenario" | "finding" | "risk" | "control" | "remediation";
+
+function useWorkCatalog(modelId: string) {
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const scenarios = useQuery({ queryKey: ["scenarios", modelId], queryFn: () => client.scenarios(modelId) });
+  const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const findings = useQuery({ queryKey: ["findings", modelId], queryFn: () => client.findings(modelId) });
+  const remediations = useQuery({ queryKey: ["remediation", modelId], queryFn: () => client.remediation(modelId) });
+  const evidence = useQuery({ queryKey: ["evidence", modelId], queryFn: () => client.evidence(modelId) });
+  return {
+    threats: threats.data ?? [],
+    scenarios: scenarios.data ?? [],
+    risks: risks.data ?? [],
+    controls: controls.data ?? [],
+    findings: findings.data ?? [],
+    remediations: remediations.data ?? [],
+    evidence: evidence.data ?? [],
+  };
+}
+
+function threatIdOf(kind: DomainKind, row: Record<string, unknown>, catalog: ReturnType<typeof useWorkCatalog>): string {
+  if (kind === "threat") return String(row.id ?? "");
+  if (kind === "remediation") {
+    const finding = catalog.findings.find((item) => String(item.id) === String(row.finding_id ?? ""));
+    return String(finding?.threat_id ?? "");
+  }
+  return String(row.threat_id ?? "");
+}
+
+function evidenceLines(
+  kind: DomainKind,
+  row: Record<string, unknown>,
+  catalog: ReturnType<typeof useWorkCatalog>,
+): string[] {
+  const threatId = threatIdOf(kind, row, catalog);
+  const attached = evidenceForRelated("threat", threatId, catalog.evidence).map((item) => evidenceText(item.body));
+  if (attached.length > 0) return attached.filter(Boolean);
+  const threat = catalog.threats.find((item) => String(item.id) === threatId);
+  const fromThreat = evidenceText(String(threat?.description ?? ""));
+  if (fromThreat) return [fromThreat];
+  const local = evidenceText(String(row.description ?? row.notes ?? ""));
+  return local ? [local] : [];
+}
+
+function chainFor(
+  kind: DomainKind,
+  row: Record<string, unknown>,
+  catalog: ReturnType<typeof useWorkCatalog>,
+): LinkedRecord[] {
+  const threatId = threatIdOf(kind, row, catalog);
+  const threat = catalog.threats.find((item) => String(item.id) === threatId);
+  const parent: LinkedRecord[] =
+    kind !== "threat" && threat
+      ? [
+          {
+            kind: "threat",
+            id: String(threat.id),
+            title: String(threat.title ?? threat.id),
+            status: String(threat.status ?? ""),
+            severity: String(threat.severity ?? ""),
+            tab: "threats",
+          },
+        ]
+      : [];
+  return [
+    ...parent,
+    ...workChainForThreat(threatId, catalog).filter((item) => !(item.kind === kind && item.id === String(row.id))),
+  ];
+}
+
+function WorkInspector({
+  kind,
+  selected,
+  catalog,
+  empty,
+  actions,
+}: {
+  kind: DomainKind;
+  selected: Record<string, unknown> | undefined;
+  catalog: ReturnType<typeof useWorkCatalog>;
+  empty: string;
+  actions?: ReactNode;
+}) {
+  const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
+  const setFocusIds = useUi((s) => s.setFocusIds);
+  if (!selected) {
+    return (
+      <aside className="inspector">
+        <div className="empty">{empty}</div>
+      </aside>
+    );
+  }
+  const title = String(selected.title ?? selected.control_id ?? selected.id);
+  const status = String(selected.status ?? "");
+  const score = Number(selected.final_score);
+  const severity =
+    kind === "risk" && Number.isFinite(score) ? riskBand(score) : String(selected.severity ?? "");
+  const scoreLabel = kind === "risk" && Number.isFinite(score) ? String(score) : "";
+  const stride = String(selected.stride ?? "");
+  const actor = String(selected.actor ?? "");
+  const evidence = evidenceLines(kind, selected, catalog);
+  const chain = chainFor(kind, selected, catalog);
+  const focusIds = affectedIdsForRecord(selected, catalog);
+  return (
+    <aside className="inspector">
+      <div className="kicker">{kind}</div>
+      <h3 className="display" style={{ margin: 0, fontSize: 22 }}>
+        {title}
+      </h3>
+      <div className="row">
+        {severity ? <span className={`chip chip-${severity}`}>{scoreLabel || severity}</span> : null}
+        {status ? <span className="chip">{prettyStatus(status)}</span> : null}
+        {stride ? <span className="chip">{prettyStatus(stride)}</span> : null}
+      </div>
+      {actor ? <p className="kicker">Actor {actor}</p> : null}
+      {evidence.length > 0
+        ? evidence.map((line, index) => <p key={`${index}-${line.slice(0, 32)}`}>{line}</p>)
+        : <p className="kicker">No evidence recorded for this record.</p>}
+      {actions}
+      {focusIds.length > 0 && (
+        <button
+          className="btn"
+          type="button"
+          onClick={() => {
+            setFocusIds(focusIds);
+            setTab("canvas");
+          }}
+        >
+          Show on canvas
+        </button>
+      )}
+      {chain.length > 0 && (
+        <div className="linked">
+          <div className="kicker">Linked work</div>
+          {chain.map((row) => (
+            <button
+              key={`${row.kind}-${row.id}`}
+              className="btn"
+              type="button"
+              onClick={() => {
+                setSelectedId(row.id);
+                setTab(row.tab);
+              }}
+            >
+              <span className="kicker">{row.kind}</span>
+              {row.title}
+              {row.status ? <span className="kicker"> {prettyStatus(row.status)}</span> : null}
+            </button>
+          ))}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario" | "finding"; empty: string }) {
+  const [filter, setFilter] = useState("");
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
+  const queryKey = kind === "threat" ? "threats" : kind === "scenario" ? "scenarios" : "findings";
+  const loader = kind === "threat" ? client.threats : kind === "scenario" ? client.scenarios : client.findings;
+  const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
+  const catalog = useWorkCatalog(modelId);
+  const rows = useMemo(() => {
+    const query = filter.trim().toLowerCase();
+    return (q.data ?? []).filter((row) => JSON.stringify(row).toLowerCase().includes(query));
+  }, [filter, q.data]);
+  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+
+  if (q.isError) {
+    return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
+  }
+
+  return (
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        <input
+          className="search"
+          style={{ maxWidth: 360 }}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter"
+        />
+        {q.isLoading && <div className="busy">Loading…</div>}
+        {!q.isLoading && rows.length === 0 && <div className="empty">{empty}</div>}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>{kind === "threat" ? "Threat" : kind === "scenario" ? "Scenario" : "Finding"}</th>
+                {kind === "scenario" ? <th>Actor</th> : <th>Severity</th>}
+                {kind === "threat" ? <th>STRIDE</th> : null}
+                {kind !== "scenario" ? <th>Status</th> : null}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={String(row.id)}
+                  data-clickable="true"
+                  data-selected={String(row.id) === String(selected?.id)}
+                  onClick={() => setSelectedId(String(row.id))}
+                >
+                  <td>{String(row.title ?? row.id)}</td>
+                  {kind === "scenario" ? (
+                    <td>{String(row.actor ?? "")}</td>
+                  ) : (
+                    <td>
+                      {row.severity ? <span className={`chip chip-${String(row.severity)}`}>{String(row.severity)}</span> : null}
+                    </td>
+                  )}
+                  {kind === "threat" ? <td>{prettyStatus(String(row.stride ?? ""))}</td> : null}
+                  {kind !== "scenario" ? <td>{prettyStatus(String(row.status ?? ""))}</td> : null}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <WorkInspector
+        kind={kind}
+        selected={selected}
+        catalog={catalog}
+        empty="Select a record to read its evidence and linked work."
+      />
+    </div>
+  );
+}
+
 function RecordTable({
   modelId,
   queryKey,
@@ -454,11 +699,12 @@ function RecordTable({
 function Risks({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
-  const setTab = useUi((s) => s.setTab);
-  const setFocusIds = useUi((s) => s.setFocusIds);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
-  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
-  const catalog = { threats: threats.data ?? [] };
+  const catalog = useWorkCatalog(modelId);
+  const rows = q.data ?? [];
+  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const treat = useMutation({
     mutationFn: ({ id, strategy }: { id: string; strategy: string }) => client.treatRisk(id, strategy),
     onSuccess: () => {
@@ -484,52 +730,59 @@ function Risks({ modelId }: { modelId: string }) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
-    <div className="page">
-      <RiskMatrix items={q.data ?? []} />
-      {q.isLoading && <div className="busy">Loading risks…</div>}
-      {!q.isLoading && (q.data ?? []).length === 0 && (
-        <div className="empty">No risks yet. Accept a candidate to create a scored risk.</div>
-      )}
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Risk</th>
-            <th>Calculated</th>
-            <th>Final</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {(q.data ?? []).map((r) => (
-            <tr key={String(r.id)}>
-              <td>{String(r.title)}</td>
-              <td>{String(r.calculated_score)}</td>
-              <td>{String(r.final_score)}</td>
-              <td>{prettyStatus(String(r.status))}</td>
-              <td className="row">
-                {affectedIdsForRecord(r, catalog).length > 0 && (
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      setFocusIds(affectedIdsForRecord(r, catalog));
-                      setTab("canvas");
-                    }}
-                  >
-                    Show on canvas
-                  </button>
-                )}
-                <button className="btn" onClick={() => treat.mutate({ id: String(r.id), strategy: "mitigate" })}>
-                  Mitigate
-                </button>
-                <button className="btn" onClick={() => override.mutate(String(r.id))}>
-                  Override 2×2
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        <RiskMatrix items={rows} />
+        {q.isLoading && <div className="busy">Loading risks…</div>}
+        {!q.isLoading && rows.length === 0 && (
+          <div className="empty">No risks yet. Accept a candidate to create a scored risk.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Risk</th>
+                <th>Calculated</th>
+                <th>Final</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr
+                  key={String(r.id)}
+                  data-clickable="true"
+                  data-selected={String(r.id) === String(selected?.id)}
+                  onClick={() => setSelectedId(String(r.id))}
+                >
+                  <td>{String(r.title)}</td>
+                  <td>{String(r.calculated_score)}</td>
+                  <td>{String(r.final_score)}</td>
+                  <td>{prettyStatus(String(r.status))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <WorkInspector
+        kind="risk"
+        selected={selected}
+        catalog={catalog}
+        empty="Select a risk to treat it and jump to the parent threat."
+        actions={
+          selected ? (
+            <div className="row">
+              <button className="btn" type="button" onClick={() => treat.mutate({ id: String(selected.id), strategy: "mitigate" })}>
+                Mitigate
+              </button>
+              <button className="btn" type="button" onClick={() => override.mutate(String(selected.id))}>
+                Override 2×2
+              </button>
+            </div>
+          ) : null
+        }
+      />
     </div>
   );
 }
@@ -537,11 +790,12 @@ function Risks({ modelId }: { modelId: string }) {
 function Controls({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
-  const setTab = useUi((s) => s.setTab);
-  const setFocusIds = useUi((s) => s.setFocusIds);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
-  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
-  const catalog = { threats: threats.data ?? [] };
+  const catalog = useWorkCatalog(modelId);
+  const rows = q.data ?? [];
+  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const verify = useMutation({
     mutationFn: (id: string) => client.verifyControl(id, "pass"),
     onSuccess: () => {
@@ -554,44 +808,49 @@ function Controls({ modelId }: { modelId: string }) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
-    <div className="page">
-      {q.isLoading && <div className="busy">Loading controls…</div>}
-      {!q.isLoading && (q.data ?? []).length === 0 && (
-        <div className="empty">No control implementations yet. Accepting a candidate can attach recommended controls.</div>
-      )}
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Control</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {(q.data ?? []).map((c) => (
-            <tr key={String(c.id)}>
-              <td className="mono">{String(c.control_id)}</td>
-              <td>{prettyStatus(String(c.status))}</td>
-              <td>
-                {affectedIdsForRecord(c, catalog).length > 0 && (
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      setFocusIds(affectedIdsForRecord(c, catalog));
-                      setTab("canvas");
-                    }}
-                  >
-                    Show on canvas
-                  </button>
-                )}
-                <button className="btn btn-primary" onClick={() => verify.mutate(String(c.id))}>
-                  Verify
-                </button>
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        {q.isLoading && <div className="busy">Loading controls…</div>}
+        {!q.isLoading && rows.length === 0 && (
+          <div className="empty">No control implementations yet. Accepting a candidate can attach recommended controls.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Control</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((c) => (
+                <tr
+                  key={String(c.id)}
+                  data-clickable="true"
+                  data-selected={String(c.id) === String(selected?.id)}
+                  onClick={() => setSelectedId(String(c.id))}
+                >
+                  <td className="mono">{String(c.control_id)}</td>
+                  <td>{prettyStatus(String(c.status))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <WorkInspector
+        kind="control"
+        selected={selected}
+        catalog={catalog}
+        empty="Select a control to verify it against the parent threat."
+        actions={
+          selected ? (
+            <button className="btn btn-primary" type="button" onClick={() => verify.mutate(String(selected.id))}>
+              Verify
+            </button>
+          ) : null
+        }
+      />
     </div>
   );
 }
@@ -710,7 +969,12 @@ function RiskMatrix({ items }: { items: Array<Record<string, unknown>> }) {
 function Remediation({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["remediation", modelId], queryFn: () => client.remediation(modelId) });
+  const catalog = useWorkCatalog(modelId);
+  const rows = q.data ?? [];
+  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const patch = useMutation({
     mutationFn: ({ id, status }: { id: string; status: string }) => client.patchRemediation(id, status),
     onSuccess: () => {
@@ -724,35 +988,49 @@ function Remediation({ modelId }: { modelId: string }) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
-    <div className="page">
-      {q.isLoading && <div className="busy">Loading remediation…</div>}
-      {!q.isLoading && (q.data ?? []).length === 0 && (
-        <div className="empty">Accept a finding-backed threat to open a remediation task.</div>
-      )}
-      <table className="table">
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>Status</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          {(q.data ?? []).map((t) => (
-            <tr key={String(t.id)}>
-              <td>{String(t.title)}</td>
-              <td>{prettyStatus(String(t.status))}</td>
-              <td>
-                {String(t.status) === "open" && (
-                  <button className="btn" onClick={() => patch.mutate({ id: String(t.id), status: "done" })}>
-                    Mark done
-                  </button>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        {q.isLoading && <div className="busy">Loading remediation…</div>}
+        {!q.isLoading && rows.length === 0 && (
+          <div className="empty">Accept a finding-backed threat to open a remediation task.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Task</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((t) => (
+                <tr
+                  key={String(t.id)}
+                  data-clickable="true"
+                  data-selected={String(t.id) === String(selected?.id)}
+                  onClick={() => setSelectedId(String(t.id))}
+                >
+                  <td>{String(t.title)}</td>
+                  <td>{prettyStatus(String(t.status))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <WorkInspector
+        kind="remediation"
+        selected={selected}
+        catalog={catalog}
+        empty="Select a remediation task to read its evidence and jump to the parent finding."
+        actions={
+          selected && String(selected.status) === "open" ? (
+            <button className="btn btn-primary" type="button" onClick={() => patch.mutate({ id: String(selected.id), status: "done" })}>
+              Mark done
+            </button>
+          ) : null
+        }
+      />
     </div>
   );
 }

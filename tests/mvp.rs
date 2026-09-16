@@ -288,7 +288,18 @@ async fn mvp_closed_loop_and_tenant_isolation() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body["body"].as_str().unwrap().contains("Checkout API"));
+    let report = body["body"].as_str().unwrap();
+    assert!(report.contains("Checkout API"), "{report}");
+    assert!(
+        !report.contains("See evidence records attached to the model."),
+        "{report}"
+    );
+    assert!(
+        report.contains("internet exposed")
+            || report.contains("Unauthenticated")
+            || report.contains("authentication"),
+        "{report}"
+    );
 
     let (status, body) = app
         .json("GET", "/api/v1/audit-events", None, Some(&token))

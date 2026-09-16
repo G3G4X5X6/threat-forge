@@ -1678,6 +1678,8 @@ pub async fn generate_report(
     let risks = list_risks(&state.pool, ctx, model_id).await?;
     let controls = list_controls(&state.pool, ctx, model_id).await?;
     let findings = list_findings(&state.pool, ctx, model_id).await?;
+    let evidence = list_evidence(&state.pool, ctx, model_id).await?;
+    let remediations = v1::list_remediation(&state.pool, ctx, model_id).await?;
     let candidates = list_candidates(&state.pool, ctx, model_id).await?;
     let analysis = list_analysis_runs(&state.pool, ctx, model_id)
         .await?
@@ -1691,6 +1693,7 @@ pub async fn generate_report(
             &risks,
             &controls,
             &candidates,
+            &evidence,
             analysis_id,
         )?,
         _ => report_engine::render_technical(
@@ -1699,6 +1702,8 @@ pub async fn generate_report(
             &risks,
             &controls,
             &findings,
+            &evidence,
+            &remediations,
             analysis_id,
         )?,
     };
