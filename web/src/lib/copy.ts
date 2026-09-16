@@ -69,6 +69,23 @@ export function reviewReasonValid(action: "accept" | "reject" | "suppress", reas
   return reason.trim().length > 0;
 }
 
+export function riskOverrideValid(likelihood: number, impact: number, reason: string): boolean {
+  return (
+    Number.isInteger(likelihood) &&
+    Number.isInteger(impact) &&
+    likelihood >= 1 &&
+    likelihood <= 5 &&
+    impact >= 1 &&
+    impact <= 5 &&
+    reason.trim().length > 0
+  );
+}
+
+export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer"] as const;
+export const CONTROL_VERIFY_RESULTS = ["pass", "partial", "fail"] as const;
+export const REMEDIATION_STATUSES = ["open", "in_progress", "done", "cancelled"] as const;
+export const FINDING_STATUSES = ["open", "in_progress", "resolved", "accepted_risk", "closed"] as const;
+
 export function prettyStatus(value: string) {
   return value.replaceAll("_", " ");
 }

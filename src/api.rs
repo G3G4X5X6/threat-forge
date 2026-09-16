@@ -17,8 +17,8 @@ use utoipa::OpenApi;
 
 use crate::application::{
     self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
-    CreateModel, CreateProject, CreateReport, LoginRequest, PatchModel, ReviewAction, RiskOverride,
-    RiskTreat, SetupRequest, VerifyControl,
+    CreateModel, CreateProject, CreateReport, LoginRequest, PatchFinding, PatchModel, ReviewAction,
+    RiskOverride, RiskTreat, SetupRequest, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -94,6 +94,7 @@ pub fn router(state: AppState) -> Router {
             get(list_controls).post(create_control),
         )
         .route("/threat-models/{id}/findings", get(list_findings))
+        .route("/findings/{id}", axum::routing::patch(patch_finding))
         .route(
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
@@ -151,6 +152,8 @@ pub fn router(state: AppState) -> Router {
         .route("/candidates/{id}/accept", post(accept_candidate))
         .route("/candidates/{id}/reject", post(reject_candidate))
         .route("/candidates/{id}/suppress", post(suppress_candidate))
+        .route("/assets/{id}", delete(delete_asset))
+        .route("/data-objects/{id}", delete(delete_data_object))
         .route("/risks/{id}/override", post(override_risk))
         .route("/risks/{id}/treat", post(treat_risk))
         .route("/controls/{id}/verify", post(verify_control))
@@ -563,6 +566,17 @@ async fn list_findings(
     )?))
 }
 
+async fn patch_finding(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchFinding>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_finding(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
 async fn list_evidence(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -633,6 +647,24 @@ async fn create_data_object(
             application::create_data_object(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+async fn delete_asset(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_asset(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn delete_data_object(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_data_object(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn create_report(

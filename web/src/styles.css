@@ -216,6 +216,15 @@ select:disabled {
 .kicker { color: var(--mute); font-size: 13px; max-width: 62ch; }
 .grow { flex: 1; }
 .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.inspector textarea {
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+  border: 1px solid var(--rule);
+  background: var(--sheet);
+  padding: 8px 10px;
+}
 .toolstrip {
   display: flex;
   flex-wrap: wrap;

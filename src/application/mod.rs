@@ -180,6 +180,11 @@ pub struct CreateDataObject {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchFinding {
+    pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateReport {
     pub kind: String,
 }
@@ -1502,6 +1507,17 @@ pub async fn treat_risk(
     body: RiskTreat,
 ) -> AppResult<Risk> {
     ctx.require(Permission::ModelWrite)?;
+    let strategy = body.strategy.trim().to_ascii_lowercase();
+    let status = match strategy.as_str() {
+        "accept" => "accepted",
+        "reject" => "rejected",
+        "mitigate" | "avoid" | "transfer" => "treatment_planned",
+        _ => {
+            return Err(AppError::Validation(
+                "treatment strategy must be mitigate, accept, avoid, transfer, or reject".into(),
+            ))
+        }
+    };
     let _ = get_risk(pool, ctx, id).await?;
     let ts = now();
     sqlx::query(
@@ -1511,19 +1527,12 @@ pub async fn treat_risk(
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
-    .bind(&body.strategy)
+    .bind(&strategy)
     .bind(&body.notes)
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(pool)
     .await?;
-    let status = match body.strategy.as_str() {
-        "accept" => "accepted",
-        "reject" => "rejected",
-        "mitigate" => "treatment_planned",
-        "avoid" | "transfer" => "treatment_planned",
-        _ => "in_review",
-    };
     sqlx::query("UPDATE risks SET status=?, updated_at=? WHERE id=? AND organization_id=?")
         .bind(status)
         .bind(ts)
@@ -1598,6 +1607,17 @@ pub async fn verify_control(
     body: VerifyControl,
 ) -> AppResult<ControlImplementation> {
     ctx.require(Permission::ControlVerify)?;
+    let result = body.result.trim().to_ascii_lowercase();
+    let status = match result.as_str() {
+        "pass" => "verified",
+        "partial" | "partially_implemented" => "partially_implemented",
+        "fail" | "failed" => "failed",
+        _ => {
+            return Err(AppError::Validation(
+                "verification result must be pass, partial, or fail".into(),
+            ))
+        }
+    };
     let _ = get_control(pool, ctx, id).await?;
     let ts = now();
     sqlx::query(
@@ -1607,17 +1627,12 @@ pub async fn verify_control(
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
-    .bind(&body.result)
+    .bind(&result)
     .bind(&body.notes)
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(pool)
     .await?;
-    let status = if body.result == "pass" {
-        "verified"
-    } else {
-        "partially_implemented"
-    };
     sqlx::query("UPDATE control_implementations SET status=?, updated_at=? WHERE id=? AND organization_id=?")
         .bind(status)
         .bind(&ts)
@@ -1633,7 +1648,7 @@ pub async fn verify_control(
         Some(id),
         "verify",
         None,
-        json!({"result": body.result}),
+        json!({"result": result, "notes": body.notes}),
     )
     .await?;
     get_control(pool, ctx, id).await
@@ -1652,6 +1667,46 @@ pub async fn list_findings(
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?)
+}
+
+pub async fn patch_finding(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchFinding,
+) -> AppResult<Finding> {
+    ctx.require(Permission::ModelWrite)?;
+    let status = body.status.trim().to_ascii_lowercase();
+    match status.as_str() {
+        "open" | "in_progress" | "resolved" | "accepted_risk" | "closed" => {}
+        _ => {
+            return Err(AppError::Validation(
+                "finding status must be open, in_progress, resolved, accepted_risk, or closed"
+                    .into(),
+            ))
+        }
+    }
+    let current = sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let ts = now();
+    sqlx::query("UPDATE findings SET status=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(&status)
+        .bind(&ts)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
 }
 
 pub async fn list_evidence(
@@ -1754,6 +1809,32 @@ pub async fn create_asset(
         .map_err(AppError::from)
 }
 
+pub async fn delete_asset(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    ctx.require(Permission::ModelWrite)?;
+    let asset = sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("asset".into()))?;
+    let _ = get_model_for(pool, ctx, &asset.model_id, Permission::ModelWrite).await?;
+    sqlx::query("DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)")
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM assets WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("asset".into()));
+    }
+    Ok(())
+}
+
 pub async fn list_data_objects(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -1802,6 +1883,34 @@ pub async fn create_data_object(
         .fetch_one(pool)
         .await
         .map_err(AppError::from)
+}
+
+pub async fn delete_data_object(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    ctx.require(Permission::ModelWrite)?;
+    let data = sqlx::query_as::<_, DataObject>(
+        "SELECT * FROM data_objects WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("data object".into()))?;
+    let _ = get_model_for(pool, ctx, &data.model_id, Permission::ModelWrite).await?;
+    sqlx::query("DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)")
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    let result = sqlx::query("DELETE FROM data_objects WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("data object".into()));
+    }
+    Ok(())
 }
 
 pub async fn generate_report(

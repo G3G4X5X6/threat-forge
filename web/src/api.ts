@@ -103,7 +103,17 @@ export const client = {
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
+  createControl: (
+    modelId: string,
+    body: { control_id: string; threat_id?: string; notes?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/controls`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
+  patchFinding: (id: string, body: { status: string }) =>
+    api<Record<string, unknown>>(`/findings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   evidence: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/evidence`),
   assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
   createAsset: (modelId: string, body: { name: string; description?: string; classification?: string }) =>
@@ -111,6 +121,7 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  deleteAsset: (id: string) => api<void>(`/assets/${id}`, { method: "DELETE" }),
   dataObjects: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/data-objects`),
   createDataObject: (
     modelId: string,
@@ -120,6 +131,7 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  deleteDataObject: (id: string) => api<void>(`/data-objects/${id}`, { method: "DELETE" }),
   createEvidence: (
     modelId: string,
     body: {
@@ -140,12 +152,14 @@ export const client = {
     api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
   suppress: (id: string, reason: string) =>
     api<Candidate>(`/candidates/${id}/suppress`, { method: "POST", body: JSON.stringify({ reason }) }),
-  overrideRisk: (id: string, body: object) =>
-    api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
-  treatRisk: (id: string, strategy: string) =>
-    api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify({ strategy }) }),
-  verifyControl: (id: string, result: string) =>
-    api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify({ result }) }),
+  overrideRisk: (
+    id: string,
+    body: { likelihood: number; impact: number; reason: string },
+  ) => api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
+  treatRisk: (id: string, body: { strategy: string; notes?: string }) =>
+    api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
+  verifyControl: (id: string, body: { result: string; notes?: string }) =>
+    api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify(body) }),
   report: (modelId: string, kind: string) =>
     api<Record<string, string>>(`/threat-models/${modelId}/reports`, { method: "POST", body: JSON.stringify({ kind }) }),
   importModel: (id: string, content: string) =>
@@ -185,8 +199,22 @@ export const client = {
     }),
   templates: () => api<Array<Record<string, unknown>>>("/templates"),
   remediation: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/remediation`),
-  patchRemediation: (id: string, status: string) =>
-    api<Record<string, unknown>>(`/remediation/${id}`, { method: "PATCH", body: JSON.stringify({ status }) }),
+  createRemediation: (
+    modelId: string,
+    body: { finding_id: string; title: string; assignee?: string; due_at?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/remediation`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchRemediation: (
+    id: string,
+    body: { status?: string; assignee?: string; due_at?: string },
+  ) =>
+    api<Record<string, unknown>>(`/remediation/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   libraries: () => api<Array<Record<string, unknown>>>("/libraries"),
   controlCatalog: () => api<Array<Record<string, unknown>>>("/control-catalog"),
   tokens: () => api<Array<Record<string, unknown>>>("/api-tokens"),

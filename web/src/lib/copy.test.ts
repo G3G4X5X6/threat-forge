@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid } from "./copy";
+import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -52,5 +52,12 @@ describe("workspace copy helpers", () => {
     expect(reviewReasonValid("reject", "  ")).toBe(false);
     expect(reviewReasonValid("suppress", "tracked in Jira SEC-12")).toBe(true);
     expect(reviewReasonValid("accept", "")).toBe(true);
+  });
+
+  it("requires a scored override with an explicit reason", () => {
+    expect(riskOverrideValid(2, 2, "WAF compensating control")).toBe(true);
+    expect(riskOverrideValid(0, 2, "WAF compensating control")).toBe(false);
+    expect(riskOverrideValid(2, 6, "WAF compensating control")).toBe(false);
+    expect(riskOverrideValid(2, 2, "  ")).toBe(false);
   });
 });

@@ -590,11 +590,29 @@ pub async fn patch_remediation(
     .fetch_one(pool)
     .await?;
     let _ = get_model_for(pool, ctx, &model_id, Permission::ModelWrite).await?;
+    let status = if let Some(status) = req.status.as_deref() {
+        let normalized = status.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "open" | "in_progress" | "done" | "cancelled" => normalized,
+            _ => {
+                return Err(AppError::Validation(
+                    "remediation status must be open, in_progress, done, or cancelled".into(),
+                ))
+            }
+        }
+    } else {
+        current.status
+    };
+    let assignee = match req.assignee {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => current.assignee,
+    };
     sqlx::query(
         "UPDATE remediation_tasks SET status=?, assignee=?, due_at=?, updated_at=? WHERE id=? AND organization_id=?",
     )
-    .bind(req.status.unwrap_or(current.status))
-    .bind(req.assignee.or(current.assignee))
+    .bind(status)
+    .bind(assignee)
     .bind(req.due_at.or(current.due_at))
     .bind(now())
     .bind(id)

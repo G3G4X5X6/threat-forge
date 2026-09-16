@@ -1318,4 +1318,304 @@ async fn assets_and_data_objects_are_model_scoped_domain_inventory() {
         .await;
     assert_eq!(assets.as_array().unwrap().len(), 1, "{assets}");
     assert_eq!(data_objects.as_array().unwrap().len(), 1, "{data_objects}");
+
+    let asset_id = asset["id"].as_str().unwrap();
+    let data_id = data["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/assets/{asset_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/data-objects/{data_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, assets_after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let (_, data_after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(assets_after.as_array().unwrap().is_empty(), "{assets_after}");
+    assert!(data_after.as_array().unwrap().is_empty(), "{data_after}");
+}
+
+#[tokio::test]
+async fn risk_treatment_and_control_verification_accept_notes() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Treat", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Treat model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"content": example})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let accept_id = cands.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{accept_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let risk_id = risks.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, treated) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "mitigate",
+                "notes": "Add gateway auth and ticket SEC-42"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treated}");
+    assert_eq!(treated["status"], "treatment_planned");
+
+    let (status, overridden) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "likelihood": 2,
+                "impact": 3,
+                "reason": "Edge WAF plus mTLS on service mesh"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{overridden}");
+    assert_eq!(overridden["final_likelihood"], 2);
+    assert_eq!(overridden["final_impact"], 3);
+    assert_eq!(
+        overridden["override_reason"],
+        "Edge WAF plus mTLS on service mesh"
+    );
+
+    let (status, bad_strategy) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "wishful"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_strategy}");
+
+    let (_, controls) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let control_id = controls.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, failed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "fail",
+                "notes": "Auth still optional on /healthz admin path"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{failed}");
+    assert_eq!(failed["status"], "failed");
+
+    let (status, bad_result) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "maybe"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_result}");
+
+    let (_, remediations) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/remediation"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let remediation_id = remediations.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/remediation/{remediation_id}"),
+            Some(json!({
+                "status": "in_progress",
+                "assignee": "sec-eng"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["status"], "in_progress");
+    assert_eq!(patched["assignee"], "sec-eng");
+
+    let (status, bad_status) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/remediation/{remediation_id}"),
+            Some(json!({"status": "shipped"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_status}");
+
+    let (_, findings) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let finding_id = findings.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, finding) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/findings/{finding_id}"),
+            Some(json!({"status": "in_progress"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{finding}");
+    assert_eq!(finding["status"], "in_progress");
+
+    let (status, bad_finding) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/findings/{finding_id}"),
+            Some(json!({"status": "triaged"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_finding}");
+
+    let (_, catalog) = app
+        .json("GET", "/api/v1/control-catalog", None, Some(&token))
+        .await;
+    let catalog_control = catalog.as_array().unwrap()[0]["control_id"]
+        .as_str()
+        .unwrap();
+    let (_, threats) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let threat_id = threats.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, created_control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({
+                "control_id": catalog_control,
+                "threat_id": threat_id,
+                "notes": "Manual compensating control from catalog"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created_control}");
+    assert_eq!(created_control["control_id"], catalog_control);
+    assert_eq!(created_control["status"], "not_implemented");
+
+    let (status, extra_remediation) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/remediation"),
+            Some(json!({
+                "finding_id": finding_id,
+                "title": "Follow-up: rotate edge credentials",
+                "assignee": "platform"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{extra_remediation}");
+    assert_eq!(extra_remediation["title"], "Follow-up: rotate edge credentials");
+    assert_eq!(extra_remediation["assignee"], "platform");
+    assert_eq!(extra_remediation["status"], "open");
 }

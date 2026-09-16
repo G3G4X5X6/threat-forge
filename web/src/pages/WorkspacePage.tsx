@@ -16,7 +16,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
 const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
@@ -254,11 +254,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <Controls modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="findings">
-            <DomainWork
-              modelId={modelId}
-              kind="finding"
-              empty="Findings are created from accepted threats."
-            />
+            <Findings modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="remediation">
             <Remediation modelId={modelId} />
@@ -278,7 +274,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <AssetsData modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="libraries">
-            <Libraries />
+            <Libraries modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="reports">
             <Reports modelId={modelId} />
@@ -728,12 +724,12 @@ function WorkInspector({
   );
 }
 
-function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario" | "finding"; empty: string }) {
+function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario"; empty: string }) {
   const [filter, setFilter] = useState("");
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
-  const queryKey = kind === "threat" ? "threats" : kind === "scenario" ? "scenarios" : "findings";
-  const loader = kind === "threat" ? client.threats : kind === "scenario" ? client.scenarios : client.findings;
+  const queryKey = kind === "threat" ? "threats" : "scenarios";
+  const loader = kind === "threat" ? client.threats : client.scenarios;
   const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
   const catalog = useWorkCatalog(modelId);
   const rows = useMemo(() => {
@@ -762,10 +758,10 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
           <table className="table">
             <thead>
               <tr>
-                <th>{kind === "threat" ? "Threat" : kind === "scenario" ? "Scenario" : "Finding"}</th>
+                <th>{kind === "threat" ? "Threat" : "Scenario"}</th>
                 {kind === "scenario" ? <th>Actor</th> : <th>Severity</th>}
                 {kind === "threat" ? <th>STRIDE</th> : null}
-                {kind !== "scenario" ? <th>Status</th> : null}
+                {kind === "threat" ? <th>Status</th> : null}
               </tr>
             </thead>
             <tbody>
@@ -785,7 +781,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     </td>
                   )}
                   {kind === "threat" ? <td>{prettyStatus(String(row.stride ?? ""))}</td> : null}
-                  {kind !== "scenario" ? <td>{prettyStatus(String(row.status ?? ""))}</td> : null}
+                  {kind === "threat" ? <td>{prettyStatus(String(row.status ?? ""))}</td> : null}
                 </tr>
               ))}
             </tbody>
@@ -798,6 +794,132 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         selected={selected}
         catalog={catalog}
         empty="Select a record to read its evidence and linked work."
+      />
+    </div>
+  );
+}
+
+function Findings({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
+  const q = useQuery({ queryKey: ["findings", modelId], queryFn: () => client.findings(modelId) });
+  const catalog = useWorkCatalog(modelId);
+  const rows = q.data ?? [];
+  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [status, setStatus] = useState<(typeof FINDING_STATUSES)[number]>("open");
+  useEffect(() => {
+    if (!selected) return;
+    const next = String(selected.status ?? "open");
+    if ((FINDING_STATUSES as readonly string[]).includes(next)) {
+      setStatus(next as (typeof FINDING_STATUSES)[number]);
+    }
+  }, [selected?.id, selected?.status]);
+  const patch = useMutation({
+    mutationFn: (id: string) => client.patchFinding(id, { status }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["findings", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      toast("Finding status updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const openRemediation = useMutation({
+    mutationFn: (finding: Record<string, unknown>) =>
+      client.createRemediation(modelId, {
+        finding_id: String(finding.id),
+        title: `Remediate ${String(finding.title)}`,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      setSelectedId(String(row.id));
+      useUi.getState().setTab("remediation");
+      toast("Remediation task opened");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  if (q.isError) {
+    return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
+  }
+  return (
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        {q.isLoading && <div className="busy">Loading findings…</div>}
+        {!q.isLoading && rows.length === 0 && (
+          <div className="empty">Findings are created from accepted threats.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Finding</th>
+                <th>Severity</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr
+                  key={String(row.id)}
+                  data-clickable="true"
+                  data-selected={String(row.id) === String(selected?.id)}
+                  onClick={() => setSelectedId(String(row.id))}
+                >
+                  <td>{String(row.title)}</td>
+                  <td>
+                    {row.severity ? <span className={`chip chip-${String(row.severity)}`}>{String(row.severity)}</span> : null}
+                  </td>
+                  <td>{prettyStatus(String(row.status))}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <WorkInspector
+        modelId={modelId}
+        kind="finding"
+        selected={selected}
+        catalog={catalog}
+        empty="Select a finding to update its lifecycle status."
+        actions={
+          selected ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Status</span>
+                <select
+                  aria-label="Finding status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as (typeof FINDING_STATUSES)[number])}
+                >
+                  {FINDING_STATUSES.map((item) => (
+                    <option key={item} value={item}>
+                      {prettyStatus(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={patch.isPending}
+                onClick={() => patch.mutate(String(selected.id))}
+              >
+                Save finding status
+              </button>
+              <button
+                className="btn"
+                type="button"
+                disabled={openRemediation.isPending}
+                onClick={() => openRemediation.mutate(selected)}
+              >
+                Open remediation task
+              </button>
+            </div>
+          ) : null
+        }
       />
     </div>
   );
@@ -880,10 +1002,24 @@ function Risks({ modelId }: { modelId: string }) {
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
+  const [treatNotes, setTreatNotes] = useState("");
+  const [likelihood, setLikelihood] = useState(2);
+  const [impact, setImpact] = useState(2);
+  const [overrideReason, setOverrideReason] = useState("");
   const treat = useMutation({
-    mutationFn: ({ id, strategy }: { id: string; strategy: string }) => client.treatRisk(id, strategy),
+    mutationFn: ({
+      id,
+      strategy,
+      notes,
+    }: {
+      id: string;
+      strategy: string;
+      notes?: string;
+    }) => client.treatRisk(id, { strategy, notes }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      setTreatNotes("");
       toast("Treatment recorded");
     },
     onError: (err: Error) => toast(err.message),
@@ -891,12 +1027,13 @@ function Risks({ modelId }: { modelId: string }) {
   const override = useMutation({
     mutationFn: (id: string) =>
       client.overrideRisk(id, {
-        likelihood: 2,
-        impact: 2,
-        reason: "Compensating control in production WAF",
+        likelihood,
+        impact,
+        reason: overrideReason.trim(),
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      setOverrideReason("");
       toast("Risk override saved; original score kept");
     },
     onError: (err: Error) => toast(err.message),
@@ -948,12 +1085,99 @@ function Risks({ modelId }: { modelId: string }) {
         empty="Select a risk to treat it and jump to the parent threat."
         actions={
           selected ? (
-            <div className="row">
-              <button className="btn" type="button" onClick={() => treat.mutate({ id: String(selected.id), strategy: "mitigate" })}>
-                Mitigate
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Treatment strategy</span>
+                <select
+                  aria-label="Treatment strategy"
+                  value={strategy}
+                  onChange={(e) => setStrategy(e.target.value as (typeof RISK_TREAT_STRATEGIES)[number])}
+                >
+                  {RISK_TREAT_STRATEGIES.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Treatment notes</span>
+                <textarea
+                  aria-label="Treatment notes"
+                  rows={2}
+                  value={treatNotes}
+                  onChange={(e) => setTreatNotes(e.target.value)}
+                  placeholder="What compensating control or decision applies"
+                />
+              </label>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={treat.isPending}
+                onClick={() =>
+                  treat.mutate({
+                    id: String(selected.id),
+                    strategy,
+                    notes: treatNotes.trim() || undefined,
+                  })
+                }
+              >
+                Record treatment
               </button>
-              <button className="btn" type="button" onClick={() => override.mutate(String(selected.id))}>
-                Override 2×2
+              <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "4px 0" }} />
+              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <label className="stack" style={{ gap: 4 }}>
+                  <span className="kicker">Likelihood</span>
+                  <select
+                    aria-label="Override likelihood"
+                    value={likelihood}
+                    onChange={(e) => setLikelihood(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="stack" style={{ gap: 4 }}>
+                  <span className="kicker">Impact</span>
+                  <select
+                    aria-label="Override impact"
+                    value={impact}
+                    onChange={(e) => setImpact(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <option key={n} value={n}>
+                        {n}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Override reason</span>
+                <textarea
+                  aria-label="Override reason"
+                  rows={2}
+                  value={overrideReason}
+                  onChange={(e) => setOverrideReason(e.target.value)}
+                  placeholder="Required — cite the compensating control or evidence"
+                />
+              </label>
+              <button
+                className="btn"
+                type="button"
+                disabled={override.isPending || !riskOverrideValid(likelihood, impact, overrideReason)}
+                onClick={() => {
+                  if (!riskOverrideValid(likelihood, impact, overrideReason)) {
+                    toast("Override needs likelihood, impact, and a reason");
+                    return;
+                  }
+                  override.mutate(String(selected.id));
+                }}
+              >
+                Save override
               </button>
             </div>
           ) : null
@@ -969,26 +1193,108 @@ function Controls({ modelId }: { modelId: string }) {
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const catalogList = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [result, setResult] = useState<(typeof CONTROL_VERIFY_RESULTS)[number]>("pass");
+  const [notes, setNotes] = useState("");
+  const [newControlId, setNewControlId] = useState("");
+  const [linkThreatId, setLinkThreatId] = useState("");
+  const [createNotes, setCreateNotes] = useState("");
   const verify = useMutation({
-    mutationFn: (id: string) => client.verifyControl(id, "pass"),
+    mutationFn: (id: string) =>
+      client.verifyControl(id, {
+        result,
+        notes: notes.trim() || undefined,
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
-      toast("Control verified");
+      setNotes("");
+      toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
     },
     onError: (err: Error) => toast(err.message),
   });
+  const create = useMutation({
+    mutationFn: () =>
+      client.createControl(modelId, {
+        control_id: newControlId,
+        threat_id: linkThreatId.trim() || undefined,
+        notes: createNotes.trim() || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      setSelectedId(String(row.id));
+      setCreateNotes("");
+      toast("Control implementation added");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  useEffect(() => {
+    const first = catalogList.data?.[0];
+    if (!newControlId && first) setNewControlId(String(first.control_id));
+  }, [catalogList.data, newControlId]);
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
     <div className="workspace-body">
       <div className="page" style={{ paddingTop: 12 }}>
+        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Catalog control</span>
+            <select
+              aria-label="Catalog control"
+              value={newControlId}
+              onChange={(e) => setNewControlId(e.target.value)}
+              style={{ minWidth: 200 }}
+            >
+              {(catalogList.data ?? []).map((c) => (
+                <option key={String(c.control_id)} value={String(c.control_id)}>
+                  {String(c.control_id)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Link threat (optional)</span>
+            <select
+              aria-label="Link threat"
+              value={linkThreatId}
+              onChange={(e) => setLinkThreatId(e.target.value)}
+              style={{ minWidth: 180 }}
+            >
+              <option value="">None</option>
+              {(threats.data ?? []).map((t) => (
+                <option key={String(t.id)} value={String(t.id)}>
+                  {String(t.title)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <input
+            className="search"
+            style={{ maxWidth: 220 }}
+            aria-label="Control notes"
+            value={createNotes}
+            onChange={(e) => setCreateNotes(e.target.value)}
+            placeholder="Optional notes"
+          />
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={!newControlId || create.isPending}
+            onClick={() => create.mutate()}
+          >
+            Add control
+          </button>
+        </div>
         {q.isLoading && <div className="busy">Loading controls…</div>}
         {!q.isLoading && rows.length === 0 && (
-          <div className="empty">No control implementations yet. Accepting a candidate can attach recommended controls.</div>
+          <div className="empty">
+            No control implementations yet. Add one from the catalog, or accept a candidate that recommends controls.
+          </div>
         )}
         <div className="table-wrap">
           <table className="table">
@@ -1022,9 +1328,40 @@ function Controls({ modelId }: { modelId: string }) {
         empty="Select a control to verify it against the parent threat."
         actions={
           selected ? (
-            <button className="btn btn-primary" type="button" onClick={() => verify.mutate(String(selected.id))}>
-              Verify
-            </button>
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Verification result</span>
+                <select
+                  aria-label="Verification result"
+                  value={result}
+                  onChange={(e) => setResult(e.target.value as (typeof CONTROL_VERIFY_RESULTS)[number])}
+                >
+                  {CONTROL_VERIFY_RESULTS.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Verification notes</span>
+                <textarea
+                  aria-label="Verification notes"
+                  rows={2}
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                  placeholder="Cite what you checked — do not invent evidence"
+                />
+              </label>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={verify.isPending}
+                onClick={() => verify.mutate(String(selected.id))}
+              >
+                Record verification
+              </button>
+            </div>
           ) : null
         }
       />
@@ -1152,8 +1489,22 @@ function Remediation({ modelId }: { modelId: string }) {
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [status, setStatus] = useState<(typeof REMEDIATION_STATUSES)[number]>("in_progress");
+  const [assignee, setAssignee] = useState("");
+  useEffect(() => {
+    if (!selected) return;
+    const next = String(selected.status ?? "open");
+    if ((REMEDIATION_STATUSES as readonly string[]).includes(next)) {
+      setStatus(next as (typeof REMEDIATION_STATUSES)[number]);
+    }
+    setAssignee(String(selected.assignee ?? ""));
+  }, [selected?.id, selected?.status, selected?.assignee]);
   const patch = useMutation({
-    mutationFn: ({ id, status }: { id: string; status: string }) => client.patchRemediation(id, status),
+    mutationFn: (id: string) =>
+      client.patchRemediation(id, {
+        status,
+        assignee: assignee.trim(),
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
@@ -1169,13 +1520,16 @@ function Remediation({ modelId }: { modelId: string }) {
       <div className="page" style={{ paddingTop: 12 }}>
         {q.isLoading && <div className="busy">Loading remediation…</div>}
         {!q.isLoading && rows.length === 0 && (
-          <div className="empty">Accept a finding-backed threat to open a remediation task.</div>
+          <div className="empty">
+            No remediation tasks yet. Accept a finding-backed threat, or open a task from Findings.
+          </div>
         )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>Task</th>
+                <th>Assignee</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -1188,6 +1542,7 @@ function Remediation({ modelId }: { modelId: string }) {
                   onClick={() => setSelectedId(String(t.id))}
                 >
                   <td>{String(t.title)}</td>
+                  <td>{String(t.assignee ?? "—")}</td>
                   <td>{prettyStatus(String(t.status))}</td>
                 </tr>
               ))}
@@ -1202,10 +1557,41 @@ function Remediation({ modelId }: { modelId: string }) {
         catalog={catalog}
         empty="Select a remediation task to read its evidence and jump to the parent finding."
         actions={
-          selected && String(selected.status) === "open" ? (
-            <button className="btn btn-primary" type="button" onClick={() => patch.mutate({ id: String(selected.id), status: "done" })}>
-              Mark done
-            </button>
+          selected ? (
+            <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Status</span>
+                <select
+                  aria-label="Remediation status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as (typeof REMEDIATION_STATUSES)[number])}
+                >
+                  {REMEDIATION_STATUSES.map((item) => (
+                    <option key={item} value={item}>
+                      {prettyStatus(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Assignee</span>
+                <input
+                  className="search"
+                  aria-label="Remediation assignee"
+                  value={assignee}
+                  onChange={(e) => setAssignee(e.target.value)}
+                  placeholder="Owner or team"
+                />
+              </label>
+              <button
+                className="btn btn-primary"
+                type="button"
+                disabled={patch.isPending}
+                onClick={() => patch.mutate(String(selected.id))}
+              >
+                Save remediation
+              </button>
+            </div>
           ) : null
         }
       />
@@ -1351,6 +1737,22 @@ function AssetsData({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const removeAsset = useMutation({
+    mutationFn: (id: string) => client.deleteAsset(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      toast("Asset removed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const removeData = useMutation({
+    mutationFn: (id: string) => client.deleteDataObject(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      toast("Data object removed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   return (
     <div className="workspace-body">
@@ -1399,6 +1801,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                 <th>Name</th>
                 <th>Classification</th>
                 <th>Created</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -1407,6 +1810,16 @@ function AssetsData({ modelId }: { modelId: string }) {
                   <td>{String(row.name)}</td>
                   <td className="mono">{String(row.classification ?? "—")}</td>
                   <td className="mono">{String(row.created_at)}</td>
+                  <td>
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={removeAsset.isPending}
+                      onClick={() => removeAsset.mutate(String(row.id))}
+                    >
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1460,6 +1873,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                 <th>Name</th>
                 <th>Sensitivity</th>
                 <th>Classification</th>
+                <th></th>
               </tr>
             </thead>
             <tbody>
@@ -1468,6 +1882,16 @@ function AssetsData({ modelId }: { modelId: string }) {
                   <td>{String(row.name)}</td>
                   <td className="mono">{String(row.sensitivity ?? "—")}</td>
                   <td className="mono">{String(row.classification ?? "—")}</td>
+                  <td>
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={removeData.isPending}
+                      onClick={() => removeData.mutate(String(row.id))}
+                    >
+                      Remove
+                    </button>
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -1478,9 +1902,23 @@ function AssetsData({ modelId }: { modelId: string }) {
   );
 }
 
-function Libraries() {
+function Libraries({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const threats = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
   const controls = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
+  const addControl = useMutation({
+    mutationFn: (controlId: string) => client.createControl(modelId, { control_id: controlId }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      setSelectedId(String(row.id));
+      setTab("controls");
+      toast("Control added to this model");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   return (
     <div className="page">
       <h2 className="display" style={{ fontSize: 22 }}>
@@ -1507,11 +1945,13 @@ function Libraries() {
       <h2 className="display" style={{ fontSize: 22 }}>
         Control catalog
       </h2>
+      <p className="kicker">Add a catalog control as an implementation on this threat model, then verify it under Controls.</p>
       <table className="table">
         <thead>
           <tr>
             <th>Control</th>
             <th>Description</th>
+            <th />
           </tr>
         </thead>
         <tbody>
@@ -1519,6 +1959,16 @@ function Libraries() {
             <tr key={String(c.control_id)}>
               <td className="mono">{String(c.control_id)}</td>
               <td>{String(c.description ?? c.name)}</td>
+              <td>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={addControl.isPending}
+                  onClick={() => addControl.mutate(String(c.control_id))}
+                >
+                  Add to model
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
