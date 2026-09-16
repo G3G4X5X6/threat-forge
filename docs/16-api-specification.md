@@ -18,4 +18,4 @@ Examples:
 Every endpoint checks authentication, organization membership, permission and object-level access.
 
 ## OpenAPI
-Generated from utoipa; generated TS client is the only frontend API boundary.
+Generated from utoipa and served at `/api/v1/openapi.json`; it is the HTTP contract. The React app currently uses a hand-maintained TypeScript client (`web/src/api.ts`) kept aligned with that contract. Generating a TS client from OpenAPI remains the intended long-term boundary and is not required for v1 correctness.

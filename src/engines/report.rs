@@ -9,6 +9,7 @@ use crate::error::{AppError, AppResult};
 const EXECUTIVE: &str = include_str!("../../templates/report-executive.md");
 const TECHNICAL: &str = include_str!("../../templates/report-technical.md");
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_technical(
     model: &CanonicalModel,
     threats: &[Threat],
@@ -27,9 +28,17 @@ pub fn render_technical(
         .get_template("technical")
         .map_err(|e| AppError::Internal(e.to_string()))?;
     let remediation_rows = if remediations.is_empty() {
-        markdown_list(findings.iter().map(|f| format!("- [{}] Remediate {}", f.status, f.title)))
+        markdown_list(
+            findings
+                .iter()
+                .map(|f| format!("- [{}] Remediate {}", f.status, f.title)),
+        )
     } else {
-        markdown_list(remediations.iter().map(|t| format!("- [{}] {}", t.status, t.title)))
+        markdown_list(
+            remediations
+                .iter()
+                .map(|t| format!("- [{}] {}", t.status, t.title)),
+        )
     };
     tmpl.render(context! {
         model => context! { name => model.name, id => model.id },
@@ -49,6 +58,7 @@ pub fn render_technical(
     .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_executive(
     model: &CanonicalModel,
     threats: &[Threat],
@@ -116,11 +126,16 @@ fn evidence_text(raw: &str) -> String {
         .unwrap_or_else(|| raw.trim().to_string())
 }
 
-fn evidence_for_threat(threat_id: &str, threats: &[Threat], evidence: &[Evidence]) -> Option<String> {
+fn evidence_for_threat(
+    threat_id: &str,
+    threats: &[Threat],
+    evidence: &[Evidence],
+) -> Option<String> {
     evidence
         .iter()
         .filter(|row| {
-            row.related_type.as_deref() == Some("threat") && row.related_id.as_deref() == Some(threat_id)
+            row.related_type.as_deref() == Some("threat")
+                && row.related_id.as_deref() == Some(threat_id)
         })
         .filter_map(|row| row.body.as_deref().map(evidence_text))
         .find(|text| !text.is_empty())

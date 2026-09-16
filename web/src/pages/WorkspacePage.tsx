@@ -771,6 +771,9 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   }, [filter, q.data]);
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const [threatStatus, setThreatStatus] = useState<(typeof THREAT_STATUSES)[number]>("open");
+  const [scenarioTitle, setScenarioTitle] = useState("");
+  const [scenarioDescription, setScenarioDescription] = useState("");
+  const [scenarioActor, setScenarioActor] = useState("");
   useEffect(() => {
     if (kind !== "threat" || !selected) return;
     const next = String(selected.status ?? "open");
@@ -778,11 +781,30 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
   }, [kind, selected?.id, selected?.status]);
+  useEffect(() => {
+    if (kind !== "scenario" || !selected) return;
+    setScenarioTitle(String(selected.title ?? ""));
+    setScenarioDescription(String(selected.description ?? ""));
+    setScenarioActor(String(selected.actor ?? ""));
+  }, [kind, selected?.id, selected?.title, selected?.description, selected?.actor]);
   const patchThreat = useMutation({
     mutationFn: (id: string) => client.patchThreat(id, { status: threatStatus }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       toast("Threat status updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const patchScenario = useMutation({
+    mutationFn: (id: string) =>
+      client.patchScenario(id, {
+        title: scenarioTitle.trim(),
+        description: scenarioDescription,
+        actor: scenarioActor,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      toast("Scenario updated");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -869,6 +891,50 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 Save threat status
               </button>
             </div>
+          ) : kind === "scenario" && selected ? (
+            <form
+              className="stack"
+              style={{ gap: 10 }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!scenarioTitle.trim()) {
+                  toast("Scenario title is required");
+                  return;
+                }
+                patchScenario.mutate(String(selected.id));
+              }}
+            >
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Title</span>
+                <input
+                  className="search"
+                  aria-label="Scenario title"
+                  value={scenarioTitle}
+                  onChange={(e) => setScenarioTitle(e.target.value)}
+                />
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Actor</span>
+                <input
+                  className="search"
+                  aria-label="Scenario actor"
+                  value={scenarioActor}
+                  onChange={(e) => setScenarioActor(e.target.value)}
+                />
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Description</span>
+                <textarea
+                  aria-label="Scenario description"
+                  value={scenarioDescription}
+                  onChange={(e) => setScenarioDescription(e.target.value)}
+                  rows={4}
+                />
+              </label>
+              <button className="btn btn-primary" type="submit" disabled={patchScenario.isPending}>
+                Save scenario
+              </button>
+            </form>
           ) : null
         }
       />
@@ -2154,6 +2220,21 @@ function Libraries({ modelId }: { modelId: string }) {
   const setSelectedId = useUi((s) => s.setSelectedId);
   const threats = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
   const controls = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
+  const addThreat = useMutation({
+    mutationFn: (libraryId: string) => client.createThreatFromLibrary(modelId, { library_id: libraryId }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["findings", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      setSelectedId(String(row.id));
+      setTab("threats");
+      toast("Threat added from library");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const addControl = useMutation({
     mutationFn: (controlId: string) => client.createControl(modelId, { control_id: controlId }),
     onSuccess: (row) => {
@@ -2169,12 +2250,16 @@ function Libraries({ modelId }: { modelId: string }) {
       <h2 className="display" style={{ fontSize: 22 }}>
         Threat library
       </h2>
+      <p className="kicker">
+        Add a library threat to this model. Creates a formal threat plus scenario, risk, finding, and remediation.
+      </p>
       <table className="table">
         <thead>
           <tr>
             <th>Name</th>
             <th>Severity</th>
             <th>STRIDE</th>
+            <th />
           </tr>
         </thead>
         <tbody>
@@ -2183,6 +2268,16 @@ function Libraries({ modelId }: { modelId: string }) {
               <td>{String(t.name)}</td>
               <td>{String(t.severity)}</td>
               <td>{String(t.stride)}</td>
+              <td>
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={addThreat.isPending}
+                  onClick={() => addThreat.mutate(String(t.library_id))}
+                >
+                  Add to model
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>

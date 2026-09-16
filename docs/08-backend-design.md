@@ -30,4 +30,4 @@ REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
 ```
 
 ## API contract
-utoipa generates OpenAPI from Rust definitions. TypeScript client is generated from OpenAPI. No ad-hoc frontend fetch contracts.
+utoipa generates OpenAPI from Rust definitions. The frontend hand-maintains a TypeScript client against that OpenAPI contract; automated OpenAPI→TS generation is planned but not the only allowed v1 path.

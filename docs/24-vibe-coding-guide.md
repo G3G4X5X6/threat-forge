@@ -18,7 +18,7 @@ Never guess missing security semantics. Search the repository and docs first. Pr
 - Formatting/lint/typecheck/tests/build pass.
 
 ## Safe change order
-Domain → migration → application service → API/OpenAPI → generated client → UI → tests → docs.
+Domain → migration → application service → API/OpenAPI → hand-maintained or generated client → UI → tests → docs.
 
 ## No shortcuts
 Do not bypass repository authorization, disable audit, write directly to DB from handlers, hardcode tenant IDs, store secrets, or make rules directly mutate formal Threats.

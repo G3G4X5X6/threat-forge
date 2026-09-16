@@ -774,10 +774,22 @@ boundaries: []
         let cloud = CanonicalModel::from_yaml(cloud_yaml).unwrap();
         let cloud_hits = analyze_model(&cloud, &rules_for_profile(Some("cloud"))).unwrap();
         let cloud_ids: Vec<_> = cloud_hits.iter().map(|h| h.rule_id.as_str()).collect();
-        assert!(cloud_ids.contains(&"cloud.public-data-store"), "{cloud_ids:?}");
-        assert!(cloud_ids.contains(&"container.privileged-workload"), "{cloud_ids:?}");
-        assert!(!cloud_ids.contains(&"web.missing-csrf-protection"), "{cloud_ids:?}");
-        assert!(!cloud_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{cloud_ids:?}");
+        assert!(
+            cloud_ids.contains(&"cloud.public-data-store"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            cloud_ids.contains(&"container.privileged-workload"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            !cloud_ids.contains(&"web.missing-csrf-protection"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            !cloud_ids.contains(&"stride.spoofing-unauthenticated-mesh"),
+            "{cloud_ids:?}"
+        );
 
         let mesh_yaml = r#"
 schema_version: "1.0"
@@ -807,14 +819,32 @@ boundaries: []
         let mesh = CanonicalModel::from_yaml(mesh_yaml).unwrap();
         let mesh_hits = analyze_model(&mesh, &rules_for_profile(Some("microservice"))).unwrap();
         let mesh_ids: Vec<_> = mesh_hits.iter().map(|h| h.rule_id.as_str()).collect();
-        assert!(mesh_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{mesh_ids:?}");
-        assert!(mesh_ids.contains(&"api.missing-authentication"), "{mesh_ids:?}");
-        assert!(!mesh_ids.contains(&"cloud.public-data-store"), "{mesh_ids:?}");
-        assert!(!mesh_ids.contains(&"web.missing-csrf-protection"), "{mesh_ids:?}");
+        assert!(
+            mesh_ids.contains(&"stride.spoofing-unauthenticated-mesh"),
+            "{mesh_ids:?}"
+        );
+        assert!(
+            mesh_ids.contains(&"api.missing-authentication"),
+            "{mesh_ids:?}"
+        );
+        assert!(
+            !mesh_ids.contains(&"cloud.public-data-store"),
+            "{mesh_ids:?}"
+        );
+        assert!(
+            !mesh_ids.contains(&"web.missing-csrf-protection"),
+            "{mesh_ids:?}"
+        );
 
         let sdl_hits = analyze_model(&mesh, &rules_for_profile(Some("sdl"))).unwrap();
         let sdl_ids: Vec<_> = sdl_hits.iter().map(|h| h.rule_id.as_str()).collect();
-        assert!(!sdl_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{sdl_ids:?}");
-        assert!(!sdl_ids.contains(&"api.missing-authentication"), "{sdl_ids:?}");
+        assert!(
+            !sdl_ids.contains(&"stride.spoofing-unauthenticated-mesh"),
+            "{sdl_ids:?}"
+        );
+        assert!(
+            !sdl_ids.contains(&"api.missing-authentication"),
+            "{sdl_ids:?}"
+        );
     }
 }

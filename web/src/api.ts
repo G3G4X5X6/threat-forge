@@ -102,9 +102,25 @@ export const client = {
   analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
   threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
+  createThreatFromLibrary: (
+    modelId: string,
+    body: { library_id: string; affected_element_ids?: string[] },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/threats`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   patchThreat: (id: string, body: { status: string }) =>
     api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
+  patchScenario: (
+    id: string,
+    body: { title?: string; description?: string; actor?: string },
+  ) =>
+    api<Record<string, unknown>>(`/scenarios/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
   createControl: (

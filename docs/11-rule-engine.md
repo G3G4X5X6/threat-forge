@@ -1,7 +1,7 @@
 # Rule Engine
 
 ## v1
-YAML DSL + CEL. Advanced plugin rules via WASM/Rhai are extension points.
+YAML DSL with a built-in boolean expression language (`engines/expr`: comparisons, `and`/`or`/`not`, field paths). This is **not** Google CEL; rule `conditions[].expr` strings are evaluated by the platform expression evaluator. Advanced plugin rules via WASM/Rhai remain extension points.
 
 ## Rule structure
 ```yaml
@@ -28,7 +28,7 @@ recommendations:
 Controlled context includes element, source, target, incoming/outgoing flows, boundary, assets, data, model, project and tags.
 
 ## Traversal
-Configurable maximum depth; default 3. No arbitrary database access from CEL. Complex graph queries use approved query functions.
+Configurable maximum depth; default 3. Expression evaluation has no arbitrary database access. Complex graph queries use approved query functions.
 
 ## Execution
 Manual, save, publish, scheduled, API and CLI triggers are configurable by Analysis Policy.

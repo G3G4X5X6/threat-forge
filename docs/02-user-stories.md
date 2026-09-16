@@ -19,7 +19,7 @@
 - Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies.
 
 ## Rule author
-- Author YAML/CEL rules.
+- Author YAML rules with the platform expression DSL.
 - Run positive/negative/regression tests.
 - Simulate rules without mutating the model.
 - Publish immutable rule-pack versions.

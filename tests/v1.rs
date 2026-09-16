@@ -753,10 +753,7 @@ async fn analyze_uses_threat_model_profile_to_select_rule_packs() {
         web_ids.contains(&"api.missing-authentication"),
         "{web_ids:?}"
     );
-    assert!(
-        !web_ids.contains(&"cloud.public-data-store"),
-        "{web_ids:?}"
-    );
+    assert!(!web_ids.contains(&"cloud.public-data-store"), "{web_ids:?}");
     assert!(
         web_cands.as_array().unwrap().iter().any(|c| {
             c["rule_id"] == "api.missing-authentication"
@@ -784,7 +781,9 @@ async fn review_and_evidence_keep_human_reasons_and_citations() {
         .json(
             "POST",
             &format!("/api/v1/projects/{project_id}/threat-models"),
-            Some(json!({"name": "Review model", "environment": "production", "profile": "web-api"})),
+            Some(
+                json!({"name": "Review model", "environment": "production", "profile": "web-api"}),
+            ),
             Some(&token),
         )
         .await;
@@ -889,9 +888,11 @@ async fn review_and_evidence_keep_human_reasons_and_citations() {
         )
         .await;
     assert!(
-        listed.as_array().unwrap().iter().any(|row| {
-            row["title"] == "Traffic capture" && row["related_id"] == threat_id
-        }),
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| { row["title"] == "Traffic capture" && row["related_id"] == threat_id }),
         "{listed}"
     );
     let (_, risks) = app
@@ -929,6 +930,7 @@ async fn cloud_and_microservice_kits_analyze_and_accept_into_domain_records() {
         .await;
     let project_id = project["id"].as_str().unwrap();
 
+    #[allow(clippy::too_many_arguments)]
     async fn create_analyze_accept(
         app: &mut TestApp,
         token: &str,
@@ -991,9 +993,15 @@ async fn cloud_and_microservice_kits_analyze_and_accept_into_domain_records() {
             .filter(|c| c["status"] == "candidate")
             .map(|c| c["rule_id"].as_str().unwrap())
             .collect();
-        assert!(ids.contains(&expected_rule), "{profile} missing {expected_rule}: {ids:?}");
+        assert!(
+            ids.contains(&expected_rule),
+            "{profile} missing {expected_rule}: {ids:?}"
+        );
         for bad in unexpected {
-            assert!(!ids.contains(bad), "{profile} unexpectedly has {bad}: {ids:?}");
+            assert!(
+                !ids.contains(bad),
+                "{profile} unexpectedly has {bad}: {ids:?}"
+            );
         }
         let accept_id = cands
             .as_array()
@@ -1045,9 +1053,15 @@ async fn cloud_and_microservice_kits_analyze_and_accept_into_domain_records() {
             )
             .await;
         assert!(!threats.as_array().unwrap().is_empty(), "{profile} threats");
-        assert!(!scenarios.as_array().unwrap().is_empty(), "{profile} scenarios");
+        assert!(
+            !scenarios.as_array().unwrap().is_empty(),
+            "{profile} scenarios"
+        );
         assert!(!risks.as_array().unwrap().is_empty(), "{profile} risks");
-        assert!(!controls.as_array().unwrap().is_empty(), "{profile} controls");
+        assert!(
+            !controls.as_array().unwrap().is_empty(),
+            "{profile} controls"
+        );
     }
 
     let cloud_yaml = r#"
@@ -1091,7 +1105,10 @@ boundaries:
         "cloud",
         cloud_yaml,
         "cloud.public-data-store",
-        &["web.missing-csrf-protection", "stride.spoofing-unauthenticated-mesh"],
+        &[
+            "web.missing-csrf-protection",
+            "stride.spoofing-unauthenticated-mesh",
+        ],
     )
     .await;
 
@@ -1413,7 +1430,10 @@ async fn assets_and_data_objects_are_model_scoped_domain_inventory() {
             Some(&token),
         )
         .await;
-    assert!(assets_after.as_array().unwrap().is_empty(), "{assets_after}");
+    assert!(
+        assets_after.as_array().unwrap().is_empty(),
+        "{assets_after}"
+    );
     assert!(data_after.as_array().unwrap().is_empty(), "{data_after}");
 }
 
@@ -1715,7 +1735,10 @@ async fn risk_treatment_and_control_verification_accept_notes() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{extra_remediation}");
-    assert_eq!(extra_remediation["title"], "Follow-up: rotate edge credentials");
+    assert_eq!(
+        extra_remediation["title"],
+        "Follow-up: rotate edge credentials"
+    );
     assert_eq!(extra_remediation["assignee"], "platform");
     assert_eq!(extra_remediation["status"], "open");
 }
@@ -1784,4 +1807,172 @@ async fn projects_and_threat_models_can_be_renamed() {
         )
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_model}");
+}
+
+#[tokio::test]
+async fn threat_library_item_can_be_added_to_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Lib Project", "description": null})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Lib Model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-rate-limit"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    assert_eq!(threat["library_id"], "missing-rate-limit");
+    assert_eq!(threat["title"], "Missing Rate Limiting");
+    assert_eq!(threat["severity"], "medium");
+    assert_eq!(threat["stride"], "denial-of-service");
+    assert_eq!(threat["generated_by"], "library");
+    assert_eq!(threat["status"], "open");
+    let threat_id = threat["id"].as_str().unwrap();
+
+    let (_, scenarios) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let scenario = scenarios
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["threat_id"] == threat_id)
+        .expect("scenario for library threat");
+    assert!(scenario["title"]
+        .as_str()
+        .unwrap()
+        .contains("Missing Rate Limiting"));
+
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        risks
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["threat_id"] == threat_id),
+        "{risks}"
+    );
+
+    let (status, missing) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "does-not-exist"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+}
+
+#[tokio::test]
+async fn threat_scenarios_can_be_patched() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Scenario Project", "description": null})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Scenario Model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (_, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-rate-limit"})),
+            Some(&token),
+        )
+        .await;
+    let threat_id = threat["id"].as_str().unwrap();
+    let (_, scenarios) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let scenario_id = scenarios
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["threat_id"] == threat_id)
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/scenarios/{scenario_id}"),
+            Some(json!({
+                "title": "Rate-limit bypass scenario",
+                "description": "Attacker floods unauthenticated login.",
+                "actor": "external bot"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["title"], "Rate-limit bypass scenario");
+    assert_eq!(
+        patched["description"],
+        "Attacker floods unauthenticated login."
+    );
+    assert_eq!(patched["actor"], "external bot");
+
+    let (status, bad) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/scenarios/{scenario_id}"),
+            Some(json!({"title": "   "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
 }

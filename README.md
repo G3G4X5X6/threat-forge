@@ -11,7 +11,7 @@ The MVP binary covers the closed loop:
 1. First-run setup (organization + owner, Argon2id)
 2. Projects and threat models
 3. Architecture canvas (canonical model is the source of truth)
-4. Validation engine and YAML/CEL rule analysis via SQLite jobs
+4. Validation engine and YAML rule analysis (built-in expression DSL) via SQLite jobs
 5. Candidate review → Threat / Scenario / Risk / Control / Finding / Evidence
 6. Technical and executive Markdown reports
 7. CLI `server`, `migrate`, `validate`, `analyze`, `rule test|simulate`, `backup`/`restore`
@@ -56,7 +56,7 @@ Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + 
 ## Repository layout
 - `docs/`: compressed engineering specification.
 - `schemas/`: canonical JSON Schema and API/domain schemas.
-- `rules/`: YAML/CEL rule packs and tests.
+- `rules/`: YAML rule packs (built-in expression DSL) and tests.
 - `templates/`: report and model templates.
 - `examples/`: sample threat models/rules.
 - `migrations/`: SQLx migrations.

@@ -8,10 +8,10 @@ pub mod v1;
 use crate::auth::{generate_session_token, hash_password, hash_token, verify_password};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    AnalysisRun, Architecture, ArchitectureElement, Asset, AuditEvent, AuthUser, BoundaryMembership,
-    CandidateHit, ControlImplementation, DataFlow, DataObject, Evidence, Finding, Permission,
-    Project, Report, Risk, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
-    TrustBoundary, ValidationIssue,
+    AnalysisRun, Architecture, ArchitectureElement, Asset, AuditEvent, AuthUser,
+    BoundaryMembership, CandidateHit, ControlImplementation, DataFlow, DataObject, Evidence,
+    Finding, Permission, Project, Report, Risk, TenantCtx, Threat, ThreatCandidate, ThreatModel,
+    ThreatScenario, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -207,6 +207,19 @@ pub struct PatchFinding {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchThreat {
     pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateThreatFromLibrary {
+    pub library_id: String,
+    pub affected_element_ids: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchScenario {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub actor: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1065,7 +1078,8 @@ pub async fn enqueue_analysis(
 ) -> AppResult<AnalysisRun> {
     let _ = get_model_for(&state.pool, ctx, model_id, Permission::AnalysisRun).await?;
     let model = get_model(&state.pool, ctx, model_id).await?;
-    let pack_version = crate::engines::rule::rule_pack_version_for_profile(model.profile.as_deref());
+    let pack_version =
+        crate::engines::rule::rule_pack_version_for_profile(model.profile.as_deref());
     let run_id = new_id();
     let ts = now();
     // Persist the run before enqueueing so workers never claim a job whose
@@ -1150,13 +1164,12 @@ pub async fn run_analysis_job(
             .collect(),
         request_id: new_id(),
     };
-    let started = sqlx::query(
-        "UPDATE analysis_runs SET status='running' WHERE id=? AND organization_id=?",
-    )
-    .bind(run_id)
-    .bind(org_id)
-    .execute(&state.pool)
-    .await?;
+    let started =
+        sqlx::query("UPDATE analysis_runs SET status='running' WHERE id=? AND organization_id=?")
+            .bind(run_id)
+            .bind(org_id)
+            .execute(&state.pool)
+            .await?;
     if started.rows_affected() == 0 {
         return Err(AppError::NotFound(format!("analysis run {run_id}")));
     }
@@ -1484,6 +1497,191 @@ pub async fn list_threats(
     .await?)
 }
 
+pub async fn create_threat_from_library(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateThreatFromLibrary,
+) -> AppResult<Threat> {
+    ctx.require(Permission::ModelWrite)?;
+    let _ = get_model(pool, ctx, model_id).await?;
+    let library_id = body.library_id.trim();
+    if library_id.is_empty() {
+        return Err(AppError::Validation("library_id is required".into()));
+    }
+    type LibraryItemRow = (String, String, Option<String>, String, Option<String>);
+    let item: Option<LibraryItemRow> = sqlx::query_as(
+        "SELECT library_id, name, description, severity, stride FROM threat_library_items
+         WHERE library_id=? AND (organization_id IS NULL OR organization_id=?)",
+    )
+    .bind(library_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((library_id, name, description, severity, stride)) = item else {
+        return Err(AppError::NotFound("threat library item".into()));
+    };
+
+    let mut affected = Vec::new();
+    if let Some(element_ids) = body.affected_element_ids {
+        for element_id in element_ids {
+            let trimmed = element_id.trim();
+            if trimmed.is_empty() || affected.iter().any(|id: &String| id == trimmed) {
+                continue;
+            }
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM architecture_elements WHERE id=? AND model_id=? AND organization_id=?",
+            )
+            .bind(trimmed)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+            if exists.is_none() {
+                return Err(AppError::Validation(format!(
+                    "element `{trimmed}` is not on this threat model architecture"
+                )));
+            }
+            affected.push(trimmed.to_string());
+        }
+    }
+
+    let threat_id = new_id();
+    let ts = now();
+    let affected_json = serde_json::to_string(&affected)?;
+    let evidence_body = json!({
+        "text": format!("Instantiated from threat library `{library_id}`."),
+        "library_id": library_id,
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?, 'library', NULL, ?, '[]', ?, ?, ?)",
+    )
+    .bind(&threat_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&library_id)
+    .bind(&name)
+    .bind(&description)
+    .bind(&severity)
+    .bind(&stride)
+    .bind(&affected_json)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    let scenario_id = new_id();
+    sqlx::query(
+        "INSERT INTO threat_scenarios (id, organization_id, threat_id, title, description, actor, created_at)
+         VALUES (?, ?, ?, ?, ?, 'unspecified attacker', ?)",
+    )
+    .bind(&scenario_id)
+    .bind(&ctx.organization_id)
+    .bind(&threat_id)
+    .bind(format!("{name} scenario"))
+    .bind(
+        description
+            .clone()
+            .unwrap_or_else(|| "Generated from threat library.".into()),
+    )
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    let (l, i, s) = {
+        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+        risk_engine::from_severity_with(&def, &severity)
+    };
+    let risk_id = new_id();
+    sqlx::query(
+        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&risk_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&threat_id)
+    .bind(&scenario_id)
+    .bind(&name)
+    .bind(l)
+    .bind(i)
+    .bind(s)
+    .bind(l)
+    .bind(i)
+    .bind(s)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    let finding_id = new_id();
+    sqlx::query(
+        "INSERT INTO findings (id, organization_id, model_id, threat_id, risk_id, title, status, severity, source, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, 'threat_library', ?, ?)",
+    )
+    .bind(&finding_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&threat_id)
+    .bind(&risk_id)
+    .bind(&name)
+    .bind(&severity)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO remediation_tasks (id, organization_id, finding_id, title, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'open', ?, ?)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(&finding_id)
+    .bind(format!("Remediate {name}"))
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    sqlx::query(
+        "INSERT INTO evidence (id, organization_id, model_id, kind, title, body, related_type, related_id, created_by, created_at)
+         VALUES (?, ?, ?, 'json', ?, ?, 'threat', ?, ?, ?)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(format!("Evidence for {name}"))
+    .bind(&evidence_body)
+    .bind(&threat_id)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat",
+        Some(&threat_id),
+        "create_from_library",
+        None,
+        json!({"library_id": library_id, "model_id": model_id}),
+    )
+    .await?;
+
+    sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+        .bind(&threat_id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
 pub async fn patch_threat(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -1500,12 +1698,13 @@ pub async fn patch_threat(
             ))
         }
     }
-    let current = sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("threat".into()))?;
+    let current =
+        sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("threat".into()))?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
     let ts = now();
     sqlx::query("UPDATE threats SET status=?, updated_at=? WHERE id=? AND organization_id=?")
@@ -1551,6 +1750,87 @@ pub async fn list_scenarios_for_model(
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?)
+}
+
+pub async fn patch_scenario(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchScenario,
+) -> AppResult<ThreatScenario> {
+    ctx.require(Permission::ModelWrite)?;
+    let current = sqlx::query_as::<_, ThreatScenario>(
+        "SELECT s.* FROM threat_scenarios s JOIN threats t ON t.id = s.threat_id
+         WHERE s.id=? AND t.organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("scenario".into()))?;
+
+    let threat =
+        sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+            .bind(&current.threat_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("threat".into()))?;
+    let _ = get_model_for(pool, ctx, &threat.model_id, Permission::ModelWrite).await?;
+
+    let title = match body.title {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Validation("scenario title is required".into()));
+            }
+            trimmed.to_string()
+        }
+        None => current.title,
+    };
+    let description = match body.description {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => current.description,
+    };
+    let actor = match body.actor {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => current.actor,
+    };
+
+    sqlx::query(
+        "UPDATE threat_scenarios SET title=?, description=?, actor=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&title)
+    .bind(&description)
+    .bind(&actor)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_scenario",
+        Some(id),
+        "update",
+        None,
+        json!({"title": title}),
+    )
+    .await?;
+
+    sqlx::query_as::<_, ThreatScenario>(
+        "SELECT s.* FROM threat_scenarios s JOIN threats t ON t.id = s.threat_id
+         WHERE s.id=? AND t.organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 pub async fn list_risks(
@@ -1807,12 +2087,13 @@ pub async fn patch_finding(
             ))
         }
     }
-    let current = sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let current =
+        sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("finding".into()))?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
     let ts = now();
     sqlx::query("UPDATE findings SET status=?, updated_at=? WHERE id=? AND organization_id=?")
@@ -1937,12 +2218,13 @@ pub async fn patch_asset(
     body: PatchAsset,
 ) -> AppResult<Asset> {
     ctx.require(Permission::ModelWrite)?;
-    let current = sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("asset".into()))?;
+    let current =
+        sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("asset".into()))?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
 
     let mut props: serde_json::Map<String, Value> =
@@ -2002,12 +2284,14 @@ pub async fn delete_asset(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppRe
         .await?
         .ok_or_else(|| AppError::NotFound("asset".into()))?;
     let _ = get_model_for(pool, ctx, &asset.model_id, Permission::ModelWrite).await?;
-    sqlx::query("DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)")
-        .bind(&ctx.organization_id)
-        .bind(id)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)",
+    )
+    .bind(&ctx.organization_id)
+    .bind(id)
+    .bind(id)
+    .execute(pool)
+    .await?;
     let result = sqlx::query("DELETE FROM assets WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
@@ -2145,12 +2429,14 @@ pub async fn delete_data_object(pool: &SqlitePool, ctx: &TenantCtx, id: &str) ->
     .await?
     .ok_or_else(|| AppError::NotFound("data object".into()))?;
     let _ = get_model_for(pool, ctx, &data.model_id, Permission::ModelWrite).await?;
-    sqlx::query("DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)")
-        .bind(&ctx.organization_id)
-        .bind(id)
-        .bind(id)
-        .execute(pool)
-        .await?;
+    sqlx::query(
+        "DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)",
+    )
+    .bind(&ctx.organization_id)
+    .bind(id)
+    .bind(id)
+    .execute(pool)
+    .await?;
     let result = sqlx::query("DELETE FROM data_objects WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)

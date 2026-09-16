@@ -17,9 +17,9 @@ use utoipa::OpenApi;
 
 use crate::application::{
     self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
-    CreateModel, CreateProject, CreateReport, LoginRequest, PatchAsset, PatchDataObject, PatchFinding,
-    PatchModel, PatchProject, PatchThreat, ReviewAction,
-    RiskOverride, RiskTreat, SetupRequest, VerifyControl,
+    CreateModel, CreateProject, CreateReport, CreateThreatFromLibrary, LoginRequest, PatchAsset,
+    PatchDataObject, PatchFinding, PatchModel, PatchProject, PatchScenario, PatchThreat,
+    ReviewAction, RiskOverride, RiskTreat, SetupRequest, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -87,9 +87,13 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/analyze", post(analyze_model))
         .route("/threat-models/{id}/analysis-runs", get(list_runs))
         .route("/threat-models/{id}/candidates", get(list_candidates))
-        .route("/threat-models/{id}/threats", get(list_threats))
+        .route(
+            "/threat-models/{id}/threats",
+            get(list_threats).post(create_threat_from_library),
+        )
         .route("/threats/{id}", axum::routing::patch(patch_threat))
         .route("/threat-models/{id}/scenarios", get(list_scenarios))
+        .route("/scenarios/{id}", axum::routing::patch(patch_scenario))
         .route("/threat-models/{id}/risks", get(list_risks))
         .route(
             "/threat-models/{id}/controls",
@@ -154,7 +158,10 @@ pub fn router(state: AppState) -> Router {
         .route("/candidates/{id}/accept", post(accept_candidate))
         .route("/candidates/{id}/reject", post(reject_candidate))
         .route("/candidates/{id}/suppress", post(suppress_candidate))
-        .route("/assets/{id}", axum::routing::patch(patch_asset).delete(delete_asset))
+        .route(
+            "/assets/{id}",
+            axum::routing::patch(patch_asset).delete(delete_asset),
+        )
         .route(
             "/data-objects/{id}",
             axum::routing::patch(patch_data_object).delete(delete_data_object),
@@ -528,6 +535,17 @@ async fn list_threats(
     )?))
 }
 
+async fn create_threat_from_library(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateThreatFromLibrary>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::create_threat_from_library(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
 async fn patch_threat(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -546,6 +564,17 @@ async fn list_scenarios(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::list_scenarios_for_model(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn patch_scenario(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchScenario>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_scenario(&state.pool, &ctx, &id, body).await?,
     )?))
 }
 
