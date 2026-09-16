@@ -38,7 +38,9 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Select, connect, and pan tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
 - Cloud Cluster stamps nest inside the smallest VPC that can hold them; selected-zone stamps land inside that trust boundary; later stamps offset so they do not share the same origin.
 - Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services. The selected kit is stored as the threat model profile and restored when the canvas opens.
+- The palette lists the rule packs the current kit will run on Analyze (same mapping as the backend profile selector).
 - Each kit states its modeling method on the palette (SDL walks STRIDE per process; Cloud flags public data and privileged pods).
+- Review shows candidate evidence plus an explanation of evaluated rule conditions and the recorded rule pack version.
 - Internet-facing processes expose audit logging, rate limiting, privileged workload, and mass assignment as rule inputs for repudiation, denial-of-service, elevation of privilege, and tampering. Data stores expose public reachability for information disclosure.
 - Arrange lays a DFD left-to-right and wraps trust boundaries around members; nested zones keep a parent ring around their children instead of stacking the same box.
 - Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
@@ -46,6 +48,8 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete.
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
+- Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
+- Assets tab lists and creates model-scoped Assets and Data objects (domain inventory separate from canvas stamps).
 - Planned: additional stamp vocabularies.
 
 ## State

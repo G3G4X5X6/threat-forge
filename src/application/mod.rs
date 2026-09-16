@@ -8,10 +8,10 @@ pub mod v1;
 use crate::auth::{generate_session_token, hash_password, hash_token, verify_password};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    AnalysisRun, Architecture, ArchitectureElement, AuditEvent, AuthUser, BoundaryMembership,
-    CandidateHit, ControlImplementation, DataFlow, Evidence, Finding, Permission, Project, Report,
-    Risk, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario, TrustBoundary,
-    ValidationIssue,
+    AnalysisRun, Architecture, ArchitectureElement, Asset, AuditEvent, AuthUser, BoundaryMembership,
+    CandidateHit, ControlImplementation, DataFlow, DataObject, Evidence, Finding, Permission,
+    Project, Report, Risk, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
+    TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -163,6 +163,20 @@ pub struct CreateEvidence {
     pub url: Option<String>,
     pub related_type: Option<String>,
     pub related_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateAsset {
+    pub name: String,
+    pub description: Option<String>,
+    pub classification: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateDataObject {
+    pub name: String,
+    pub classification: Option<String>,
+    pub sensitivity: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -963,7 +977,24 @@ pub async fn enqueue_analysis(
     wait: bool,
 ) -> AppResult<AnalysisRun> {
     let _ = get_model_for(&state.pool, ctx, model_id, Permission::AnalysisRun).await?;
+    let model = get_model(&state.pool, ctx, model_id).await?;
+    let pack_version = crate::engines::rule::rule_pack_version_for_profile(model.profile.as_deref());
     let run_id = new_id();
+    let ts = now();
+    // Persist the run before enqueueing so workers never claim a job whose
+    // analysis_run row is still missing (which left runs stuck in `queued`).
+    sqlx::query(
+        "INSERT INTO analysis_runs (id, organization_id, model_id, job_id, status, trigger, rule_pack_version, risk_model_version, summary_json, created_by, created_at)
+         VALUES (?, ?, ?, NULL, 'queued', 'api', ?, '5x5@1.0.0', '{}', ?, ?)",
+    )
+    .bind(&run_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&pack_version)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await?;
     let payload = json!({"model_id": model_id, "analysis_run_id": run_id, "organization_id": ctx.organization_id, "user_id": ctx.user_id});
     let job = crate::jobs::enqueue(
         &state.pool,
@@ -973,19 +1004,12 @@ pub async fn enqueue_analysis(
         Some(&ctx.user_id),
     )
     .await?;
-    let ts = now();
-    sqlx::query(
-        "INSERT INTO analysis_runs (id, organization_id, model_id, job_id, status, trigger, rule_pack_version, risk_model_version, summary_json, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'queued', 'api', 'core@1.0.0', '5x5@1.0.0', '{}', ?, ?)",
-    )
-    .bind(&run_id)
-    .bind(&ctx.organization_id)
-    .bind(model_id)
-    .bind(&job.id)
-    .bind(&ctx.user_id)
-    .bind(&ts)
-    .execute(&state.pool)
-    .await?;
+    sqlx::query("UPDATE analysis_runs SET job_id=? WHERE id=? AND organization_id=?")
+        .bind(&job.id)
+        .bind(&run_id)
+        .bind(&ctx.organization_id)
+        .execute(&state.pool)
+        .await?;
     if wait {
         let _ =
             crate::jobs::wait_for(&state.pool, &job.id, std::time::Duration::from_secs(15)).await?;
@@ -1039,12 +1063,20 @@ pub async fn run_analysis_job(
             .collect(),
         request_id: new_id(),
     };
-    sqlx::query("UPDATE analysis_runs SET status='running' WHERE id=? AND organization_id=?")
-        .bind(run_id)
-        .bind(org_id)
-        .execute(&state.pool)
-        .await?;
+    let started = sqlx::query(
+        "UPDATE analysis_runs SET status='running' WHERE id=? AND organization_id=?",
+    )
+    .bind(run_id)
+    .bind(org_id)
+    .execute(&state.pool)
+    .await?;
+    if started.rows_affected() == 0 {
+        return Err(AppError::NotFound(format!("analysis run {run_id}")));
+    }
     let canonical = canonical_for_model(&state.pool, &ctx, model_id).await?;
+    let model = get_model(&state.pool, &ctx, model_id).await?;
+    let profile = model.profile.as_deref();
+    let pack_version = crate::engines::rule::rule_pack_version_for_profile(profile);
     let issues = engines::validate(&canonical);
     if engines::validation::has_errors(&issues) {
         sqlx::query(
@@ -1057,14 +1089,15 @@ pub async fn run_analysis_job(
         .await?;
         return Err(AppError::Validation("model has validation errors".into()));
     }
-    let hits = engines::analyze(&canonical).map_err(AppError::Internal)?;
+    let hits = engines::analyze(&canonical, profile).map_err(AppError::Internal)?;
     let ts = now();
     for hit in &hits {
         sqlx::query(
             "INSERT INTO threat_candidates (id, organization_id, model_id, analysis_run_id, rule_id, rule_version, rule_pack_version, library_id, fingerprint, title, status, severity, confidence, generated_by, affected_element_ids_json, evidence_json, recommendations_json, explanation_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, 'core@1.0.0', ?, ?, ?, 'candidate', ?, ?, 'rule_engine', ?, ?, ?, ?, ?, ?)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 'rule_engine', ?, ?, ?, ?, ?, ?)
              ON CONFLICT(model_id, fingerprint) DO UPDATE SET
                 analysis_run_id=excluded.analysis_run_id,
+                rule_pack_version=excluded.rule_pack_version,
                 evidence_json=excluded.evidence_json,
                 explanation_json=excluded.explanation_json,
                 updated_at=excluded.updated_at
@@ -1076,6 +1109,7 @@ pub async fn run_analysis_job(
         .bind(run_id)
         .bind(&hit.rule_id)
         .bind(&hit.rule_version)
+        .bind(&pack_version)
         .bind(&hit.library_id)
         .bind(&hit.fingerprint)
         .bind(&hit.title)
@@ -1091,9 +1125,10 @@ pub async fn run_analysis_job(
         .await?;
     }
     sqlx::query(
-        "UPDATE analysis_runs SET status='succeeded', summary_json=?, completed_at=? WHERE id=?",
+        "UPDATE analysis_runs SET status='succeeded', summary_json=?, rule_pack_version=?, completed_at=? WHERE id=?",
     )
-    .bind(json!({"candidates": hits.len(), "issues": issues}).to_string())
+    .bind(json!({"candidates": hits.len(), "issues": issues, "profile": profile}).to_string())
+    .bind(&pack_version)
     .bind(now())
     .bind(run_id)
     .execute(&state.pool)
@@ -1155,6 +1190,9 @@ pub async fn review_candidate(
             materialize_threat(pool, ctx, &candidate).await?;
         }
         "reject" => {
+            if body.reason.as_deref().unwrap_or("").trim().is_empty() {
+                return Err(AppError::Validation("rejection requires a reason".into()));
+            }
             sqlx::query(
                 "UPDATE threat_candidates SET status='rejected', suppression_reason=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
             )
@@ -1666,6 +1704,106 @@ pub async fn create_evidence(
         .map_err(AppError::from)
 }
 
+pub async fn list_assets(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<Asset>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    Ok(sqlx::query_as::<_, Asset>(
+        "SELECT * FROM assets WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn create_asset(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateAsset,
+) -> AppResult<Asset> {
+    ctx.require(Permission::ModelWrite)?;
+    let _ = get_model(pool, ctx, model_id).await?;
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation("asset name is required".into()));
+    }
+    let id = new_id();
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO assets (id, organization_id, model_id, name, description, classification, properties_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(name)
+    .bind(&body.description)
+    .bind(&body.classification)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    sqlx::query_as::<_, Asset>("SELECT * FROM assets WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
+pub async fn list_data_objects(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<DataObject>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    Ok(sqlx::query_as::<_, DataObject>(
+        "SELECT * FROM data_objects WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn create_data_object(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateDataObject,
+) -> AppResult<DataObject> {
+    ctx.require(Permission::ModelWrite)?;
+    let _ = get_model(pool, ctx, model_id).await?;
+    let name = body.name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation("data object name is required".into()));
+    }
+    let id = new_id();
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO data_objects (id, organization_id, model_id, name, classification, sensitivity, properties_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(name)
+    .bind(&body.classification)
+    .bind(&body.sensitivity)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    sqlx::query_as::<_, DataObject>("SELECT * FROM data_objects WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
 pub async fn generate_report(
     state: &AppState,
     ctx: &TenantCtx,
@@ -1686,6 +1824,10 @@ pub async fn generate_report(
         .into_iter()
         .next();
     let analysis_id = analysis.as_ref().map(|a| a.id.as_str());
+    let rule_pack_version = analysis
+        .as_ref()
+        .and_then(|a| a.rule_pack_version.as_deref())
+        .unwrap_or("n/a");
     let body = match kind {
         "executive" => report_engine::render_executive(
             &canonical,
@@ -1695,6 +1837,7 @@ pub async fn generate_report(
             &candidates,
             &evidence,
             analysis_id,
+            rule_pack_version,
         )?,
         _ => report_engine::render_technical(
             &canonical,
@@ -1705,6 +1848,7 @@ pub async fn generate_report(
             &evidence,
             &remediations,
             analysis_id,
+            rule_pack_version,
         )?,
     };
     let id = new_id();
@@ -1941,6 +2085,13 @@ async fn execute_job(state: &AppState, job: &crate::domain::Job) -> AppResult<()
 }
 
 pub fn file_analyze(text: &str) -> AppResult<(Vec<ValidationIssue>, Vec<CandidateHit>)> {
+    file_analyze_with_profile(text, None)
+}
+
+pub fn file_analyze_with_profile(
+    text: &str,
+    profile: Option<&str>,
+) -> AppResult<(Vec<ValidationIssue>, Vec<CandidateHit>)> {
     let model = if text.trim_start().starts_with('{') {
         CanonicalModel::from_json(text)?
     } else {
@@ -1950,6 +2101,6 @@ pub fn file_analyze(text: &str) -> AppResult<(Vec<ValidationIssue>, Vec<Candidat
     if engines::validation::has_errors(&issues) {
         return Ok((issues, vec![]));
     }
-    let hits = engines::analyze(&model).map_err(AppError::Internal)?;
+    let hits = engines::analyze(&model, profile).map_err(AppError::Internal)?;
     Ok((issues, hits))
 }

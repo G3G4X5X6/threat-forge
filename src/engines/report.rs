@@ -18,6 +18,7 @@ pub fn render_technical(
     evidence: &[Evidence],
     remediations: &[RemediationTask],
     analysis_id: Option<&str>,
+    rule_pack_version: &str,
 ) -> AppResult<String> {
     let mut env = Environment::new();
     env.add_template("technical", TECHNICAL)
@@ -35,7 +36,7 @@ pub fn render_technical(
         revision => context! { id => "current" },
         analysis => context! {
             id => analysis_id.unwrap_or("n/a"),
-            rule_pack_version => "core@1.0.0",
+            rule_pack_version => rule_pack_version,
             risk_model_version => "5x5@1.0.0",
         },
         architecture => context! { summary => architecture_summary(model) },
@@ -56,6 +57,7 @@ pub fn render_executive(
     candidates: &[ThreatCandidate],
     evidence: &[Evidence],
     analysis_id: Option<&str>,
+    rule_pack_version: &str,
 ) -> AppResult<String> {
     let open_high = risks
         .iter()
@@ -82,7 +84,12 @@ pub fn render_executive(
         })),
         control_coverage => format!("{}/{} controls implemented or verified", verified, controls.len()),
         remediation_summary => format!("{} formal threats, {} candidates awaiting review", threats.len(), candidates.iter().filter(|c| c.status == "candidate").count()),
-        analysis_snapshot => format!("Model `{}` / analysis {}", model.name, analysis_id.unwrap_or("n/a")),
+        analysis_snapshot => format!(
+            "Model `{}` / analysis {} / packs {}",
+            model.name,
+            analysis_id.unwrap_or("n/a"),
+            rule_pack_version
+        ),
     })
     .map_err(|e| AppError::Internal(e.to_string()))
 }
@@ -274,6 +281,7 @@ name: Checkout API
             &[],
             &[remediation()],
             None,
+            "core@1.0.0+stride@1.0.0",
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -282,11 +290,23 @@ name: Checkout API
             "{body}"
         );
         assert!(body.contains("Remediate Missing auth"), "{body}");
+        assert!(body.contains("core@1.0.0+stride@1.0.0"), "{body}");
     }
 
     #[test]
     fn executive_report_cites_evidence_for_open_high_risks() {
-        let body = render_executive(&model(), &[threat()], &[risk()], &[], &[], &[], None).unwrap();
+        let body = render_executive(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[],
+            &[],
+            None,
+            "web@1.0.0+api@1.0.0",
+        )
+        .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
+        assert!(body.contains("web@1.0.0+api@1.0.0"), "{body}");
     }
 }

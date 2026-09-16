@@ -533,6 +533,30 @@ impl Permission {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Asset {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub classification: Option<String>,
+    pub properties_json: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct DataObject {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub name: String,
+    pub classification: Option<String>,
+    pub sensitivity: Option<String>,
+    pub properties_json: String,
+    pub created_at: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
 pub struct ValidationIssue {
     pub level: String,

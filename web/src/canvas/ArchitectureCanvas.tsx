@@ -469,6 +469,7 @@ function CanvasInner({
           ))}
         </div>
         <p className="palette-method">{kit.method}</p>
+        <p className="palette-method mono">Packs: {kit.packs.join(" · ")}</p>
         <span className="palette-rule" />
         {kit.stamps.map((stamp) => (
           <button key={stamp.type} className="btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>

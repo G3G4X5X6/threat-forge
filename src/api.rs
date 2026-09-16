@@ -16,9 +16,9 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 
 use crate::application::{
-    self, ArchitectureWrite, CreateControl, CreateEvidence, CreateModel, CreateProject,
-    CreateReport, LoginRequest, PatchModel, ReviewAction, RiskOverride, RiskTreat, SetupRequest,
-    VerifyControl,
+    self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
+    CreateModel, CreateProject, CreateReport, LoginRequest, PatchModel, ReviewAction, RiskOverride,
+    RiskTreat, SetupRequest, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -97,6 +97,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
+        )
+        .route(
+            "/threat-models/{id}/assets",
+            get(list_assets).post(create_asset),
+        )
+        .route(
+            "/threat-models/{id}/data-objects",
+            get(list_data_objects).post(create_data_object),
         )
         .route("/audit-events", get(list_audit))
         .route("/rule-packs", get(list_rule_packs))
@@ -575,6 +583,54 @@ async fn create_evidence(
         StatusCode::CREATED,
         Json(serde_json::to_value(
             application::create_evidence(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn list_assets(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_assets(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_asset(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateAsset>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_asset(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn list_data_objects(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_data_objects(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_data_object(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateDataObject>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_data_object(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
 }

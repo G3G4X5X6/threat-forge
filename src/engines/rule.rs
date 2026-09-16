@@ -120,6 +120,56 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         .collect()
 }
 
+/// Pack name for a rule. Mesh spoofing is scoped to the microservice pack even though its id starts with `stride.`.
+pub fn pack_of(rule: &RuleDef) -> &str {
+    if rule.tags.iter().any(|t| t == "microservice") || rule.id.contains("unauthenticated-mesh") {
+        return "microservice";
+    }
+    rule.id.split('.').next().unwrap_or("core")
+}
+
+pub fn packs_for_profile(profile: Option<&str>) -> Option<&'static [&'static str]> {
+    match profile {
+        None => None,
+        Some("sdl") => Some(&["core", "stride"]),
+        Some("web-api") => Some(&["core", "stride", "web", "api"]),
+        Some("cloud") => Some(&["core", "stride", "cloud", "container"]),
+        Some("microservice") => Some(&["core", "stride", "api", "container", "microservice"]),
+        Some(_) => Some(&["core", "stride"]),
+    }
+}
+
+pub fn rules_for_profile(profile: Option<&str>) -> Vec<RuleDef> {
+    let all = builtin_rules();
+    let Some(packs) = packs_for_profile(profile) else {
+        return all;
+    };
+    all.into_iter()
+        .filter(|rule| packs.iter().any(|pack| *pack == pack_of(rule)))
+        .collect()
+}
+
+pub fn rule_pack_version_for_profile(profile: Option<&str>) -> String {
+    match packs_for_profile(profile) {
+        None => {
+            let rules = builtin_rules();
+            let mut packs: Vec<&str> = rules.iter().map(pack_of).collect();
+            packs.sort_unstable();
+            packs.dedup();
+            packs
+                .into_iter()
+                .map(|p| format!("{p}@1.0.0"))
+                .collect::<Vec<_>>()
+                .join("+")
+        }
+        Some(packs) => packs
+            .iter()
+            .map(|p| format!("{p}@1.0.0"))
+            .collect::<Vec<_>>()
+            .join("+"),
+    }
+}
+
 pub fn analyze_model(
     model: &CanonicalModel,
     rules: &[RuleDef],
@@ -629,5 +679,142 @@ boundaries: []
             RuleRecommendation::Control { control_id } => control_id == "allowlist-mass-assignment",
             _ => false,
         }));
+    }
+
+    fn rule_ids(profile: Option<&str>) -> Vec<String> {
+        rules_for_profile(profile)
+            .into_iter()
+            .map(|rule| rule.id)
+            .collect()
+    }
+
+    #[test]
+    fn modeling_profile_selects_the_matching_rule_packs() {
+        let sdl = rule_ids(Some("sdl"));
+        assert!(sdl.contains(&"core.trust-boundary-crossing-unencrypted".into()));
+        assert!(sdl.contains(&"stride.spoofing-unauthenticated-entry".into()));
+        assert!(!sdl.contains(&"web.missing-csrf-protection".into()));
+        assert!(!sdl.contains(&"cloud.public-data-store".into()));
+        assert!(!sdl.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+        assert!(!sdl.contains(&"api.missing-authentication".into()));
+
+        let web = rule_ids(Some("web-api"));
+        assert!(web.contains(&"api.missing-authentication".into()));
+        assert!(web.contains(&"web.missing-csrf-protection".into()));
+        assert!(web.contains(&"stride.spoofing-unauthenticated-entry".into()));
+        assert!(!web.contains(&"cloud.public-data-store".into()));
+        assert!(!web.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+
+        let cloud = rule_ids(Some("cloud"));
+        assert!(cloud.contains(&"cloud.public-data-store".into()));
+        assert!(cloud.contains(&"container.privileged-workload".into()));
+        assert!(cloud.contains(&"core.unencrypted-data-flow".into()));
+        assert!(!cloud.contains(&"web.missing-csrf-protection".into()));
+        assert!(!cloud.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+
+        let services = rule_ids(Some("microservice"));
+        assert!(services.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+        assert!(services.contains(&"container.privileged-workload".into()));
+        assert!(services.contains(&"api.missing-authentication".into()));
+        assert!(!services.contains(&"web.missing-csrf-protection".into()));
+        assert!(!services.contains(&"cloud.public-data-store".into()));
+    }
+
+    #[test]
+    fn unset_profile_keeps_the_full_builtin_pack() {
+        let all = rule_ids(None);
+        assert_eq!(all.len(), builtin_rules().len());
+        assert!(all.contains(&"web.missing-csrf-protection".into()));
+        assert!(all.contains(&"cloud.public-data-store".into()));
+        assert!(all.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+    }
+
+    #[test]
+    fn mesh_spoofing_belongs_to_the_microservice_pack() {
+        let mesh = builtin_rules()
+            .into_iter()
+            .find(|r| r.id == "stride.spoofing-unauthenticated-mesh")
+            .expect("mesh rule");
+        assert_eq!(pack_of(&mesh), "microservice");
+        let entry = builtin_rules()
+            .into_iter()
+            .find(|r| r.id == "stride.spoofing-unauthenticated-entry")
+            .expect("entry rule");
+        assert_eq!(pack_of(&entry), "stride");
+    }
+
+    #[test]
+    fn rule_pack_version_lists_selected_packs() {
+        let sdl = rule_pack_version_for_profile(Some("sdl"));
+        assert_eq!(sdl, "core@1.0.0+stride@1.0.0");
+        let web = rule_pack_version_for_profile(Some("web-api"));
+        assert!(web.contains("web@1.0.0"));
+        assert!(web.contains("api@1.0.0"));
+        assert!(!web.contains("cloud@"));
+    }
+
+    #[test]
+    fn cloud_and_microservice_profiles_hit_their_distinct_rules() {
+        let cloud_yaml = r#"
+schema_version: "1.0"
+id: tm-cloud
+name: cloud
+elements:
+  - id: store
+    type: data_store
+    name: Bucket
+    properties: { public: true }
+  - id: worker
+    type: microservice
+    name: Worker
+    properties: { privileged: true }
+flows: []
+boundaries: []
+"#;
+        let cloud = CanonicalModel::from_yaml(cloud_yaml).unwrap();
+        let cloud_hits = analyze_model(&cloud, &rules_for_profile(Some("cloud"))).unwrap();
+        let cloud_ids: Vec<_> = cloud_hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(cloud_ids.contains(&"cloud.public-data-store"), "{cloud_ids:?}");
+        assert!(cloud_ids.contains(&"container.privileged-workload"), "{cloud_ids:?}");
+        assert!(!cloud_ids.contains(&"web.missing-csrf-protection"), "{cloud_ids:?}");
+        assert!(!cloud_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{cloud_ids:?}");
+
+        let mesh_yaml = r#"
+schema_version: "1.0"
+id: tm-mesh
+name: mesh
+elements:
+  - id: orders
+    type: microservice
+    name: Orders
+  - id: billing
+    type: microservice
+    name: Billing
+  - id: gateway
+    type: api_endpoint
+    name: Gateway
+    properties:
+      internet_exposed: true
+      authentication: { required: false }
+flows:
+  - id: f1
+    source_id: orders
+    target_id: billing
+    protocol: gRPC
+    authentication: { required: false }
+boundaries: []
+"#;
+        let mesh = CanonicalModel::from_yaml(mesh_yaml).unwrap();
+        let mesh_hits = analyze_model(&mesh, &rules_for_profile(Some("microservice"))).unwrap();
+        let mesh_ids: Vec<_> = mesh_hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(mesh_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{mesh_ids:?}");
+        assert!(mesh_ids.contains(&"api.missing-authentication"), "{mesh_ids:?}");
+        assert!(!mesh_ids.contains(&"cloud.public-data-store"), "{mesh_ids:?}");
+        assert!(!mesh_ids.contains(&"web.missing-csrf-protection"), "{mesh_ids:?}");
+
+        let sdl_hits = analyze_model(&mesh, &rules_for_profile(Some("sdl"))).unwrap();
+        let sdl_ids: Vec<_> = sdl_hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(!sdl_ids.contains(&"stride.spoofing-unauthenticated-mesh"), "{sdl_ids:?}");
+        assert!(!sdl_ids.contains(&"api.missing-authentication"), "{sdl_ids:?}");
     }
 }

@@ -55,6 +55,30 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** Fetch endpoints that return YAML/plain text instead of JSON. */
+export async function apiText(path: string, init: RequestInit = {}): Promise<string> {
+  const headers = new Headers(init.headers);
+  const t = token();
+  if (t) headers.set("authorization", `Bearer ${t}`);
+  const res = await fetch(`/api/v1${path}`, {
+    ...init,
+    headers,
+    credentials: "include",
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const data = JSON.parse(text);
+      message = data?.error?.message ?? message;
+    } catch {
+      /* keep statusText */
+    }
+    throw new ApiError(res.status, "ERROR", message);
+  }
+  return text;
+}
+
 export const client = {
   setupStatus: () => api<{ complete: boolean }>("/setup/status"),
   setup: (body: object) => api<{ token: string; user: AuthUser }>("/setup", { method: "POST", body: JSON.stringify(body) }),
@@ -81,6 +105,36 @@ export const client = {
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
   evidence: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/evidence`),
+  assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
+  createAsset: (modelId: string, body: { name: string; description?: string; classification?: string }) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/assets`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dataObjects: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/data-objects`),
+  createDataObject: (
+    modelId: string,
+    body: { name: string; classification?: string; sensitivity?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/data-objects`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  createEvidence: (
+    modelId: string,
+    body: {
+      kind: string;
+      title: string;
+      body?: string;
+      url?: string;
+      related_type?: string;
+      related_id?: string;
+    },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/evidence`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   accept: (id: string) => api<Candidate>(`/candidates/${id}/accept`, { method: "POST", body: "{}" }),
   reject: (id: string, reason: string) =>
     api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
@@ -96,6 +150,8 @@ export const client = {
     api<Record<string, string>>(`/threat-models/${modelId}/reports`, { method: "POST", body: JSON.stringify({ kind }) }),
   importModel: (id: string, content: string) =>
     api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
+  exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
+    apiText(`/threat-models/${id}/export?format=${format}`),
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
@@ -176,9 +232,11 @@ export type Candidate = {
   status: string;
   severity: string;
   rule_id: string;
+  rule_pack_version?: string | null;
   evidence_json: string;
   explanation_json: string;
   affected_element_ids_json: string;
+  suppression_reason?: string | null;
 };
 
 export type Architecture = {

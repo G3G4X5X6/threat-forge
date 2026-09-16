@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { evidenceText, nextTransition, prettyStatus } from "./copy";
+import { describe, expect, it, vi } from "vitest";
+import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid } from "./copy";
+
+describe("downloadText", () => {
+  it("creates an object URL and triggers a download click", () => {
+    const click = vi.fn();
+    const revoke = vi.fn();
+    const create = vi.fn(() => "blob:test");
+    vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: revoke });
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = originalCreate(tag);
+      if (tag === "a") {
+        Object.defineProperty(el, "click", { value: click });
+      }
+      return el;
+    });
+    downloadText("model.yaml", "schema_version: \"1.0\"\n", "application/yaml");
+    expect(create).toHaveBeenCalled();
+    expect(click).toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledWith("blob:test");
+    vi.restoreAllMocks();
+  });
+});
 
 describe("workspace copy helpers", () => {
   it("pretty-prints status tokens", () => {
@@ -20,5 +42,15 @@ describe("workspace copy helpers", () => {
     expect(nextTransition("draft")).toEqual({ next: "in_review", label: "Send to review" });
     expect(nextTransition("published")?.next).toBe("archived");
     expect(nextTransition("unknown")).toBeNull();
+  });
+
+  it("requires a human reason for reject and suppress only", () => {
+    expect(reviewNeedsReason("accept")).toBe(false);
+    expect(reviewNeedsReason("reject")).toBe(true);
+    expect(reviewNeedsReason("suppress")).toBe(true);
+    expect(reviewReasonValid("reject", "")).toBe(false);
+    expect(reviewReasonValid("reject", "  ")).toBe(false);
+    expect(reviewReasonValid("suppress", "tracked in Jira SEC-12")).toBe(true);
+    expect(reviewReasonValid("accept", "")).toBe(true);
   });
 });

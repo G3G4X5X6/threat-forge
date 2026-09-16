@@ -38,6 +38,17 @@ Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at un
 
 Cloud, Container and API packs bind public stores, privileged workloads, and mass assignment to matching library items and controls so accepted candidates keep Threat / Control identity.
 
+## Modeling profiles
+Analyze selects embedded rule packs from the threat model `profile` (modeling kit):
+
+- `sdl` → core + stride (mesh spoofing excluded)
+- `web-api` → core + stride + web + api
+- `cloud` → core + stride + cloud + container
+- `microservice` → core + stride + api + container + microservice (includes mesh spoofing)
+- unset → full builtin pack
+
+`stride.spoofing-unauthenticated-mesh` belongs to the microservice pack even though its id starts with `stride.`. Analysis runs and candidates record the selected packs as `rule_pack_version` (for example `core@1.0.0+stride@1.0.0`).
+
 ## Lifecycle
 Draft → Testing → Review → Published → Deprecated → Archived. Published versions are immutable.
 

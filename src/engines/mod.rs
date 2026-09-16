@@ -12,8 +12,11 @@ pub fn validate(model: &CanonicalModel) -> Vec<ValidationIssue> {
     validation::validate_model(model)
 }
 
-pub fn analyze(model: &CanonicalModel) -> Result<Vec<CandidateHit>, String> {
-    rule::analyze_model(model, &rule::builtin_rules())
+pub fn analyze(
+    model: &CanonicalModel,
+    profile: Option<&str>,
+) -> Result<Vec<CandidateHit>, String> {
+    rule::analyze_model(model, &rule::rules_for_profile(profile))
 }
 
 pub fn analyze_with_rules(

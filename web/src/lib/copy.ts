@@ -1,3 +1,13 @@
+export function downloadText(filename: string, content: string, mime = "text/plain") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = filename;
+  anchor.click();
+  URL.revokeObjectURL(url);
+}
+
 export const EXAMPLE_MODEL = `schema_version: "1.0"
 id: "tm-example"
 name: "Example REST API"
@@ -47,6 +57,16 @@ export function evidenceText(raw: string) {
   } catch {
     return raw;
   }
+}
+
+/** Reject and suppress require a non-empty human reason; accept does not. */
+export function reviewNeedsReason(action: "accept" | "reject" | "suppress"): boolean {
+  return action === "reject" || action === "suppress";
+}
+
+export function reviewReasonValid(action: "accept" | "reject" | "suppress", reason: string): boolean {
+  if (!reviewNeedsReason(action)) return true;
+  return reason.trim().length > 0;
 }
 
 export function prettyStatus(value: string) {

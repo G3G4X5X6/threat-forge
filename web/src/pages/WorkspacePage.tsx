@@ -16,7 +16,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
 const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
@@ -30,6 +30,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "remediation", label: "Remediation" },
   { id: "runs", label: "Runs", breakBefore: true },
   { id: "revisions", label: "Revisions" },
+  { id: "assets", label: "Assets" },
   { id: "libraries", label: "Libraries" },
   { id: "reports", label: "Reports" },
   { id: "audit", label: "Audit" },
@@ -74,6 +75,41 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const exportYaml = useMutation({
+    mutationFn: () => client.exportModel(modelId, "yaml"),
+    onSuccess: (yaml) => {
+      const slug = String(model.data?.name ?? "threat-model")
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-|-$/g, "");
+      downloadText(`${slug || "threat-model"}.yaml`, yaml, "application/yaml");
+      toast("Architecture exported as YAML");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const importFile = useMutation({
+    mutationFn: (content: string) => client.importModel(modelId, content),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      toast("Architecture imported");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const pickImportFile = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".yaml,.yml,.json,text/yaml,application/json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then(
+        (content) => importFile.mutate(content),
+        (err: Error) => toast(err.message),
+      );
+    };
+    input.click();
+  };
   const lock = useMutation({
     mutationFn: () => (model.data?.architecture_locked ? client.unlock(modelId) : client.lock(modelId)),
     onSuccess: () => {
@@ -105,12 +141,15 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const analyzeRun = analyze.mutate;
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
+  const exportRun = exportYaml.mutate;
   const lockRun = lock.mutate;
   const templateRun = applyTemplate.mutate;
   useEffect(() => {
     setExtraCommands([
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
       { id: "validate", label: "Validate this model", run: () => validateRun() },
+      { id: "export", label: "Export architecture as YAML", run: () => exportRun() },
+      { id: "import", label: "Import architecture from file", run: pickImportFile },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
       { id: "template", label: "Apply REST API template", run: () => templateRun() },
       {
@@ -120,7 +159,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, exampleRun, lockRun, locked, setExtraCommands, templateRun, validateRun]);
+  }, [analyzeRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templateRun, validateRun]);
 
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
@@ -152,6 +191,21 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               )}
               <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>
                 {locked ? "Unlock" : "Lock"}
+              </button>
+              <button
+                className="btn"
+                onClick={() => exportYaml.mutate()}
+                disabled={exportYaml.isPending || !model.data}
+              >
+                Export
+              </button>
+              <button
+                className="btn"
+                onClick={pickImportFile}
+                disabled={importFile.isPending || locked}
+                title={locked ? "Unlock architecture to import" : undefined}
+              >
+                Import
               </button>
               <button className="btn" onClick={() => validate.mutate()} disabled={validate.isPending}>
                 Validate
@@ -220,6 +274,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           <Tabs.Content className="workspace-panel" value="revisions">
             <Revisions modelId={modelId} />
           </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="assets">
+            <AssetsData modelId={modelId} />
+          </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="libraries">
             <Libraries />
           </Tabs.Content>
@@ -265,6 +322,45 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
   );
 }
 
+function CandidateExplanation({ raw }: { raw: string }) {
+  type Explained = {
+    rule_id?: string;
+    rule_version?: string;
+    stride?: string;
+    conditions?: { all?: Array<{ expr?: string }> };
+  };
+  let parsed: Explained | null = null;
+  try {
+    parsed = JSON.parse(raw) as Explained;
+  } catch {
+    parsed = null;
+  }
+  if (!parsed) {
+    return null;
+  }
+  const conditions = (parsed.conditions?.all ?? [])
+    .map((row) => row.expr)
+    .filter((expr): expr is string => Boolean(expr));
+  return (
+    <div className="explain">
+      <div className="kicker">Why this candidate</div>
+      {parsed.stride ? <div className="mono kicker">STRIDE {prettyStatus(parsed.stride)}</div> : null}
+      {parsed.rule_version ? <div className="mono kicker">rule v{parsed.rule_version}</div> : null}
+      {conditions.length > 0 ? (
+        <ul className="explain-list">
+          {conditions.map((expr) => (
+            <li key={expr} className="mono">
+              {expr}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p className="kicker">No evaluated conditions recorded.</p>
+      )}
+    </div>
+  );
+}
+
 function Candidates({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
@@ -273,12 +369,13 @@ function Candidates({ modelId }: { modelId: string }) {
   const setTab = useUi((s) => s.setTab);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const [filter, setFilter] = useState("");
+  const [reason, setReason] = useState("");
   const q = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const act = useMutation({
     mutationFn: ({ id, action, reason }: { id: string; action: "accept" | "reject" | "suppress"; reason?: string }) => {
       if (action === "accept") return client.accept(id);
-      if (action === "reject") return client.reject(id, reason ?? "false positive");
-      return client.suppress(id, reason ?? "tracked elsewhere");
+      if (action === "reject") return client.reject(id, reason ?? "");
+      return client.suppress(id, reason ?? "");
     },
     onSuccess: async (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
@@ -289,6 +386,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      setReason("");
       if (vars.action === "accept") {
         const threats = await client.threats(modelId);
         qc.setQueryData(["threats", modelId], threats);
@@ -310,6 +408,14 @@ function Candidates({ modelId }: { modelId: string }) {
     );
   }, [filter, q.data]);
   const selected = rows.find((c) => c.id === selectedId) ?? rows[0];
+  const review = (action: "accept" | "reject" | "suppress") => {
+    if (!selected) return;
+    if (!reviewReasonValid(action, reason)) {
+      toast(action === "suppress" ? "Suppression requires a reason" : "Rejection requires a reason");
+      return;
+    }
+    act.mutate({ id: selected.id, action, reason: reason.trim() || undefined });
+  };
 
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -367,19 +473,40 @@ function Candidates({ modelId }: { modelId: string }) {
               {selected.title}
             </h3>
             <div className="mono kicker">{selected.rule_id}</div>
+            {selected.rule_pack_version ? (
+              <div className="mono kicker">packs {selected.rule_pack_version}</div>
+            ) : null}
             <p>{evidenceText(selected.evidence_json)}</p>
+            <CandidateExplanation raw={selected.explanation_json} />
+            {selected.suppression_reason ? (
+              <p className="kicker">
+                Review reason: {selected.suppression_reason}
+              </p>
+            ) : null}
             {selected.status === "candidate" && (
-              <div className="row">
-                <button className="btn btn-primary" onClick={() => act.mutate({ id: selected.id, action: "accept" })}>
-                  Accept
-                </button>
-                <button className="btn" onClick={() => act.mutate({ id: selected.id, action: "reject" })}>
-                  Reject
-                </button>
-                <button className="btn" onClick={() => act.mutate({ id: selected.id, action: "suppress" })}>
-                  Suppress
-                </button>
-              </div>
+              <>
+                <label className="field">
+                  <span>Reject / suppress reason</span>
+                  <textarea
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    placeholder="Required for reject and suppress"
+                    rows={3}
+                    aria-label="Reject or suppress reason"
+                  />
+                </label>
+                <div className="row">
+                  <button className="btn btn-primary" onClick={() => review("accept")} disabled={act.isPending}>
+                    Accept
+                  </button>
+                  <button className="btn" onClick={() => review("reject")} disabled={act.isPending}>
+                    Reject
+                  </button>
+                  <button className="btn" onClick={() => review("suppress")} disabled={act.isPending}>
+                    Suppress
+                  </button>
+                </div>
+              </>
             )}
             <button
               className="btn"
@@ -432,14 +559,18 @@ function evidenceLines(
   row: Record<string, unknown>,
   catalog: ReturnType<typeof useWorkCatalog>,
 ): string[] {
+  const localKind = kind === "control" ? "control" : kind;
+  const local = evidenceForRelated(localKind, String(row.id ?? ""), catalog.evidence).map((item) =>
+    evidenceText(item.body),
+  );
   const threatId = threatIdOf(kind, row, catalog);
-  const attached = evidenceForRelated("threat", threatId, catalog.evidence).map((item) => evidenceText(item.body));
-  if (attached.length > 0) return attached.filter(Boolean);
+  const fromThreatRecords = evidenceForRelated("threat", threatId, catalog.evidence).map((item) =>
+    evidenceText(item.body),
+  );
   const threat = catalog.threats.find((item) => String(item.id) === threatId);
   const fromThreat = evidenceText(String(threat?.description ?? ""));
-  if (fromThreat) return [fromThreat];
-  const local = evidenceText(String(row.description ?? row.notes ?? ""));
-  return local ? [local] : [];
+  const fromRow = evidenceText(String(row.description ?? row.notes ?? ""));
+  return [...local, ...fromThreatRecords, fromThreat, fromRow].filter(Boolean);
 }
 
 function chainFor(
@@ -469,21 +600,46 @@ function chainFor(
 }
 
 function WorkInspector({
+  modelId,
   kind,
   selected,
   catalog,
   empty,
   actions,
 }: {
+  modelId: string;
   kind: DomainKind;
   selected: Record<string, unknown> | undefined;
   catalog: ReturnType<typeof useWorkCatalog>;
   empty: string;
   actions?: ReactNode;
 }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const setFocusIds = useUi((s) => s.setFocusIds);
+  const [note, setNote] = useState("");
+  const addEvidence = useMutation({
+    mutationFn: () => {
+      if (!selected) throw new Error("Select a record first");
+      const text = note.trim();
+      if (!text) throw new Error("Evidence note is required");
+      return client.createEvidence(modelId, {
+        kind: "note",
+        title: `Note on ${kind}`,
+        body: JSON.stringify({ text }),
+        related_type: kind === "control" ? "control" : kind,
+        related_id: String(selected.id),
+      });
+    },
+    onSuccess: () => {
+      setNote("");
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      toast("Evidence recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   if (!selected) {
     return (
       <aside className="inspector">
@@ -517,6 +673,24 @@ function WorkInspector({
       {evidence.length > 0
         ? evidence.map((line, index) => <p key={`${index}-${line.slice(0, 32)}`}>{line}</p>)
         : <p className="kicker">No evidence recorded for this record.</p>}
+      <label className="field">
+        <span>Add evidence note</span>
+        <textarea
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          rows={3}
+          placeholder="Cite what you observed — do not invent findings"
+          aria-label="Evidence note"
+        />
+      </label>
+      <button
+        className="btn"
+        type="button"
+        disabled={addEvidence.isPending || !note.trim()}
+        onClick={() => addEvidence.mutate()}
+      >
+        Save evidence
+      </button>
       {actions}
       {focusIds.length > 0 && (
         <button
@@ -619,6 +793,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         </div>
       </div>
       <WorkInspector
+        modelId={modelId}
         kind={kind}
         selected={selected}
         catalog={catalog}
@@ -766,6 +941,7 @@ function Risks({ modelId }: { modelId: string }) {
         </div>
       </div>
       <WorkInspector
+        modelId={modelId}
         kind="risk"
         selected={selected}
         catalog={catalog}
@@ -839,6 +1015,7 @@ function Controls({ modelId }: { modelId: string }) {
         </div>
       </div>
       <WorkInspector
+        modelId={modelId}
         kind="control"
         selected={selected}
         catalog={catalog}
@@ -1019,6 +1196,7 @@ function Remediation({ modelId }: { modelId: string }) {
         </div>
       </div>
       <WorkInspector
+        modelId={modelId}
         kind="remediation"
         selected={selected}
         catalog={catalog}
@@ -1130,6 +1308,172 @@ function Revisions({ modelId }: { modelId: string }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function AssetsData({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [assetName, setAssetName] = useState("");
+  const [assetClass, setAssetClass] = useState("confidential");
+  const [dataName, setDataName] = useState("");
+  const [dataSensitivity, setDataSensitivity] = useState("high");
+  const assets = useQuery({ queryKey: ["assets", modelId], queryFn: () => client.assets(modelId) });
+  const dataObjects = useQuery({
+    queryKey: ["data-objects", modelId],
+    queryFn: () => client.dataObjects(modelId),
+  });
+  const createAsset = useMutation({
+    mutationFn: () =>
+      client.createAsset(modelId, {
+        name: assetName.trim(),
+        classification: assetClass.trim() || undefined,
+      }),
+    onSuccess: () => {
+      setAssetName("");
+      void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      toast("Asset recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const createData = useMutation({
+    mutationFn: () =>
+      client.createDataObject(modelId, {
+        name: dataName.trim(),
+        sensitivity: dataSensitivity.trim() || undefined,
+        classification: "business",
+      }),
+    onSuccess: () => {
+      setDataName("");
+      void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      toast("Data object recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  return (
+    <div className="workspace-body">
+      <div className="page" style={{ paddingTop: 12 }}>
+        <h2 className="display" style={{ fontSize: 22, marginTop: 0 }}>
+          Assets
+        </h2>
+        <p className="kicker">Business assets in scope for this threat model — not canvas stamps.</p>
+        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+          <input
+            className="search"
+            style={{ maxWidth: 220 }}
+            value={assetName}
+            onChange={(e) => setAssetName(e.target.value)}
+            placeholder="Asset name"
+            aria-label="Asset name"
+          />
+          <select
+            value={assetClass}
+            onChange={(e) => setAssetClass(e.target.value)}
+            aria-label="Asset classification"
+          >
+            <option value="public">public</option>
+            <option value="internal">internal</option>
+            <option value="confidential">confidential</option>
+            <option value="restricted">restricted</option>
+          </select>
+          <button
+            className="btn btn-primary"
+            disabled={!assetName.trim() || createAsset.isPending}
+            onClick={() => createAsset.mutate()}
+          >
+            Add asset
+          </button>
+        </div>
+        {assets.isError && (
+          <QueryError message={(assets.error as Error).message} onRetry={() => void assets.refetch()} />
+        )}
+        {!assets.isLoading && (assets.data?.length ?? 0) === 0 && (
+          <div className="empty">No assets yet. Record what you are protecting.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Classification</th>
+                <th>Created</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(assets.data ?? []).map((row) => (
+                <tr key={String(row.id)}>
+                  <td>{String(row.name)}</td>
+                  <td className="mono">{String(row.classification ?? "—")}</td>
+                  <td className="mono">{String(row.created_at)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+          Data objects
+        </h2>
+        <p className="kicker">Sensitive data types that may flow through the architecture.</p>
+        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+          <input
+            className="search"
+            style={{ maxWidth: 220 }}
+            value={dataName}
+            onChange={(e) => setDataName(e.target.value)}
+            placeholder="Data object name"
+            aria-label="Data object name"
+          />
+          <select
+            value={dataSensitivity}
+            onChange={(e) => setDataSensitivity(e.target.value)}
+            aria-label="Data sensitivity"
+          >
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+            <option value="critical">critical</option>
+          </select>
+          <button
+            className="btn btn-primary"
+            disabled={!dataName.trim() || createData.isPending}
+            onClick={() => createData.mutate()}
+          >
+            Add data
+          </button>
+        </div>
+        {dataObjects.isError && (
+          <QueryError
+            message={(dataObjects.error as Error).message}
+            onRetry={() => void dataObjects.refetch()}
+          />
+        )}
+        {!dataObjects.isLoading && (dataObjects.data?.length ?? 0) === 0 && (
+          <div className="empty">No data objects yet. Name the data categories at risk.</div>
+        )}
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Sensitivity</th>
+                <th>Classification</th>
+              </tr>
+            </thead>
+            <tbody>
+              {(dataObjects.data ?? []).map((row) => (
+                <tr key={String(row.id)}>
+                  <td>{String(row.name)}</td>
+                  <td className="mono">{String(row.sensitivity ?? "—")}</td>
+                  <td className="mono">{String(row.classification ?? "—")}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
     </div>
   );
 }
