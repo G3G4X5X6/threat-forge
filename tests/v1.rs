@@ -1719,3 +1719,69 @@ async fn risk_treatment_and_control_verification_accept_notes() {
     assert_eq!(extra_remediation["assignee"], "platform");
     assert_eq!(extra_remediation["status"], "open");
 }
+
+#[tokio::test]
+async fn projects_and_threat_models_can_be_renamed() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Old Project", "description": "desc"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (status, renamed_project) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/projects/{project_id}"),
+            Some(json!({"name": "Renamed Project"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed_project}");
+    assert_eq!(renamed_project["name"], "Renamed Project");
+
+    let (status, bad_project) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/projects/{project_id}"),
+            Some(json!({"name": "   "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_project}");
+
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Old Model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (status, renamed_model) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({"name": "Renamed Model"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed_model}");
+    assert_eq!(renamed_model["name"], "Renamed Model");
+
+    let (status, bad_model) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({"name": ""})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_model}");
+}

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import type { AuthUser } from "../api";
 import { client } from "../api";
@@ -117,10 +117,22 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
   const id = String(project.id);
   const models = useQuery({ queryKey: ["models", id], queryFn: () => client.models(id) });
   const [profile, setProfile] = useState("web-api");
+  const [projectName, setProjectName] = useState(String(project.name ?? ""));
+  useEffect(() => {
+    setProjectName(String(project.name ?? ""));
+  }, [project.name]);
+  const renameProject = useMutation({
+    mutationFn: () => client.patchProject(id, { name: projectName.trim() }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["projects"] });
+      toast("Project renamed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const createModel = useMutation({
     mutationFn: () =>
       client.createModel(id, {
-        name: `${String(project.name)} model`,
+        name: `${projectName.trim() || String(project.name)} model`,
         environment: "production",
         profile,
       }),
@@ -130,21 +142,33 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
       toast("Threat model created");
     },
   });
+  const dirty = projectName.trim() !== String(project.name ?? "").trim();
   return (
     <article className="project-row">
       <div>
-        <strong className="display" style={{ fontSize: 22 }}>
-          {String(project.name)}
-        </strong>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            className="search"
+            style={{ maxWidth: 280, fontFamily: "var(--font-display)", fontSize: 20 }}
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            aria-label="Project name"
+          />
+          <button
+            className="btn"
+            type="button"
+            disabled={!dirty || !projectName.trim() || renameProject.isPending}
+            onClick={() => renameProject.mutate()}
+          >
+            Save name
+          </button>
+        </div>
         <div className="kicker">{String(project.description ?? "No description")}</div>
       </div>
       <div>
         {(models.data ?? []).length === 0 && <div className="empty">No models yet. Create one to open the canvas.</div>}
         {(models.data ?? []).map((m) => (
-          <Link className="model-link" key={String(m.id)} to={`/models/${String(m.id)}`}>
-            <span>{String(m.name)}</span>
-            <span className="chip">{prettyStatus(String(m.status))}</span>
-          </Link>
+          <ModelLink key={String(m.id)} projectId={id} model={m} />
         ))}
       </div>
       <div className="row">
@@ -164,5 +188,68 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
         </button>
       </div>
     </article>
+  );
+}
+
+function ModelLink({ projectId, model }: { projectId: string; model: Record<string, unknown> }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const modelId = String(model.id);
+  const [name, setName] = useState(String(model.name ?? ""));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    setName(String(model.name ?? ""));
+  }, [model.name]);
+  const rename = useMutation({
+    mutationFn: () => client.patchModel(modelId, { name: name.trim() }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["models", projectId] });
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      setEditing(false);
+      toast("Threat model renamed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  if (editing) {
+    return (
+      <div className="model-link" style={{ gap: 8 }}>
+        <input
+          className="search"
+          style={{ flex: 1, maxWidth: 280 }}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          aria-label="Threat model name"
+          autoFocus
+        />
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={!name.trim() || rename.isPending}
+          onClick={() => rename.mutate()}
+        >
+          Save
+        </button>
+        <button
+          className="btn"
+          type="button"
+          disabled={rename.isPending}
+          onClick={() => {
+            setName(String(model.name ?? ""));
+            setEditing(false);
+          }}
+        >
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="model-link">
+      <Link to={`/models/${modelId}`}>{String(model.name)}</Link>
+      <span className="chip">{prettyStatus(String(model.status))}</span>
+      <button className="btn" type="button" onClick={() => setEditing(true)}>
+        Rename
+      </button>
+    </div>
   );
 }

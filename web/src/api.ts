@@ -87,6 +87,8 @@ export const client = {
   me: () => api<AuthUser>("/auth/me"),
   projects: () => api<Array<Record<string, unknown>>>("/projects"),
   createProject: (body: object) => api<Record<string, string>>("/projects", { method: "POST", body: JSON.stringify(body) }),
+  patchProject: (id: string, body: { name?: string; description?: string }) =>
+    api<Record<string, unknown>>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   models: (projectId: string) => api<Array<Record<string, unknown>>>(`/projects/${projectId}/threat-models`),
   createModel: (projectId: string, body: object) =>
     api<Record<string, string>>(`/projects/${projectId}/threat-models`, { method: "POST", body: JSON.stringify(body) }),

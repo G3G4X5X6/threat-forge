@@ -161,6 +161,21 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     return () => setExtraCommands([]);
   }, [analyzeRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templateRun, validateRun]);
 
+  const [modelName, setModelName] = useState("");
+  useEffect(() => {
+    if (typeof model.data?.name === "string") setModelName(model.data.name);
+  }, [model.data?.name]);
+  const renameModel = useMutation({
+    mutationFn: (name: string) => client.patchModel(modelId, { name }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["models"] });
+      toast("Threat model renamed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const modelNameDirty = modelName.trim() !== String(model.data?.name ?? "").trim();
+
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
       <div className="workspace">
@@ -183,6 +198,22 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               ])}
             </Tabs.List>
             <div className="toolstrip">
+              <input
+                className="search"
+                style={{ maxWidth: 220 }}
+                value={modelName}
+                onChange={(e) => setModelName(e.target.value)}
+                aria-label="Threat model name"
+                disabled={model.isLoading || !model.data}
+              />
+              <button
+                className="btn"
+                type="button"
+                disabled={!modelNameDirty || !modelName.trim() || renameModel.isPending}
+                onClick={() => renameModel.mutate(modelName.trim())}
+              >
+                Save name
+              </button>
               <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
               {step && (
                 <button className="btn" onClick={() => transition.mutate(step.next)} disabled={transition.isPending}>

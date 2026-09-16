@@ -18,7 +18,7 @@ use utoipa::OpenApi;
 use crate::application::{
     self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
     CreateModel, CreateProject, CreateReport, LoginRequest, PatchAsset, PatchDataObject, PatchFinding,
-    PatchModel, PatchThreat, ReviewAction,
+    PatchModel, PatchProject, PatchThreat, ReviewAction,
     RiskOverride, RiskTreat, SetupRequest, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
@@ -71,7 +71,7 @@ pub fn router(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/me", get(me))
         .route("/projects", get(list_projects).post(create_project))
-        .route("/projects/{id}", get(get_project))
+        .route("/projects/{id}", get(get_project).patch(patch_project))
         .route(
             "/projects/{id}/threat-models",
             get(list_models).post(create_model),
@@ -367,6 +367,17 @@ async fn get_project(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::get_project(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn patch_project(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchProject>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_project(&state.pool, &ctx, &id, body).await?,
     )?))
 }
 

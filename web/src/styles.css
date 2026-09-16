@@ -301,14 +301,23 @@ select:disabled {
 }
 .model-link {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   padding: 7px 0;
   text-decoration: none;
   color: inherit;
   border-bottom: 1px dotted var(--rule);
+  flex-wrap: wrap;
 }
-.model-link:hover { color: var(--patina); }
+.model-link a {
+  color: inherit;
+  text-decoration: none;
+  flex: 1;
+  min-width: 120px;
+}
+.model-link a:hover { color: var(--patina); }
+.model-link:hover { color: inherit; }
 
 .workspace {
   display: flex;

@@ -45,6 +45,12 @@ pub struct CreateProject {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchProject {
+    pub name: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateModel {
     pub name: String,
     pub description: Option<String>,
@@ -515,6 +521,54 @@ pub async fn create_project(
     get_project(pool, ctx, &id).await
 }
 
+pub async fn patch_project(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    req: PatchProject,
+) -> AppResult<Project> {
+    let current = get_project(pool, ctx, id).await?;
+    on_project(pool, ctx, id, Permission::ProjectWrite).await?;
+    let name = match req.name {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Validation("project name is required".into()));
+            }
+            trimmed.to_string()
+        }
+        None => current.name,
+    };
+    let description = match req.description {
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) => Some(value.trim().to_string()),
+        None => current.description,
+    };
+    let ts = now();
+    sqlx::query(
+        "UPDATE projects SET name=?, description=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&name)
+    .bind(&description)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "project",
+        Some(id),
+        "update",
+        None,
+        json!({"name": name}),
+    )
+    .await?;
+    get_project(pool, ctx, id).await
+}
+
 pub async fn get_project(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Project> {
     let project =
         sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ? AND organization_id = ?")
@@ -615,7 +669,16 @@ pub async fn patch_model(
     req: PatchModel,
 ) -> AppResult<ThreatModel> {
     let current = get_model_for(pool, ctx, id, Permission::ModelWrite).await?;
-    let name = req.name.unwrap_or(current.name);
+    let name = match req.name {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(AppError::Validation("threat model name is required".into()));
+            }
+            trimmed.to_string()
+        }
+        None => current.name,
+    };
     let description = req.description.or(current.description);
     let environment = req.environment.or(current.environment);
     let status = req.status.unwrap_or(current.status);
