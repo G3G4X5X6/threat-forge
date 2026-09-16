@@ -8,85 +8,79 @@ import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
 import { useUi } from "../store";
 
+/**
+ * Projects page lessons (kept in code as the layout contract):
+ * - One composition: project section + nested model table (not a 3-column scramble).
+ * - Match global style: page-head, display titles, .table, plate background — no sheet bands.
+ * - Useful fields without density panic: status, kit, env, lock, updated.
+ * - Separate projects with spacing only (no ink rules between sections); keep normal table row rules.
+ * - Only the model name link navigates; rename is on-demand with standard controls.
+ */
+
+const KIT_LABELS: Record<string, string> = {
+  sdl: "SDL",
+  "web-api": "Web/API",
+  cloud: "Cloud",
+  microservice: "Services",
+};
+
+function formatDate(value: unknown) {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "—";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 10);
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+function kitLabel(profile: unknown) {
+  const key = String(profile ?? "").trim();
+  if (!key) return "—";
+  return KIT_LABELS[key] ?? prettyStatus(key);
+}
+
 export default function ProjectsPage({ user }: { user: AuthUser }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const projects = useQuery({ queryKey: ["projects"], queryFn: client.projects });
   const dashboard = useQuery({ queryKey: ["dashboard"], queryFn: client.dashboard });
-  const [name, setName] = useState("Payment API");
+  const [name, setName] = useState("");
   const [filter, setFilter] = useState("");
   const create = useMutation({
     mutationFn: () => client.createProject({ name, description: "Application threat model" }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["projects"] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      setName("");
       toast("Project created");
     },
+    onError: (err: Error) => toast(err.message),
   });
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return (projects.data ?? []).filter((p) => String(p.name).toLowerCase().includes(q));
   }, [filter, projects.data]);
 
+  const workHint = useMemo(() => {
+    const d = dashboard.data;
+    if (!d) return null;
+    if (d.open_candidates > 0) return `${d.open_candidates} candidates still need a human decision.`;
+    if (d.open_findings > 0) return `${d.open_findings} findings are still open.`;
+    if (d.open_risks > 0) return `${d.open_risks} open risks remain untreated.`;
+    if (d.open_remediation > 0) return `${d.open_remediation} remediation tasks are still open.`;
+    return null;
+  }, [dashboard.data]);
+
   return (
     <Shell user={user}>
-      <div className="page">
+      <div className="page projects-page">
         <div className="page-head">
           <div>
             <h1 className="display">Projects</h1>
-            <p className="kicker">Open a model to draw the architecture and run analysis.</p>
-          </div>
-          <form
-            className="row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              create.mutate();
-            }}
-          >
-            <input
-              className="search"
-              style={{ width: 220 }}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Project name"
-              aria-label="New project name"
-            />
-            <button className="btn btn-primary" type="submit" disabled={create.isPending}>
-              Create project
-            </button>
-          </form>
-        </div>
-        {dashboard.data &&
-          (dashboard.data.open_candidates > 0 ||
-            dashboard.data.open_risks > 0 ||
-            dashboard.data.open_findings > 0 ||
-            dashboard.data.open_remediation > 0) && (
-            <p className="work-call">
-              {dashboard.data.open_candidates > 0 ? (
-                <>
-                  <b>{dashboard.data.open_candidates}</b> candidates still need a human decision.
-                </>
-              ) : dashboard.data.open_findings > 0 ? (
-                <>
-                  <b>{dashboard.data.open_findings}</b> findings are still open.
-                </>
-              ) : dashboard.data.open_risks > 0 ? (
-                <>
-                  <b>{dashboard.data.open_risks}</b> open risks remain untreated.
-                </>
-              ) : (
-                <>
-                  <b>{dashboard.data.open_remediation}</b> remediation tasks are still open.
-                </>
-              )}
+            <p className="kicker">
+              {workHint ?? "Open a model to draw the architecture and run analysis."}
             </p>
-          )}
-        {projects.isError && (
-          <QueryError message={(projects.error as Error).message} onRetry={() => void projects.refetch()} />
-        )}
-        {projects.isLoading && <div className="busy">Loading projects…</div>}
-        <div className="project-list">
-          <div className="list-toolbar">
+          </div>
+          <div className="projects-toolbar">
             <input
               className="search"
               value={filter}
@@ -94,7 +88,34 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
               placeholder="Filter projects"
               aria-label="Filter projects"
             />
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!name.trim()) return;
+                create.mutate();
+              }}
+            >
+              <input
+                className="search"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="New project name"
+                aria-label="New project name"
+              />
+              <button className="btn btn-primary" type="submit" disabled={create.isPending || !name.trim()}>
+                Create project
+              </button>
+            </form>
           </div>
+        </div>
+
+        {projects.isError && (
+          <QueryError message={(projects.error as Error).message} onRetry={() => void projects.refetch()} />
+        )}
+        {projects.isLoading && <div className="busy">Loading projects…</div>}
+
+        <div className="project-list">
           {!projects.isLoading && !projects.isError && visible.length === 0 && (
             <div className="empty">
               {(projects.data ?? []).length === 0
@@ -103,7 +124,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
             </div>
           )}
           {visible.map((p) => (
-            <ProjectRow key={String(p.id)} project={p} />
+            <ProjectSection key={String(p.id)} project={p} />
           ))}
         </div>
       </div>
@@ -111,20 +132,23 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
   );
 }
 
-function ProjectRow({ project }: { project: Record<string, unknown> }) {
+function ProjectSection({ project }: { project: Record<string, unknown> }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const id = String(project.id);
   const models = useQuery({ queryKey: ["models", id], queryFn: () => client.models(id) });
   const [profile, setProfile] = useState("web-api");
   const [projectName, setProjectName] = useState(String(project.name ?? ""));
+  const [editing, setEditing] = useState(false);
   useEffect(() => {
     setProjectName(String(project.name ?? ""));
   }, [project.name]);
+
   const renameProject = useMutation({
     mutationFn: () => client.patchProject(id, { name: projectName.trim() }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["projects"] });
+      setEditing(false);
       toast("Project renamed");
     },
     onError: (err: Error) => toast(err.message),
@@ -141,57 +165,123 @@ function ProjectRow({ project }: { project: Record<string, unknown> }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Threat model created");
     },
+    onError: (err: Error) => toast(err.message),
   });
-  const dirty = projectName.trim() !== String(project.name ?? "").trim();
+
+  const desc = String(project.description ?? "").trim();
+  const showDesc = Boolean(desc && desc !== "No description" && desc !== "Application threat model");
+  const modelCount = (models.data ?? []).length;
+
   return (
-    <article className="project-row">
-      <div>
-        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <input
-            className="search"
-            style={{ maxWidth: 280, fontFamily: "var(--font-display)", fontSize: 20 }}
-            value={projectName}
-            onChange={(e) => setProjectName(e.target.value)}
-            aria-label="Project name"
-          />
-          <button
-            className="btn"
-            type="button"
-            disabled={!dirty || !projectName.trim() || renameProject.isPending}
-            onClick={() => renameProject.mutate()}
+    <section className="project-section">
+      <header className="project-section-head">
+        <div className="project-section-identity">
+          {editing ? (
+            <form
+              className="rename-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!projectName.trim() || renameProject.isPending) return;
+                renameProject.mutate();
+              }}
+            >
+              <input
+                className="search"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+                aria-label="Project name"
+                autoFocus
+              />
+              <button
+                className="btn btn-primary"
+                type="submit"
+                disabled={!projectName.trim() || renameProject.isPending}
+              >
+                Save
+              </button>
+              <button
+                className="btn"
+                type="button"
+                disabled={renameProject.isPending}
+                onClick={() => {
+                  setProjectName(String(project.name ?? ""));
+                  setEditing(false);
+                }}
+              >
+                Cancel
+              </button>
+            </form>
+          ) : (
+            <>
+              <h2 className="display project-title">{String(project.name)}</h2>
+              <p className="kicker project-meta">
+                <span className="chip">{prettyStatus(String(project.status ?? "active"))}</span>
+                <span>
+                  {modelCount} model{modelCount === 1 ? "" : "s"}
+                </span>
+                <span>Updated {formatDate(project.updated_at)}</span>
+                {showDesc ? <span>{desc}</span> : null}
+              </p>
+            </>
+          )}
+        </div>
+        <div className="project-section-actions row">
+          {!editing && (
+            <button className="btn" type="button" onClick={() => setEditing(true)}>
+              Rename
+            </button>
+          )}
+          <select
+            value={profile}
+            onChange={(e) => setProfile(e.target.value)}
+            aria-label="Modeling kit"
+            disabled={createModel.isPending}
           >
-            Save name
+            <option value="sdl">SDL</option>
+            <option value="web-api">Web/API</option>
+            <option value="cloud">Cloud</option>
+            <option value="microservice">Services</option>
+          </select>
+          <button className="btn btn-primary" type="button" onClick={() => createModel.mutate()} disabled={createModel.isPending}>
+            New threat model
           </button>
         </div>
-        <div className="kicker">{String(project.description ?? "No description")}</div>
-      </div>
-      <div>
-        {(models.data ?? []).length === 0 && <div className="empty">No models yet. Create one to open the canvas.</div>}
-        {(models.data ?? []).map((m) => (
-          <ModelLink key={String(m.id)} projectId={id} model={m} />
-        ))}
-      </div>
-      <div className="row">
-        <select
-          value={profile}
-          onChange={(e) => setProfile(e.target.value)}
-          aria-label="Modeling kit"
-          disabled={createModel.isPending}
-        >
-          <option value="sdl">SDL</option>
-          <option value="web-api">Web/API</option>
-          <option value="cloud">Cloud</option>
-          <option value="microservice">Services</option>
-        </select>
-        <button className="btn" onClick={() => createModel.mutate()} disabled={createModel.isPending}>
-          New threat model
-        </button>
-      </div>
-    </article>
+      </header>
+
+      {models.isError && (
+        <QueryError message={(models.error as Error).message} onRetry={() => void models.refetch()} />
+      )}
+      {models.isLoading && <div className="busy">Loading models…</div>}
+      {!models.isLoading && !models.isError && modelCount === 0 && (
+        <div className="empty">No threat models yet. Create one to open the canvas.</div>
+      )}
+      {modelCount > 0 && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Model</th>
+                <th>Status</th>
+                <th>Kit</th>
+                <th>Environment</th>
+                <th>Architecture</th>
+                <th>Updated</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {(models.data ?? []).map((m) => (
+                <ModelRow key={String(m.id)} projectId={id} model={m} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 
-function ModelLink({ projectId, model }: { projectId: string; model: Record<string, unknown> }) {
+function ModelRow({ projectId, model }: { projectId: string; model: Record<string, unknown> }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const modelId = String(model.id);
@@ -200,6 +290,7 @@ function ModelLink({ projectId, model }: { projectId: string; model: Record<stri
   useEffect(() => {
     setName(String(model.name ?? ""));
   }, [model.name]);
+
   const rename = useMutation({
     mutationFn: () => client.patchModel(modelId, { name: name.trim() }),
     onSuccess: () => {
@@ -210,46 +301,66 @@ function ModelLink({ projectId, model }: { projectId: string; model: Record<stri
     },
     onError: (err: Error) => toast(err.message),
   });
+
   if (editing) {
     return (
-      <div className="model-link" style={{ gap: 8 }}>
-        <input
-          className="search"
-          style={{ flex: 1, maxWidth: 280 }}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          aria-label="Threat model name"
-          autoFocus
-        />
-        <button
-          className="btn btn-primary"
-          type="button"
-          disabled={!name.trim() || rename.isPending}
-          onClick={() => rename.mutate()}
-        >
-          Save
-        </button>
-        <button
-          className="btn"
-          type="button"
-          disabled={rename.isPending}
-          onClick={() => {
-            setName(String(model.name ?? ""));
-            setEditing(false);
-          }}
-        >
-          Cancel
-        </button>
-      </div>
+      <tr>
+        <td colSpan={7}>
+          <form
+            className="rename-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!name.trim() || rename.isPending) return;
+              rename.mutate();
+            }}
+          >
+            <input
+              className="search"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              aria-label="Threat model name"
+              autoFocus
+            />
+            <button className="btn btn-primary" type="submit" disabled={!name.trim() || rename.isPending}>
+              Save
+            </button>
+            <button
+              className="btn"
+              type="button"
+              disabled={rename.isPending}
+              onClick={() => {
+                setName(String(model.name ?? ""));
+                setEditing(false);
+              }}
+            >
+              Cancel
+            </button>
+          </form>
+        </td>
+      </tr>
     );
   }
+
+  const locked = Boolean(model.architecture_locked);
   return (
-    <div className="model-link">
-      <Link to={`/models/${modelId}`}>{String(model.name)}</Link>
-      <span className="chip">{prettyStatus(String(model.status))}</span>
-      <button className="btn" type="button" onClick={() => setEditing(true)}>
-        Rename
-      </button>
-    </div>
+    <tr>
+      <td>
+        <Link className="model-name-link" to={`/models/${modelId}`}>
+          {String(model.name)}
+        </Link>
+      </td>
+      <td>
+        <span className="chip">{prettyStatus(String(model.status))}</span>
+      </td>
+      <td>{kitLabel(model.profile)}</td>
+      <td>{prettyStatus(String(model.environment ?? "—"))}</td>
+      <td>{locked ? <span className="chip">locked</span> : <span className="muted">open</span>}</td>
+      <td className="mono">{formatDate(model.updated_at)}</td>
+      <td>
+        <button className="btn" type="button" onClick={() => setEditing(true)}>
+          Rename
+        </button>
+      </td>
+    </tr>
   );
 }
