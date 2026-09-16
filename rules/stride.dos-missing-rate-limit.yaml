@@ -1,0 +1,20 @@
+id: stride.dos-missing-rate-limit
+version: 1.0.0
+name: Missing Rate Limiting on Internet-Facing Entry
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, application, service, microservice]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.rate_limiting == false
+threat:
+  library_id: missing-rate-limit
+  severity: medium
+  stride: denial-of-service
+evidence:
+  template: "{{element.name}} is internet exposed without rate limiting."
+recommendations:
+  - control_id: rate-limiting
+tags: [stride, denial-of-service]

@@ -105,6 +105,9 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/example-api-missing-authentication.yaml"),
         include_str!("../../rules/core.unencrypted-data-flow.yaml"),
         include_str!("../../rules/stride.spoofing-unauthenticated-entry.yaml"),
+        include_str!("../../rules/stride.spoofing-unauthenticated-mesh.yaml"),
+        include_str!("../../rules/stride.repudiation-missing-audit.yaml"),
+        include_str!("../../rules/stride.dos-missing-rate-limit.yaml"),
         include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
         include_str!("../../rules/web.missing-csrf-protection.yaml"),
         include_str!("../../rules/cloud.public-data-store.yaml"),
@@ -427,5 +430,204 @@ boundaries: []
         .unwrap();
         let hits = analyze_model(&model, &[rule]).unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn missing_audit_logging_is_repudiation() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: api
+elements:
+  - id: api
+    type: process
+    name: API
+    properties: { internet_exposed: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.repudiation-missing-audit.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "repudiation");
+    }
+
+    #[test]
+    fn audit_logging_present_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: api
+elements:
+  - id: api
+    type: process
+    name: API
+    properties: { internet_exposed: true, audit_logging: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.repudiation-missing-audit.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn missing_rate_limiting_is_denial_of_service() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: api
+elements:
+  - id: api
+    type: api_endpoint
+    name: Checkout
+    properties: { internet_exposed: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.dos-missing-rate-limit.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "denial-of-service");
+    }
+
+    #[test]
+    fn rate_limiting_present_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: api
+elements:
+  - id: api
+    type: api_endpoint
+    name: Checkout
+    properties: { internet_exposed: true, rate_limiting: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.dos-missing-rate-limit.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn unauthenticated_service_mesh_is_spoofing() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: mesh
+elements:
+  - id: orders
+    type: microservice
+    name: Orders
+  - id: billing
+    type: microservice
+    name: Billing
+flows:
+  - id: flow-1
+    source_id: orders
+    target_id: billing
+    protocol: gRPC
+    authentication: { required: false }
+    encryption: { enabled: true }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.spoofing-unauthenticated-mesh.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "spoofing");
+    }
+
+    #[test]
+    fn authenticated_service_mesh_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: mesh
+elements:
+  - id: orders
+    type: microservice
+    name: Orders
+  - id: billing
+    type: microservice
+    name: Billing
+flows:
+  - id: flow-1
+    source_id: orders
+    target_id: billing
+    protocol: gRPC
+    authentication: { required: true }
+    encryption: { enabled: true }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.spoofing-unauthenticated-mesh.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn tie_rules_bind_matching_library_and_controls() {
+        let public = parse_rule(include_str!("../../rules/cloud.public-data-store.yaml")).unwrap();
+        assert_eq!(
+            public.threat.library_id.as_deref(),
+            Some("public-data-store")
+        );
+        assert_eq!(
+            public.threat.stride.as_deref(),
+            Some("information-disclosure")
+        );
+        assert!(public.recommendations.iter().any(|r| match r {
+            RuleRecommendation::Control { control_id } => control_id == "private-data-store",
+            _ => false,
+        }));
+
+        let privileged = parse_rule(include_str!(
+            "../../rules/container.privileged-workload.yaml"
+        ))
+        .unwrap();
+        assert_eq!(
+            privileged.threat.library_id.as_deref(),
+            Some("privileged-workload")
+        );
+        assert_eq!(
+            privileged.threat.stride.as_deref(),
+            Some("elevation-of-privilege")
+        );
+        assert!(privileged.recommendations.iter().any(|r| match r {
+            RuleRecommendation::Control { control_id } => control_id == "non-privileged-workload",
+            _ => false,
+        }));
+
+        let mass = parse_rule(include_str!("../../rules/api.mass-assignment.yaml")).unwrap();
+        assert_eq!(mass.threat.library_id.as_deref(), Some("mass-assignment"));
+        assert_eq!(mass.threat.stride.as_deref(), Some("tampering"));
+        assert!(mass.recommendations.iter().any(|r| match r {
+            RuleRecommendation::Control { control_id } => control_id == "allowlist-mass-assignment",
+            _ => false,
+        }));
     }
 }

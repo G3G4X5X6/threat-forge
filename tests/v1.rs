@@ -528,3 +528,61 @@ async fn architecture_infers_membership_and_boundary_crossing() {
         .unwrap();
     assert_eq!(flow["crosses_trust_boundary"], true, "{flow}");
 }
+
+#[tokio::test]
+async fn architecture_keeps_nested_boundaries_when_child_is_listed_first() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Cloud", "description": "nested zones"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Nested cloud", "environment": "production"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (status, body) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [],
+                "flows": [],
+                "boundaries": [
+                    {
+                        "id": "cluster",
+                        "name": "Cluster",
+                        "parent_id": "vpc",
+                        "position": {"x": 60, "y": 60},
+                        "size": {"width": 280, "height": 180}
+                    },
+                    {
+                        "id": "vpc",
+                        "name": "VPC",
+                        "position": {"x": 36, "y": 36},
+                        "size": {"width": 640, "height": 420}
+                    }
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let zones = body["boundaries"].as_array().unwrap();
+    assert_eq!(zones.len(), 2, "{zones:?}");
+    let cluster = zones.iter().find(|z| z["id"] == "cluster").unwrap();
+    let vpc = zones.iter().find(|z| z["id"] == "vpc").unwrap();
+    assert_eq!(cluster["parent_id"], "vpc", "{cluster}");
+    assert!(vpc["parent_id"].is_null(), "{vpc}");
+}

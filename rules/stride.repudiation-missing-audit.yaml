@@ -1,0 +1,20 @@
+id: stride.repudiation-missing-audit
+version: 1.0.0
+name: Missing Audit Logging on Internet-Facing Process
+scope:
+  primary: process
+match:
+  element_types: [process, api_endpoint, application, service, microservice]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.audit_logging == false
+threat:
+  library_id: missing-audit
+  severity: medium
+  stride: repudiation
+evidence:
+  template: "{{element.name}} is internet exposed without audit logging."
+recommendations:
+  - control_id: audit-logging
+tags: [stride, repudiation]

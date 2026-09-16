@@ -10,11 +10,11 @@ conditions:
   all:
     - expr: element.public == true
 threat:
-  library_id: missing-encryption
+  library_id: public-data-store
   severity: high
   stride: information-disclosure
 evidence:
   template: "{{element.name}} is marked public and can be reached without a trust boundary control."
 recommendations:
-  - control_id: encrypt-in-transit
+  - control_id: private-data-store
 tags: [cloud, storage]

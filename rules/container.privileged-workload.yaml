@@ -9,11 +9,11 @@ conditions:
   all:
     - expr: element.privileged == true
 threat:
-  library_id: spoofing-entry
+  library_id: privileged-workload
   severity: high
   stride: elevation-of-privilege
 evidence:
   template: "{{element.name}} runs as a privileged workload."
 recommendations:
-  - control_id: authentication-required
+  - control_id: non-privileged-workload
 tags: [container, kubernetes]

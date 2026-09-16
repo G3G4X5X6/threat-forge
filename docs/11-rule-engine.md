@@ -34,7 +34,9 @@ Configurable maximum depth; default 3. No arbitrary database access from CEL. Co
 Manual, save, publish, scheduled, API and CLI triggers are configurable by Analysis Policy.
 
 ## Rule packs
-Core, Web, API, Cloud, Container and STRIDE. Packs support inheritance/override; rule execution uses priority/order rather than complex dependency graphs.
+Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, and denial of service when rate limiting is missing on internet-facing processes.
+
+Cloud, Container and API packs bind public stores, privileged workloads, and mass assignment to matching library items and controls so accepted candidates keep Threat / Control identity.
 
 ## Lifecycle
 Draft → Testing → Review → Published → Deprecated → Archived. Published versions are immutable.

@@ -218,6 +218,8 @@ impl CanonicalElement {
             "privileged": self.properties.get("privileged").cloned().unwrap_or(Value::Bool(false)),
             "csrf_protection": self.properties.get("csrf_protection").cloned().unwrap_or(Value::Bool(true)),
             "mass_assignment": self.properties.get("mass_assignment").cloned().unwrap_or(Value::Bool(false)),
+            "audit_logging": self.properties.get("audit_logging").cloned().unwrap_or(Value::Bool(false)),
+            "rate_limiting": self.properties.get("rate_limiting").cloned().unwrap_or(Value::Bool(false)),
             "authentication": self.properties.get("authentication").cloned().unwrap_or(json!({})),
             "encryption": self.properties.get("encryption").cloned().unwrap_or(json!({})),
             "properties": self.properties,

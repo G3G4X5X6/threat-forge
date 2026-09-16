@@ -361,6 +361,13 @@ a { color: var(--patina); text-underline-offset: 3px; }
   height: 1px;
   background: var(--ink);
 }
+.palette-method {
+  margin: 0;
+  padding: 0 2px 4px;
+  color: var(--mute);
+  font-size: 12px;
+  line-height: 1.35;
+}
 .canvas-stage {
   position: relative;
   min-height: 0;
@@ -484,14 +491,30 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 .chip-error { border-color: var(--oxide); color: var(--oxide); }
 .chip-warning { border-color: var(--lamp); color: var(--lamp); }
-.boundary-node {
+.react-flow__node-boundary {
+  pointer-events: none;
+}
+.react-flow__node-boundary .boundary-node,
+.react-flow__node-boundary .react-flow__resize-control {
+  pointer-events: auto;
+}
+.boundary-fill {
+  position: absolute;
+  inset: 0;
   background: rgba(29, 88, 92, 0.06);
   border: 1.5px dashed var(--patina);
+  pointer-events: none;
+}
+.boundary-node {
+  position: relative;
+  display: inline-block;
+  background: var(--sheet);
+  border: 1px solid var(--patina);
   color: var(--patina);
   font-family: "Source Serif 4", Georgia, serif;
-  padding: 8px 10px;
-  width: 100%;
-  height: 100%;
+  padding: 4px 8px;
+  width: auto;
+  height: auto;
 }
 .check {
   display: flex;
@@ -511,6 +534,55 @@ a { color: var(--patina); text-underline-offset: 3px; }
   text-align: left;
   width: 100%;
 }
+.stride-board {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+}
+.stride-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1px;
+  background: var(--ink);
+  border: 1px solid var(--ink);
+}
+.stride-cell {
+  display: grid;
+  gap: 1px;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--sheet);
+  border: 0;
+  text-align: left;
+  color: var(--mute);
+  font: inherit;
+}
+.stride-cell[data-hit="true"] {
+  color: var(--ink);
+}
+.stride-letter {
+  font-family: "Source Serif 4", Georgia, serif;
+  font-size: 20px;
+  line-height: 1;
+  color: inherit;
+}
+.stride-strip {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+  font-family: "Source Serif 4", Georgia, serif;
+  font-size: 12px;
+  line-height: 1;
+}
+.stride-strip span {
+  color: var(--mute);
+  opacity: 0.45;
+}
+.stride-strip span[data-hit="true"] {
+  color: var(--oxide);
+  opacity: 1;
+  font-weight: 650;
+}
 .palette .btn[aria-pressed="true"] {
   background: rgba(29, 88, 92, 0.12);
   color: var(--patina);
@@ -523,6 +595,9 @@ a { color: var(--patina); text-underline-offset: 3px; }
 }
 .canvas-wrap[data-tool="connect"] .react-flow__pane {
   cursor: crosshair;
+}
+.canvas-wrap[data-tool="pan"] .react-flow__pane {
+  cursor: grab;
 }
 .react-flow__minimap {
   background: var(--sheet);

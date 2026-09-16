@@ -1,0 +1,21 @@
+id: stride.spoofing-unauthenticated-mesh
+version: 1.0.0
+name: Unauthenticated Service-to-Service Call
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: source.type == "microservice" || source.type == "service"
+    - expr: target.type == "microservice" || target.type == "service"
+    - expr: flow.authentication.required == false
+threat:
+  library_id: spoofing-entry
+  severity: high
+  stride: spoofing
+evidence:
+  template: "Unauthenticated {{flow.protocol}} call {{flow.id}} between services."
+recommendations:
+  - control_id: authentication-required
+tags: [stride, spoofing, microservice]

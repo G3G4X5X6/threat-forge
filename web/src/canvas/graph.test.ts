@@ -4,6 +4,8 @@ import {
   applyBoundaryDelta,
   applyFlagToElements,
   applyLayout,
+  boundaryDepth,
+  clickConnect,
   draftFlow,
   flowCrossesTrustBoundary,
   isElementPair,
@@ -13,11 +15,20 @@ import {
   linkedRecordsFor,
   membershipsFromGeometry,
   nestedParentId,
+  nextStrideStep,
   overlayByElement,
+  placeNestedZone,
+  placeStampInZone,
+  projectBoundaries,
   readFlag,
   removeByIds,
   riskHeatByElement,
+  ruleFlagsFor,
   stampDefaults,
+  strideCoverage,
+  stridePrompt,
+  strideWalk,
+  unionRuleFlags,
 } from "./graph";
 
 const production = { id: "prod", x: 220, y: 48, width: 520, height: 280 };
@@ -110,6 +121,29 @@ describe("canvas architecture projection", () => {
     expect(write.boundaries[0]?.member_ids).toEqual(["api"]);
   });
 
+  it("keeps canonical trust zones when the graph projection has not mounted them yet", () => {
+    const current = [
+      { id: "prod", name: "Production", parent_id: null as string | null, x: 220, y: 48, width: 520, height: 280 },
+    ];
+    expect(projectBoundaries([], current).map((b) => b.id)).toEqual(["prod"]);
+    const vpc = projectBoundaries(
+      [{ id: "vpc", name: "VPC", x: 40, y: 40, width: 640, height: 420 }],
+      current,
+    );
+    expect(vpc.map((b) => b.id)).toEqual(["vpc"]);
+    expect(projectBoundaries([], current, { allowEmpty: true })).toEqual([]);
+  });
+
+  it("stacks a nested cluster above its parent VPC", () => {
+    expect(
+      boundaryDepth("cluster", [
+        { id: "vpc", parent_id: null },
+        { id: "cluster", parent_id: "vpc" },
+      ]),
+    ).toBe(1);
+    expect(boundaryDepth("vpc", [{ id: "vpc", parent_id: null }])).toBe(0);
+  });
+
   it("links candidates, threats, scenarios, risks, and controls to an affected element", () => {
     const linked = linkedRecordsFor("api", {
       candidates: [
@@ -158,11 +192,26 @@ describe("canvas architecture projection", () => {
       internet_exposed: true,
       authentication: { required: false },
       mass_assignment: false,
+      audit_logging: false,
+      rate_limiting: false,
     });
-    expect(JSON.parse(stampDefaults("microservice"))).toMatchObject({ privileged: false });
+    expect(JSON.parse(stampDefaults("process"))).toMatchObject({
+      authentication: { required: false },
+      audit_logging: false,
+      rate_limiting: false,
+      privileged: false,
+      mass_assignment: false,
+    });
+    expect(JSON.parse(stampDefaults("microservice"))).toMatchObject({
+      privileged: false,
+      audit_logging: false,
+      rate_limiting: false,
+    });
     expect(JSON.parse(stampDefaults("application"))).toMatchObject({
       internet_exposed: true,
       csrf_protection: true,
+      audit_logging: false,
+      rate_limiting: false,
     });
   });
 
@@ -185,6 +234,28 @@ describe("canvas architecture projection", () => {
     expect(prod!.x + prod!.width).toBeGreaterThanOrEqual(byId.db.x + 180);
   });
 
+  it("arranges a cluster inside its parent VPC instead of stacking the same box", () => {
+    const laid = layoutGraph(
+      [{ id: "api", type: "process" }],
+      [
+        { id: "vpc", parent_id: null },
+        { id: "cluster", parent_id: "vpc" },
+      ],
+      [
+        { boundary_id: "vpc", element_id: "api" },
+        { boundary_id: "cluster", element_id: "api" },
+      ],
+    );
+    const vpc = laid.boundaries.find((b) => b.id === "vpc")!;
+    const cluster = laid.boundaries.find((b) => b.id === "cluster")!;
+    expect(cluster.x).toBeGreaterThan(vpc.x);
+    expect(cluster.y).toBeGreaterThan(vpc.y);
+    expect(cluster.x + cluster.width).toBeLessThan(vpc.x + vpc.width);
+    expect(cluster.y + cluster.height).toBeLessThan(vpc.y + vpc.height);
+    expect(vpc.width).toBeGreaterThan(cluster.width);
+    expect(vpc.height).toBeGreaterThan(cluster.height);
+  });
+
   it("drafts a one-way HTTPS flow with encryption on and authentication off", () => {
     expect(draftFlow("internet", "api")).toEqual({
       source_id: "internet",
@@ -202,11 +273,39 @@ describe("canvas architecture projection", () => {
     expect(draftFlow("internet", "edge", "external_entity", "api_endpoint").protocol).toBe("HTTPS");
   });
 
+  it("click-to-connect drafts a gRPC flow after a source then a target microservice", () => {
+    const kinds = { orders: "microservice", billing: "microservice" };
+    expect(clickConnect(null, "orders", kinds)).toEqual({ pending: "orders" });
+    const done = clickConnect("orders", "billing", kinds);
+    expect(done.pending).toBeNull();
+    expect(done.flow?.protocol).toBe("gRPC");
+    expect(done.flow?.source_id).toBe("orders");
+    expect(done.flow?.target_id).toBe("billing");
+    expect(done.flow?.authentication_json).toBe('{"required":false}');
+    expect(clickConnect("orders", "orders", kinds)).toEqual({ pending: "orders" });
+  });
+
   it("exposes SDL, Web/API, Cloud, and Services stamp kits", () => {
     expect(kitOf("sdl").stamps.map((stamp) => stamp.type)).toEqual(["external_entity", "process", "data_store"]);
+    expect(kitOf("sdl").method).toMatch(/STRIDE/i);
     expect(kitOf("web-api").stamps.map((stamp) => stamp.type)).toContain("api_endpoint");
+    expect(kitOf("web-api").method).toMatch(/API/i);
     expect(kitOf("cloud").zones.map((zone) => zone.label)).toEqual(["VPC", "Cluster"]);
+    expect(kitOf("cloud").method).toMatch(/VPC/i);
     expect(kitOf("microservice").stamps.map((stamp) => stamp.type)).toContain("microservice");
+    expect(kitOf("microservice").method).toMatch(/gateway/i);
+  });
+
+  it("exposes STRIDE T/I/E rule flags on store, process, API, and workload types", () => {
+    expect(ruleFlagsFor("data_store").map((flag) => flag.label)).toContain("Public store");
+    expect(ruleFlagsFor("microservice").map((flag) => flag.label)).toContain("Privileged workload");
+    expect(ruleFlagsFor("process").map((flag) => flag.label)).toEqual(
+      expect.arrayContaining(["Privileged workload", "Mass assignment"]),
+    );
+    expect(ruleFlagsFor("api_endpoint").map((flag) => flag.label)).toContain("Mass assignment");
+    expect(unionRuleFlags(["data_store", "microservice"]).map((flag) => flag.label)).toEqual(
+      expect.arrayContaining(["Public store", "Privileged workload"]),
+    );
   });
 
   it("applies a rule flag across selected components", () => {
@@ -299,5 +398,160 @@ describe("canvas architecture projection", () => {
     expect(byId.get("api")).toMatchObject({ count: 2, level: "error" });
     expect(byId.get("flow-1")).toMatchObject({ count: 1, level: "error" });
     expect(byId.has("db")).toBe(false);
+  });
+
+  it("projects STRIDE coverage from threats and candidate explanations onto an affected component", () => {
+    const buckets = strideCoverage("api", {
+      candidates: [
+        {
+          id: "c1",
+          title: "Unauthenticated entry",
+          status: "candidate",
+          severity: "high",
+          affected_element_ids_json: '["api"]',
+          explanation_json: '{"stride":"spoofing"}',
+        },
+        {
+          id: "c2",
+          title: "Rejected spoof",
+          status: "rejected",
+          severity: "high",
+          affected_element_ids_json: '["api"]',
+          explanation_json: '{"stride":"spoofing"}',
+        },
+      ],
+      threats: [
+        {
+          id: "t1",
+          title: "Unencrypted flow",
+          status: "open",
+          stride: "Information Disclosure",
+          affected_element_ids_json: '["api"]',
+        },
+        {
+          id: "t2",
+          title: "Closed tampering",
+          status: "closed",
+          stride: "tampering",
+          affected_element_ids_json: '["api"]',
+        },
+      ],
+      scenarios: [],
+      risks: [],
+      controls: [],
+    });
+    expect(buckets.map((row) => row.id)).toEqual([
+      "spoofing",
+      "tampering",
+      "repudiation",
+      "information-disclosure",
+      "denial-of-service",
+      "elevation-of-privilege",
+    ]);
+    expect(buckets.find((row) => row.id === "spoofing")).toMatchObject({
+      letter: "S",
+      count: 1,
+      record: { kind: "candidate", id: "c1" },
+    });
+    expect(buckets.find((row) => row.id === "information-disclosure")).toMatchObject({
+      letter: "I",
+      count: 1,
+      record: { kind: "threat", id: "t1" },
+    });
+    expect(buckets.find((row) => row.id === "tampering")?.count).toBe(0);
+    expect(buckets.find((row) => row.id === "repudiation")?.record).toBeUndefined();
+  });
+
+  it("walks processes left-to-right and advances to the next STRIDE gap", () => {
+    const catalog = {
+      candidates: [
+        {
+          id: "c1",
+          title: "Unauthenticated entry",
+          status: "candidate",
+          severity: "high",
+          affected_element_ids_json: '["api"]',
+          explanation_json: '{"stride":"spoofing"}',
+        },
+      ],
+      threats: [],
+      scenarios: [],
+      risks: [],
+      controls: [],
+    };
+    const walk = strideWalk(
+      [
+        { id: "internet", type: "external_entity", position_x: 48 },
+        { id: "db", type: "data_store", position_x: 520 },
+        { id: "api", type: "process", position_x: 280 },
+      ],
+      catalog,
+    );
+    expect(walk.map((step) => step.id)).toEqual(["api", "db"]);
+    expect(walk[0]?.uncovered).not.toContain("spoofing");
+    expect(walk[0]?.uncovered).toContain("tampering");
+    expect(nextStrideStep(null, walk)?.id).toBe("api");
+    expect(nextStrideStep("api", walk)?.id).toBe("db");
+    expect(nextStrideStep("db", walk)?.id).toBe("api");
+    expect(stridePrompt("tampering")).toMatch(/store|rewrite/i);
+  });
+
+  it("nests a cluster inside the smallest VPC that can hold it", () => {
+    const pos = placeNestedZone(
+      [{ id: "vpc", x: 40, y: 40, width: 640, height: 420 }],
+      { width: 420, height: 260 },
+    );
+    expect(pos.x).toBeGreaterThanOrEqual(40);
+    expect(pos.y).toBeGreaterThanOrEqual(40);
+    expect(pos.x + 420).toBeLessThanOrEqual(40 + 640);
+    expect(pos.y + 260).toBeLessThanOrEqual(40 + 420);
+  });
+
+  it("offsets a second nested zone so two clusters do not share the same origin", () => {
+    const vpc = { id: "vpc", x: 40, y: 40, width: 640, height: 420 };
+    const first = placeNestedZone([vpc], { width: 200, height: 160 });
+    const second = placeNestedZone(
+      [vpc, { id: "c1", ...first, width: 200, height: 160 }],
+      { width: 200, height: 160 },
+      [{ id: "c1", ...first, width: 200, height: 160 }],
+    );
+    expect(second.x !== first.x || second.y !== first.y).toBe(true);
+    expect(second.x).toBeGreaterThanOrEqual(40);
+    expect(second.y).toBeGreaterThanOrEqual(40);
+    expect(second.x + 200).toBeLessThanOrEqual(40 + 640);
+    expect(second.y + 160).toBeLessThanOrEqual(40 + 420);
+  });
+
+  it("stamps a workload inside the selected trust zone", () => {
+    const pos = placeStampInZone(
+      [
+        { id: "vpc", x: 40, y: 40, width: 640, height: 420 },
+        { id: "mesh", x: 400, y: 80, width: 260, height: 200 },
+      ],
+      "mesh",
+      { width: 180, height: 72 },
+    );
+    expect(pos.x).toBeGreaterThanOrEqual(400);
+    expect(pos.y).toBeGreaterThanOrEqual(80);
+    expect(pos.x + 180).toBeLessThanOrEqual(400 + 260);
+    expect(pos.y + 72).toBeLessThanOrEqual(80 + 200);
+  });
+
+  it("offsets a second stamp so two workloads do not share the same origin", () => {
+    const zone = { id: "mesh", x: 40, y: 40, width: 560, height: 320 };
+    const first = placeStampInZone([zone], "mesh", { width: 180, height: 72 });
+    const second = placeStampInZone([zone], "mesh", { width: 180, height: 72 }, [
+      { ...first, width: 180, height: 72 },
+    ]);
+    expect(second.x !== first.x || second.y !== first.y).toBe(true);
+    expect(second.x).toBeGreaterThanOrEqual(40);
+    expect(second.y).toBeGreaterThanOrEqual(40);
+    expect(second.x + 180).toBeLessThanOrEqual(40 + 560);
+    expect(second.y + 72).toBeLessThanOrEqual(40 + 320);
+    const openFirst = placeStampInZone([], null, { width: 180, height: 72 });
+    const openSecond = placeStampInZone([], null, { width: 180, height: 72 }, [
+      { ...openFirst, width: 180, height: 72 },
+    ]);
+    expect(openSecond.x !== openFirst.x || openSecond.y !== openFirst.y).toBe(true);
   });
 });

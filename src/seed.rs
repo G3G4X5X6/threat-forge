@@ -170,6 +170,18 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "elevation-of-privilege",
         ),
         ("mass-assignment", "Mass Assignment", "medium", "tampering"),
+        (
+            "missing-audit",
+            "Missing Audit Logging",
+            "medium",
+            "repudiation",
+        ),
+        (
+            "missing-rate-limit",
+            "Missing Rate Limiting",
+            "medium",
+            "denial-of-service",
+        ),
     ];
     for (library_id, name, severity, stride) in library {
         sqlx::query(
@@ -216,6 +228,16 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "allowlist-mass-assignment",
             "Allowlist Mass Assignment",
             "Bind only an explicit allowlist of request fields onto domain objects.",
+        ),
+        (
+            "audit-logging",
+            "Audit Logging",
+            "Record authenticated actor, action, and object for security-relevant events.",
+        ),
+        (
+            "rate-limiting",
+            "Rate Limiting",
+            "Bound unauthenticated and authenticated request rates at internet-facing entry points.",
         ),
     ];
     for (control_id, name, description) in controls {

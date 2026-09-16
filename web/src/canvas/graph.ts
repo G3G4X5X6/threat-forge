@@ -51,6 +51,158 @@ export function nestedParentId(boundary: Rect, others: Rect[]): string | null {
   return parents[0]?.id ?? null;
 }
 
+export function boundaryDepth(
+  id: string,
+  boundaries: Array<{ id: string; parent_id?: string | null }>,
+): number {
+  const byId = new Map(boundaries.map((boundary) => [boundary.id, boundary]));
+  const seen = new Set<string>();
+  let depth = 0;
+  let current = byId.get(id);
+  while (current?.parent_id && !seen.has(current.id)) {
+    seen.add(current.id);
+    depth += 1;
+    current = byId.get(current.parent_id);
+  }
+  return depth;
+}
+
+export type ProjectedBoundary = {
+  id: string;
+  name: string;
+  parent_id: string | null;
+  position_x: number;
+  position_y: number;
+  width: number;
+  height: number;
+};
+
+export function projectBoundaries(
+  graph: Array<{ id: string; name: string; x: number; y: number; width: number; height: number }>,
+  current: Array<{
+    id: string;
+    name: string;
+    parent_id?: string | null;
+    position_x?: number;
+    position_y?: number;
+    width?: number;
+    height?: number;
+    x?: number;
+    y?: number;
+  }>,
+  options?: { allowEmpty?: boolean },
+): ProjectedBoundary[] {
+  if (graph.length === 0) {
+    if (options?.allowEmpty) return [];
+    return current.map((boundary) => ({
+      id: boundary.id,
+      name: boundary.name,
+      parent_id: boundary.parent_id ?? null,
+      position_x: boundary.position_x ?? boundary.x ?? 0,
+      position_y: boundary.position_y ?? boundary.y ?? 0,
+      width: boundary.width ?? 480,
+      height: boundary.height ?? 280,
+    }));
+  }
+  const rects = graph.map((zone) => ({
+    id: zone.id,
+    x: zone.x,
+    y: zone.y,
+    width: zone.width,
+    height: zone.height,
+  }));
+  return graph.map((zone) => {
+    const prev = current.find((boundary) => boundary.id === zone.id);
+    const rect = { id: zone.id, x: zone.x, y: zone.y, width: zone.width, height: zone.height };
+    return {
+      id: zone.id,
+      name: zone.name || prev?.name || "Trust boundary",
+      parent_id: nestedParentId(rect, rects),
+      position_x: zone.x,
+      position_y: zone.y,
+      width: zone.width,
+      height: zone.height,
+    };
+  });
+}
+
+const ZONE_PAD = 24;
+
+export function placeNestedZone(
+  parents: Array<{ id: string; x: number; y: number; width: number; height: number }>,
+  child: { width: number; height: number },
+  occupied: Array<{ id?: string; x: number; y: number; width: number; height: number }> = [],
+): { x: number; y: number } {
+  if (parents.length === 0) return { x: 36, y: 36 };
+  const area = (r: { width: number; height: number }) => r.width * r.height;
+  const fits = parents
+    .filter((parent) => parent.width >= child.width + ZONE_PAD * 2 && parent.height >= child.height + ZONE_PAD * 2)
+    .sort((a, b) => area(a) - area(b));
+  const host = fits[0] ?? [...parents].sort((a, b) => area(b) - area(a))[0];
+  if (!host) return { x: 36, y: 36 };
+  const originX = fits[0] ? host.x + ZONE_PAD : host.x + 28;
+  const originY = fits[0] ? host.y + ZONE_PAD : host.y + 28;
+  const maxX = host.x + Math.max(0, host.width - child.width - ZONE_PAD);
+  const maxY = host.y + Math.max(0, host.height - child.height - ZONE_PAD);
+  const siblings = occupied.filter((rect) => rect.id !== host.id);
+  const overlaps = (x: number, y: number) =>
+    siblings.some(
+      (rect) =>
+        x < rect.x + rect.width &&
+        x + child.width > rect.x &&
+        y < rect.y + rect.height &&
+        y + child.height > rect.y,
+    );
+  let x = originX;
+  let y = originY;
+  const step = 36;
+  for (let i = 0; i < 48 && overlaps(x, y); i += 1) {
+    x += step;
+    if (x > maxX) {
+      x = originX;
+      y = Math.min(y + step, maxY);
+    }
+  }
+  return { x, y };
+}
+
+export function placeStampInZone(
+  zones: Array<{ id: string; x: number; y: number; width: number; height: number }>,
+  preferredId: string | null | undefined,
+  size: { width: number; height: number },
+  occupied: Array<{ x: number; y: number; width: number; height: number }> = [],
+): { x: number; y: number } {
+  const preferred = preferredId ? zones.find((zone) => zone.id === preferredId) : undefined;
+  const host = preferred ?? [...zones].sort((a, b) => b.width * b.height - a.width * a.height)[0];
+  const originX = host
+    ? Math.min(host.x + ZONE_PAD, host.x + Math.max(0, host.width - size.width - ZONE_PAD))
+    : 80;
+  const originY = host
+    ? Math.min(host.y + ZONE_PAD + 28, host.y + Math.max(0, host.height - size.height - ZONE_PAD))
+    : 90;
+  const maxX = host ? host.x + Math.max(0, host.width - size.width - ZONE_PAD) : originX + 720;
+  const maxY = host ? host.y + Math.max(0, host.height - size.height - ZONE_PAD) : originY + 480;
+  const overlaps = (x: number, y: number) =>
+    occupied.some(
+      (rect) =>
+        x < rect.x + rect.width &&
+        x + size.width > rect.x &&
+        y < rect.y + rect.height &&
+        y + size.height > rect.y,
+    );
+  let x = originX;
+  let y = originY;
+  const step = 36;
+  for (let i = 0; i < 48 && overlaps(x, y); i += 1) {
+    x += step;
+    if (x > maxX) {
+      x = originX;
+      y = Math.min(y + step, maxY);
+    }
+  }
+  return { x, y };
+}
+
 export function flowCrossesTrustBoundary(
   sourceId: string,
   targetId: string,
@@ -179,12 +331,154 @@ export type DomainCatalog = {
     status: string;
     severity: string;
     affected_element_ids_json: string;
+    explanation_json?: string;
   }>;
   threats: Array<Record<string, unknown>>;
   scenarios: Array<Record<string, unknown>>;
   risks: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
 };
+
+export const STRIDE_CATEGORIES = [
+  { id: "spoofing", letter: "S", label: "Spoofing" },
+  { id: "tampering", letter: "T", label: "Tampering" },
+  { id: "repudiation", letter: "R", label: "Repudiation" },
+  { id: "information-disclosure", letter: "I", label: "Information disclosure" },
+  { id: "denial-of-service", letter: "D", label: "Denial of service" },
+  { id: "elevation-of-privilege", letter: "E", label: "Elevation of privilege" },
+] as const;
+
+export type StrideBucket = {
+  id: string;
+  letter: string;
+  label: string;
+  count: number;
+  record?: LinkedRecord;
+};
+
+const STRIDE_ALIASES: Record<string, string> = {
+  spoofing: "spoofing",
+  tampering: "tampering",
+  repudiation: "repudiation",
+  "information-disclosure": "information-disclosure",
+  "information disclosure": "information-disclosure",
+  "info-disclosure": "information-disclosure",
+  "denial-of-service": "denial-of-service",
+  "denial of service": "denial-of-service",
+  dos: "denial-of-service",
+  "elevation-of-privilege": "elevation-of-privilege",
+  "elevation of privilege": "elevation-of-privilege",
+  eop: "elevation-of-privilege",
+};
+
+const INACTIVE_STRIDE = new Set(["closed", "rejected", "suppressed", "discarded"]);
+
+function normalizeStride(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const key = raw.trim().toLowerCase().replaceAll("_", "-");
+  return STRIDE_ALIASES[key] ?? null;
+}
+
+function strideOfCandidate(row: DomainCatalog["candidates"][number]): string | null {
+  try {
+    const parsed = JSON.parse(row.explanation_json ?? "{}") as { stride?: unknown };
+    return normalizeStride(parsed.stride);
+  } catch {
+    return null;
+  }
+}
+
+export function strideCoverage(subjectId: string, catalog: DomainCatalog): StrideBucket[] {
+  const hits: Array<{ category: string; record: LinkedRecord }> = [];
+  for (const row of catalog.candidates) {
+    if (INACTIVE_STRIDE.has(row.status)) continue;
+    if (!parseAffectedIds(row.affected_element_ids_json).includes(subjectId)) continue;
+    const category = strideOfCandidate(row);
+    if (!category) continue;
+    hits.push({
+      category,
+      record: {
+        kind: "candidate",
+        id: row.id,
+        title: row.title,
+        status: row.status,
+        severity: row.severity,
+        tab: "candidates",
+      },
+    });
+  }
+  for (const row of catalog.threats) {
+    const status = String(row.status ?? "");
+    if (INACTIVE_STRIDE.has(status)) continue;
+    if (!parseAffectedIds(String(row.affected_element_ids_json ?? "[]")).includes(subjectId)) continue;
+    const category = normalizeStride(row.stride);
+    if (!category) continue;
+    hits.push({
+      category,
+      record: {
+        kind: "threat",
+        id: String(row.id),
+        title: String(row.title ?? row.id),
+        status,
+        severity: String(row.severity ?? ""),
+        tab: "threats",
+      },
+    });
+  }
+  return STRIDE_CATEGORIES.map((category) => {
+    const matching = hits.filter((hit) => hit.category === category.id);
+    const record = matching.find((hit) => hit.record.kind === "threat")?.record ?? matching[0]?.record;
+    return { id: category.id, letter: category.letter, label: category.label, count: matching.length, record };
+  });
+}
+
+const STRIDE_SUBJECTS = new Set([
+  "process",
+  "api_endpoint",
+  "application",
+  "service",
+  "microservice",
+  "data_store",
+  "queue",
+]);
+
+export type StrideStep = { id: string; uncovered: string[] };
+
+export function strideWalk(
+  elements: Array<{ id: string; type: string; position_x?: number }>,
+  catalog: DomainCatalog,
+): StrideStep[] {
+  return elements
+    .filter((el) => STRIDE_SUBJECTS.has(el.type))
+    .sort((a, b) => (a.position_x ?? 0) - (b.position_x ?? 0) || a.id.localeCompare(b.id))
+    .map((el) => ({
+      id: el.id,
+      uncovered: strideCoverage(el.id, catalog)
+        .filter((bucket) => bucket.count === 0)
+        .map((bucket) => bucket.id),
+    }));
+}
+
+export function nextStrideStep(currentId: string | null, walk: StrideStep[]): StrideStep | null {
+  if (walk.length === 0) return null;
+  const gapped = walk.filter((step) => step.uncovered.length > 0);
+  const queue = gapped.length > 0 ? gapped : walk;
+  const idx = queue.findIndex((step) => step.id === currentId);
+  return queue[(idx + 1) % queue.length] ?? queue[0] ?? null;
+}
+
+const STRIDE_PROMPTS: Record<string, string> = {
+  spoofing: "Who can pretend to be this caller? Check authentication on inbound flows.",
+  tampering: "What can an inbound caller rewrite? Check stores and mass assignment.",
+  repudiation: "Would you know who did this? Check audit logging.",
+  "information-disclosure": "What leaves this trust zone in cleartext? Check encryption on crossing flows.",
+  "denial-of-service": "What happens if this entry is flooded? Check rate limiting.",
+  "elevation-of-privilege": "What extra authority does this workload have? Check privileged containers.",
+};
+
+export function stridePrompt(categoryId: string): string {
+  return STRIDE_PROMPTS[categoryId] ?? "No finding yet. Analyze after you set the rule flags.";
+}
 
 export function linkedRecordsFor(subjectId: string, catalog: DomainCatalog): LinkedRecord[] {
   const candidateHits = catalog.candidates.filter((row) => parseAffectedIds(row.affected_element_ids_json).includes(subjectId));
@@ -272,21 +566,72 @@ export function stampDefaults(type: string): string {
       internet_exposed: true,
       authentication: { required: false },
       mass_assignment: false,
+      audit_logging: false,
+      rate_limiting: false,
     });
   }
   if (type === "application") {
-    return JSON.stringify({ internet_exposed: true, csrf_protection: true });
+    return JSON.stringify({
+      internet_exposed: true,
+      csrf_protection: true,
+      audit_logging: false,
+      rate_limiting: false,
+    });
   }
   if (type === "microservice") {
-    return JSON.stringify({ privileged: false });
+    return JSON.stringify({ privileged: false, audit_logging: false, rate_limiting: false });
   }
   if (type === "data_store") {
     return JSON.stringify({ public: false });
   }
   if (type === "process" || type === "service") {
-    return JSON.stringify({ authentication: { required: false } });
+    return JSON.stringify({
+      authentication: { required: false },
+      audit_logging: false,
+      rate_limiting: false,
+      privileged: false,
+      mass_assignment: false,
+    });
   }
   return "{}";
+}
+
+export type RuleFlag = { path: string[]; label: string; fallback?: boolean };
+
+export function ruleFlagsFor(type: string): RuleFlag[] {
+  const flags: RuleFlag[] = [
+    { path: ["internet_exposed"], label: "Internet exposed" },
+    { path: ["authentication", "required"], label: "Authentication required" },
+  ];
+  if (type !== "external_entity" && type !== "data_store" && type !== "queue") {
+    flags.push(
+      { path: ["audit_logging"], label: "Audit logging" },
+      { path: ["rate_limiting"], label: "Rate limiting" },
+    );
+  }
+  if (type === "data_store") flags.push({ path: ["public"], label: "Public store" });
+  if (type === "microservice" || type === "service" || type === "process") {
+    flags.push({ path: ["privileged"], label: "Privileged workload" });
+  }
+  if (type === "application") flags.push({ path: ["csrf_protection"], label: "CSRF protection", fallback: true });
+  if (type === "api_endpoint" || type === "process" || type === "service") {
+    flags.push({ path: ["mass_assignment"], label: "Mass assignment" });
+  }
+  return flags;
+}
+
+export function unionRuleFlags(types: string[]): RuleFlag[] {
+  const seen = new Set<string>();
+  const out: RuleFlag[] = [];
+  for (const type of types) {
+    for (const flag of ruleFlagsFor(type)) {
+      const key = flag.path.join(".");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(flag);
+    }
+  }
+  return out;
 }
 
 const LAYOUT_X = [48, 280, 520];
@@ -303,7 +648,7 @@ function columnFor(type: string): number {
 
 export function layoutGraph(
   elements: Array<{ id: string; type: string; width?: number; height?: number }>,
-  boundaries: Array<{ id: string }>,
+  boundaries: Array<{ id: string; parent_id?: string | null }>,
   memberships: Membership[],
 ): {
   elements: Array<{ id: string; x: number; y: number }>;
@@ -324,20 +669,40 @@ export function layoutGraph(
     };
   });
   const byId = new Map(placed.map((el) => [el.id, el]));
-  const laidBoundaries = boundaries.map((boundary) => {
+  type Box = { id: string; x: number; y: number; width: number; height: number };
+  const wrap = (rects: Array<{ x: number; y: number; width: number; height: number }>, pad: number) => {
+    if (rects.length === 0) {
+      return { x: LAYOUT_X[1] - LAYOUT_PAD, y: LAYOUT_Y - LAYOUT_PAD, width: 480, height: 280 };
+    }
+    const left = Math.min(...rects.map((rect) => rect.x)) - pad;
+    const top = Math.min(...rects.map((rect) => rect.y)) - pad;
+    const right = Math.max(...rects.map((rect) => rect.x + rect.width)) + pad;
+    const bottom = Math.max(...rects.map((rect) => rect.y + rect.height)) + pad;
+    return { x: left, y: top, width: right - left, height: bottom - top };
+  };
+  const memo = new Map<string, Box>();
+  const visiting = new Set<string>();
+  const layoutBoundary = (id: string): Box => {
+    const cached = memo.get(id);
+    if (cached) return cached;
+    if (visiting.has(id)) {
+      const fallback = { id, ...wrap([], LAYOUT_PAD) };
+      memo.set(id, fallback);
+      return fallback;
+    }
+    visiting.add(id);
+    const children = boundaries.filter((boundary) => boundary.parent_id === id);
+    const childRects = children.map((child) => layoutBoundary(child.id));
     const members = memberships
-      .filter((m) => m.boundary_id === boundary.id)
+      .filter((m) => m.boundary_id === id)
       .map((m) => byId.get(m.element_id))
       .filter((el): el is (typeof placed)[number] => Boolean(el));
-    if (members.length === 0) {
-      return { id: boundary.id, x: LAYOUT_X[1] - LAYOUT_PAD, y: LAYOUT_Y - LAYOUT_PAD, width: 480, height: 280 };
-    }
-    const left = Math.min(...members.map((el) => el.x)) - LAYOUT_PAD;
-    const top = Math.min(...members.map((el) => el.y)) - LAYOUT_PAD;
-    const right = Math.max(...members.map((el) => el.x + el.width)) + LAYOUT_PAD;
-    const bottom = Math.max(...members.map((el) => el.y + el.height)) + LAYOUT_PAD;
-    return { id: boundary.id, x: left, y: top, width: right - left, height: bottom - top };
-  });
+    const box = { id, ...wrap([...members, ...childRects], LAYOUT_PAD) };
+    memo.set(id, box);
+    visiting.delete(id);
+    return box;
+  };
+  const laidBoundaries = boundaries.map((boundary) => layoutBoundary(boundary.id));
   return {
     elements: placed.map(({ id, x, y }) => ({ id, x, y })),
     boundaries: laidBoundaries,
@@ -352,6 +717,19 @@ export function draftFlow(sourceId: string, targetId: string, sourceType?: strin
     protocol,
     authentication_json: '{"required":false}',
     encryption_json: '{"enabled":true}',
+  };
+}
+
+export function clickConnect(
+  pendingSource: string | null,
+  clickedId: string,
+  kinds: Record<string, string>,
+): { pending: string | null; flow?: ReturnType<typeof draftFlow> } {
+  if (!clickedId) return { pending: pendingSource };
+  if (!pendingSource || pendingSource === clickedId) return { pending: clickedId };
+  return {
+    pending: null,
+    flow: draftFlow(pendingSource, clickedId, kinds[pendingSource], kinds[clickedId]),
   };
 }
 
@@ -370,6 +748,7 @@ export type ZoneStamp = { label: string; width: number; height: number };
 export type ModelingKit = {
   id: ModelingKitId;
   label: string;
+  method: string;
   stamps: Stamp[];
   zones: ZoneStamp[];
 };
@@ -378,6 +757,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   sdl: {
     id: "sdl",
     label: "SDL",
+    method: "Stamp actor, process, and store. Wrap a trust boundary. Analyze, then walk STRIDE on each process.",
     stamps: [
       { type: "external_entity", label: "Actor" },
       { type: "process", label: "Process" },
@@ -388,6 +768,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   "web-api": {
     id: "web-api",
     label: "Web/API",
+    method: "Internet to application and API to store. Mark exposure and authentication, then Analyze.",
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "application", label: "Application" },
@@ -399,6 +780,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   cloud: {
     id: "cloud",
     label: "Cloud",
+    method: "Place workloads and stores inside VPC or Cluster. Flag public data and privileged pods, then Analyze.",
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "api_endpoint", label: "API" },
@@ -414,6 +796,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   microservice: {
     id: "microservice",
     label: "Services",
+    method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls become spoofing candidates.",
     stamps: [
       { type: "external_entity", label: "Client" },
       { type: "api_endpoint", label: "Gateway" },
@@ -450,13 +833,20 @@ export function applyFlagToElements<T extends { id: string; properties_json: str
 export function applyLayout<
   T extends {
     elements: Array<{ id: string; type: string; position_x: number; position_y: number; width: number; height: number }>;
-    boundaries: Array<{ id: string; position_x: number; position_y: number; width: number; height: number }>;
+    boundaries: Array<{
+      id: string;
+      parent_id?: string | null;
+      position_x: number;
+      position_y: number;
+      width: number;
+      height: number;
+    }>;
     memberships: Membership[];
   },
 >(arch: T): T {
   const laid = layoutGraph(
     arch.elements.map((el) => ({ id: el.id, type: el.type, width: el.width, height: el.height })),
-    arch.boundaries.map((b) => ({ id: b.id })),
+    arch.boundaries.map((b) => ({ id: b.id, parent_id: b.parent_id })),
     arch.memberships,
   );
   const elPos = new Map(laid.elements.map((el) => [el.id, el]));

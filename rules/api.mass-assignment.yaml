@@ -10,11 +10,11 @@ conditions:
     - expr: element.internet_exposed == true
     - expr: element.mass_assignment == true
 threat:
-  library_id: missing-authentication
+  library_id: mass-assignment
   severity: medium
   stride: tampering
 evidence:
   template: "{{element.name}} accepts unbound object graphs from internet callers."
 recommendations:
-  - control_id: authentication-required
+  - control_id: allowlist-mass-assignment
 tags: [api, mass-assignment]

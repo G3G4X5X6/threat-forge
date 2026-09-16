@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Architecture } from "../api";
 import { prettyStatus } from "../lib/copy";
-import { readFlag, writeFlag, type LinkedRecord } from "./graph";
+import { readFlag, writeFlag, stridePrompt, ruleFlagsFor, unionRuleFlags, type LinkedRecord, type StrideBucket } from "./graph";
 
 export type Selection =
   | { kind: "element"; id: string }
@@ -20,6 +20,7 @@ export function CanvasInspector({
   onBoundary,
   onJump,
   linked,
+  stride,
   onBulkFlag,
 }: {
   arch: Architecture;
@@ -32,6 +33,7 @@ export function CanvasInspector({
   onBoundary: (id: string, name: string) => void;
   onJump: (record: LinkedRecord) => void;
   linked: LinkedRecord[];
+  stride: StrideBucket[];
   onBulkFlag: (ids: string[], path: string[], value: boolean) => void;
 }) {
   const element =
@@ -102,6 +104,7 @@ export function CanvasInspector({
           />
         </label>
       )}
+      {stride.length > 0 && <StrideBoard buckets={stride} onJump={onJump} />}
       {selection && (
         <button className="btn btn-danger" disabled={locked} onClick={onDelete}>
           {selection.kind === "many" ? "Delete selected" : "Delete"}
@@ -123,6 +126,43 @@ export function CanvasInspector({
   );
 }
 
+function StrideBoard({ buckets, onJump }: { buckets: StrideBucket[]; onJump: (record: LinkedRecord) => void }) {
+  const covered = buckets.filter((row) => row.count > 0).length;
+  return (
+    <div className="stride-board">
+      <p className="kicker">
+        STRIDE {covered}/{buckets.length} covered
+      </p>
+      <div className="stride-grid">
+        {buckets.map((bucket) => {
+          const hit = bucket.count > 0;
+          const inner = (
+            <>
+              <span className="stride-letter">{bucket.letter}</span>
+              <span>{bucket.label}</span>
+              <span className="kicker">
+                {hit ? `${bucket.count} finding${bucket.count === 1 ? "" : "s"}` : stridePrompt(bucket.id)}
+              </span>
+            </>
+          );
+          if (bucket.record) {
+            return (
+              <button key={bucket.id} className="stride-cell" data-hit="true" type="button" onClick={() => onJump(bucket.record!)}>
+                {inner}
+              </button>
+            );
+          }
+          return (
+            <div key={bucket.id} className="stride-cell" data-hit={hit ? "true" : "false"}>
+              {inner}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 function BulkEditor({
   elements,
   locked,
@@ -132,27 +172,21 @@ function BulkEditor({
   locked: boolean;
   onChange: (path: string[], value: boolean) => void;
 }) {
-  const all = (path: string[]) => elements.every((el) => readFlag(el.properties_json, path));
+  const all = (path: string[], fallback = false) => elements.every((el) => readFlag(el.properties_json, path, fallback));
+  const flags = unionRuleFlags(elements.map((el) => el.type));
   return (
     <>
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={locked}
-          checked={all(["internet_exposed"])}
-          onChange={(e) => onChange(["internet_exposed"], e.target.checked)}
-        />
-        Internet exposed
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={locked}
-          checked={all(["authentication", "required"])}
-          onChange={(e) => onChange(["authentication", "required"], e.target.checked)}
-        />
-        Authentication required
-      </label>
+      {flags.map((flag) => (
+        <label key={flag.path.join(".")} className="check">
+          <input
+            type="checkbox"
+            disabled={locked}
+            checked={all(flag.path, flag.fallback ?? false)}
+            onChange={(e) => onChange(flag.path, e.target.checked)}
+          />
+          {flag.label}
+        </label>
+      ))}
     </>
   );
 }
@@ -191,68 +225,17 @@ function ElementEditor({
           onBlur={() => commit()}
         />
       </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={locked}
-          checked={readFlag(props, ["internet_exposed"])}
-          onChange={(e) => toggle(["internet_exposed"], e.target.checked)}
-        />
-        Internet exposed
-      </label>
-      <label className="check">
-        <input
-          type="checkbox"
-          disabled={locked}
-          checked={readFlag(props, ["authentication", "required"])}
-          onChange={(e) => toggle(["authentication", "required"], e.target.checked)}
-        />
-        Authentication required
-      </label>
-      {element.type === "data_store" && (
-        <label className="check">
+      {ruleFlagsFor(element.type).map((flag) => (
+        <label key={flag.path.join(".")} className="check">
           <input
             type="checkbox"
             disabled={locked}
-            checked={readFlag(props, ["public"])}
-            onChange={(e) => toggle(["public"], e.target.checked)}
+            checked={readFlag(props, flag.path, flag.fallback ?? false)}
+            onChange={(e) => toggle(flag.path, e.target.checked)}
           />
-          Public store
+          {flag.label}
         </label>
-      )}
-      {(element.type === "microservice" || element.type === "service") && (
-        <label className="check">
-          <input
-            type="checkbox"
-            disabled={locked}
-            checked={readFlag(props, ["privileged"])}
-            onChange={(e) => toggle(["privileged"], e.target.checked)}
-          />
-          Privileged workload
-        </label>
-      )}
-      {element.type === "application" && (
-        <label className="check">
-          <input
-            type="checkbox"
-            disabled={locked}
-            checked={readFlag(props, ["csrf_protection"], true)}
-            onChange={(e) => toggle(["csrf_protection"], e.target.checked)}
-          />
-          CSRF protection
-        </label>
-      )}
-      {element.type === "api_endpoint" && (
-        <label className="check">
-          <input
-            type="checkbox"
-            disabled={locked}
-            checked={readFlag(props, ["mass_assignment"])}
-            onChange={(e) => toggle(["mass_assignment"], e.target.checked)}
-          />
-          Mass assignment
-        </label>
-      )}
+      ))}
       {zones.length > 0 && <p className="kicker">Inside {zones.join(", ")}</p>}
     </>
   );

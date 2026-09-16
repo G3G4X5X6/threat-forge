@@ -744,13 +744,12 @@ pub async fn put_architecture(
         let height = boundary.size.as_ref().map(|s| s.height).unwrap_or(320.0);
         sqlx::query(
             "INSERT INTO trust_boundaries (id, organization_id, model_id, name, parent_id, position_x, position_y, width, height, properties_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&ctx.organization_id)
         .bind(model_id)
         .bind(&boundary.name)
-        .bind(&boundary.parent_id)
         .bind(x)
         .bind(y)
         .bind(width)
@@ -760,14 +759,32 @@ pub async fn put_architecture(
         .bind(&ts)
         .execute(pool)
         .await?;
-        placed_boundaries.push((id, x, y, width, height, boundary.member_ids.clone()));
+        placed_boundaries.push((
+            id,
+            x,
+            y,
+            width,
+            height,
+            boundary.member_ids.clone(),
+            boundary.parent_id.clone(),
+        ));
+    }
+    for (id, _, _, _, _, _, parent_id) in &placed_boundaries {
+        let Some(parent_id) = parent_id else { continue };
+        sqlx::query("UPDATE trust_boundaries SET parent_id=? WHERE id=? AND organization_id=? AND model_id=?")
+            .bind(parent_id)
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .bind(model_id)
+            .execute(pool)
+            .await?;
     }
 
     let mut memberships = Vec::new();
     for (eid, x, y, width, height, boundary_ids) in &placed_elements {
         let cx = x + width / 2.0;
         let cy = y + height / 2.0;
-        for (bid, bx, by, bw, bh, _) in &placed_boundaries {
+        for (bid, bx, by, bw, bh, _, _) in &placed_boundaries {
             if crate::canonical::point_in_rect(cx, cy, *bx, *by, *bw, *bh) {
                 memberships.push((bid.clone(), eid.clone()));
             }
@@ -776,7 +793,7 @@ pub async fn put_architecture(
             memberships.push((bid.clone(), eid.clone()));
         }
     }
-    for (bid, _, _, _, _, member_ids) in &placed_boundaries {
+    for (bid, _, _, _, _, member_ids, _) in &placed_boundaries {
         for eid in member_ids {
             memberships.push((bid.clone(), eid.clone()));
         }

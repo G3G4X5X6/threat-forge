@@ -23,7 +23,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 
 ## Canvas
 - Node/edge model is projected from domain state.
-- Trust-boundary membership is inferred from geometry (element center inside a boundary) and persisted as first-class memberships.
+- Trust-boundary membership is inferred from geometry (element center inside a boundary) and persisted as first-class memberships. Saving the canvas does not drop canonical zones when they have not mounted in the graph yet.
 - Directed flows are one-way; a flow is marked as crossing when source and target do not share the same boundaries.
 - Nested boundary groups via parent_id of the smallest containing boundary.
 - Properties panel for components, flows and trust boundaries, including rule inputs (exposure, authentication, encryption).
@@ -31,17 +31,22 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat overlay marks open candidates and accepted threats on affected elements.
 - Risk heatmap overlay uses the highest final risk score on affected components.
 - Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views.
+- STRIDE coverage on a selected component or flow is projected from open threats and candidates; empty categories stay visible as gaps.
+- Next STRIDE walks processes and stores left-to-right, preferring subjects that still have uncovered categories (Shift+W).
 - Review and Threats can focus affected components on the canvas; Analyze stays on the canvas when already there.
 - Validation issues paint onto the subject in the issue path.
-- Select and connect tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
+- Select, connect, and pan tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
+- Cloud Cluster stamps nest inside the smallest VPC that can hold them; selected-zone stamps land inside that trust boundary; later stamps offset so they do not share the same origin.
 - Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services.
-- Arrange lays a DFD left-to-right and wraps trust boundaries around members.
-- Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector.
+- Each kit states its modeling method on the palette (SDL walks STRIDE per process; Cloud flags public data and privileged pods).
+- Internet-facing processes expose audit logging, rate limiting, privileged workload, and mass assignment as rule inputs for repudiation, denial-of-service, elevation of privilege, and tampering. Data stores expose public reachability for information disclosure.
+- Arrange lays a DFD left-to-right and wraps trust boundaries around members; nested zones keep a parent ring around their children instead of stacking the same box.
+- Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
 - Minimap for orientation on larger diagrams.
-- Keyboard: V select, C connect, Shift+A arrange, Escape deselect, Delete.
+- Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete.
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
-- Planned: additional stamp/tool modes.
+- Planned: additional stamp vocabularies.
 
 ## State
 Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical server domain data in local stores.
