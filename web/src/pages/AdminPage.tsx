@@ -343,32 +343,71 @@ function RiskModelsPanel() {
 function CatalogPanel() {
   const packs = useQuery({ queryKey: ["rule-packs"], queryFn: client.rulePacks });
   const plugins = useQuery({ queryKey: ["plugins"], queryFn: client.plugins });
+  const [packFilter, setPackFilter] = useState("");
+  const visiblePacks = (packs.data ?? []).filter((p) => {
+    const q = packFilter.trim().toLowerCase();
+    if (!q) return true;
+    return [p.name, p.pack_id, p.version, p.status]
+      .map((v) => String(v ?? "").toLowerCase())
+      .some((v) => v.includes(q));
+  });
   return (
     <section className="admin-block">
       <h2 className="display" style={{ fontSize: 22 }}>
-        Rule packs and plugins
+        Rule packs
       </h2>
-      <p className="kicker">Plugins start with no network, filesystem, process or database capabilities.</p>
+      <p className="kicker">
+        Published pack versions available to Analyze. Packs are immutable once published; editing stays out of
+        v1 scope.
+      </p>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <input
+          className="search"
+          style={{ maxWidth: 260 }}
+          value={packFilter}
+          onChange={(e) => setPackFilter(e.target.value)}
+          placeholder="Filter rule packs"
+          aria-label="Filter rule packs"
+        />
+      </div>
+      {packs.isError && (
+        <QueryError message={(packs.error as Error).message} onRetry={() => void packs.refetch()} />
+      )}
       <table className="table">
         <thead>
           <tr>
             <th>Pack</th>
+            <th>ID</th>
             <th>Version</th>
             <th>Status</th>
           </tr>
         </thead>
         <tbody>
-          {(packs.data ?? []).map((p) => (
-            <tr key={String(p.id)}>
-              <td>
-                {String(p.name)} <span className="mono">{String(p.pack_id)}</span>
+          {visiblePacks.length === 0 ? (
+            <tr>
+              <td colSpan={4} className="muted">
+                No rule packs match this filter.
               </td>
-              <td>{String(p.version)}</td>
-              <td>{prettyStatus(String(p.status))}</td>
             </tr>
-          ))}
+          ) : (
+            visiblePacks.map((p) => (
+              <tr key={String(p.id)}>
+                <td>{String(p.name)}</td>
+                <td className="mono">{String(p.pack_id)}</td>
+                <td>{String(p.version)}</td>
+                <td>
+                  <span className="chip">{prettyStatus(String(p.status))}</span>
+                </td>
+              </tr>
+            ))
+          )}
         </tbody>
       </table>
+
+      <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+        Plugins
+      </h2>
+      <p className="kicker">Plugins start with no network, filesystem, process or database capabilities.</p>
       <table className="table">
         <thead>
           <tr>
@@ -377,14 +416,26 @@ function CatalogPanel() {
           </tr>
         </thead>
         <tbody>
-          {(plugins.data ?? []).map((p) => (
-            <tr key={String(p.id)}>
-              <td>
-                {String(p.name)} <span className="mono">{String(p.version)}</span>
+          {(plugins.data ?? []).length === 0 ? (
+            <tr>
+              <td colSpan={2} className="muted">
+                No plugins registered.
               </td>
-              <td>{Array.isArray(p.capabilities) && p.capabilities.length ? p.capabilities.join(", ") : "none"}</td>
             </tr>
-          ))}
+          ) : (
+            (plugins.data ?? []).map((p) => (
+              <tr key={String(p.id)}>
+                <td>
+                  {String(p.name)} <span className="mono">{String(p.version)}</span>
+                </td>
+                <td>
+                  {Array.isArray(p.capabilities) && p.capabilities.length
+                    ? p.capabilities.join(", ")
+                    : "none"}
+                </td>
+              </tr>
+            ))
+          )}
         </tbody>
       </table>
     </section>

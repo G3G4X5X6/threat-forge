@@ -1,7 +1,7 @@
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { useParams } from "react-router-dom";
+import { useParams, useSearchParams } from "react-router-dom";
 import type { AuthUser, Candidate, Issue } from "../api";
 import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
@@ -31,6 +31,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "runs", label: "Runs", breakBefore: true },
   { id: "revisions", label: "Revisions" },
   { id: "assets", label: "Assets" },
+  { id: "evidence", label: "Evidence" },
   { id: "libraries", label: "Libraries" },
   { id: "reports", label: "Reports" },
   { id: "audit", label: "Audit" },
@@ -38,12 +39,20 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
 
 export default function WorkspacePage({ user }: { user: AuthUser }) {
   const { modelId = "" } = useParams();
+  const [searchParams] = useSearchParams();
   const qc = useQueryClient();
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
   const toast = useUi((s) => s.toast);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
   const setIssues = useUi((s) => s.setIssues);
+  useEffect(() => {
+    const requested = searchParams.get("tab");
+    if (!requested) return;
+    if (TABS.some((item) => item.id === requested)) {
+      setTab(requested as WorkspaceTab);
+    }
+  }, [searchParams, setTab]);
   const model = useQuery({ queryKey: ["model", modelId], queryFn: () => client.model(modelId) });
   const validate = useMutation({
     mutationFn: () => client.validate(modelId),
@@ -272,6 +281,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="assets">
             <AssetsData modelId={modelId} />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="evidence">
+            <EvidencePanel modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="libraries">
             <Libraries modelId={modelId} />
@@ -1484,33 +1496,53 @@ function Controls({ modelId }: { modelId: string }) {
 function Reports({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const [kind, setKind] = useState("technical");
+  const [format, setFormat] = useState<"markdown" | "html">("markdown");
   const toast = useUi((s) => s.toast);
   const listed = useQuery({ queryKey: ["reports", modelId], queryFn: () => client.reports(modelId) });
   const report = useMutation({
-    mutationFn: () => client.report(modelId, kind),
-    onSuccess: () => {
+    mutationFn: () => client.report(modelId, kind, format),
+    onSuccess: (data) => {
       void qc.invalidateQueries({ queryKey: ["reports", modelId] });
       toast("Report generated");
+      const body = String(data.body ?? "");
+      const ext = String(data.format ?? format) === "html" ? "html" : "md";
+      if (body) downloadText(`${kind}-report.${ext}`, body, ext === "html" ? "text/html" : "text/markdown");
     },
     onError: (err: Error) => toast(err.message),
   });
+  const preview = report.data;
+  const previewFormat = String(preview?.format ?? format);
+  const previewBody = String(preview?.body ?? "");
   return (
     <div className="page">
       <div className="row">
-        <select value={kind} onChange={(e) => setKind(e.target.value)} style={{ width: 200 }}>
+        <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Report kind" style={{ width: 200 }}>
           <option value="technical">Technical report</option>
           <option value="executive">Executive report</option>
+        </select>
+        <select
+          value={format}
+          onChange={(e) => setFormat(e.target.value as "markdown" | "html")}
+          aria-label="Report format"
+          style={{ width: 140 }}
+        >
+          <option value="markdown">Markdown</option>
+          <option value="html">HTML</option>
         </select>
         <button className="btn btn-primary" onClick={() => report.mutate()} disabled={report.isPending}>
           Generate report
         </button>
       </div>
-      {report.data?.body && <div className="pre">{report.data.body}</div>}
+      {previewBody && previewFormat === "html" ? (
+        <iframe className="report-frame" title="Generated report" sandbox="" srcDoc={previewBody} />
+      ) : null}
+      {previewBody && previewFormat !== "html" ? <div className="pre">{previewBody}</div> : null}
       {(listed.data ?? []).length > 0 && (
         <table className="table">
           <thead>
             <tr>
               <th>Kind</th>
+              <th>Format</th>
               <th>Created</th>
             </tr>
           </thead>
@@ -1518,13 +1550,14 @@ function Reports({ modelId }: { modelId: string }) {
             {(listed.data ?? []).map((r) => (
               <tr key={String(r.id)}>
                 <td>{String(r.kind ?? r.id)}</td>
+                <td>{String(r.format ?? "markdown")}</td>
                 <td className="mono">{String(r.created_at ?? "")}</td>
               </tr>
             ))}
           </tbody>
         </table>
       )}
-      {!report.data && (listed.data ?? []).length === 0 && (
+      {!previewBody && (listed.data ?? []).length === 0 && (
         <div className="empty">Reports bind to the current model revision and latest analysis run.</div>
       )}
     </div>
@@ -1821,6 +1854,303 @@ function Revisions({ modelId }: { modelId: string }) {
           ))}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+function EvidencePanel({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [kind, setKind] = useState<"note" | "url" | "file">("note");
+  const [title, setTitle] = useState("");
+  const [note, setNote] = useState("");
+  const [url, setUrl] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [relatedType, setRelatedType] = useState("");
+  const [relatedId, setRelatedId] = useState("");
+  const [filter, setFilter] = useState("");
+  const evidence = useQuery({ queryKey: ["evidence", modelId], queryFn: () => client.evidence(modelId) });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const create = useMutation({
+    mutationFn: () => {
+      const related_type = relatedType || undefined;
+      const related_id = relatedId.trim() || undefined;
+      if (kind === "file") {
+        if (!file) throw new Error("Choose a file to upload");
+        return client.uploadEvidence(modelId, {
+          file,
+          title: title.trim() || undefined,
+          related_type,
+          related_id,
+        });
+      }
+      const trimmedTitle = title.trim();
+      if (!trimmedTitle) throw new Error("Evidence title is required");
+      if (kind === "note" && !note.trim()) throw new Error("Evidence note is required");
+      if (kind === "url" && !url.trim()) throw new Error("Evidence URL is required");
+      return client.createEvidence(modelId, {
+        kind,
+        title: trimmedTitle,
+        body: kind === "note" ? JSON.stringify({ text: note.trim() }) : undefined,
+        url: kind === "url" ? url.trim() : undefined,
+        related_type,
+        related_id,
+      });
+    },
+    onSuccess: () => {
+      setTitle("");
+      setNote("");
+      setUrl("");
+      setFile(null);
+      setRelatedId("");
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      toast("Evidence recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const download = useMutation({
+    mutationFn: (id: string) => client.downloadEvidenceContent(id),
+    onSuccess: ({ blob, filename }) => {
+      const href = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = href;
+      anchor.download = filename;
+      anchor.click();
+      URL.revokeObjectURL(href);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const relatedOptions = useMemo(() => {
+    if (relatedType === "threat") {
+      return (threats.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "control") {
+      return (controls.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.control_id ?? row.title ?? row.id),
+      }));
+    }
+    return [];
+  }, [relatedType, threats.data, controls.data]);
+  const visible = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    return (evidence.data ?? []).filter((row) => {
+      if (!q) return true;
+      return [row.title, row.kind, row.related_type, row.url, row.body, row.storage_ref]
+        .map((v) => String(v ?? "").toLowerCase())
+        .some((v) => v.includes(q));
+    });
+  }, [evidence.data, filter]);
+
+  return (
+    <div className="page" style={{ paddingTop: 12 }}>
+      <h2 className="display" style={{ fontSize: 22, marginTop: 0 }}>
+        Evidence
+      </h2>
+      <p className="kicker">
+        Cite notes, URLs, or uploaded files against threats or controls. Do not invent evidence.
+      </p>
+      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
+        <label className="field" style={{ minWidth: 140 }}>
+          <span>Kind</span>
+          <select
+            value={kind}
+            onChange={(e) => setKind(e.target.value as "note" | "url" | "file")}
+            aria-label="Evidence kind"
+          >
+            <option value="note">Note</option>
+            <option value="url">URL</option>
+            <option value="file">File</option>
+          </select>
+        </label>
+        <label className="field" style={{ flex: "1 1 180px", minWidth: 160 }}>
+          <span>Title</span>
+          <input
+            className="search"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder={kind === "file" ? "Optional label" : "Short label"}
+            aria-label="Evidence title"
+          />
+        </label>
+        {kind === "note" ? (
+          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+            <span>Note</span>
+            <input
+              className="search"
+              value={note}
+              onChange={(e) => setNote(e.target.value)}
+              placeholder="Observed fact or citation"
+              aria-label="Evidence note"
+            />
+          </label>
+        ) : null}
+        {kind === "url" ? (
+          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+            <span>URL</span>
+            <input
+              className="search"
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://"
+              aria-label="Evidence URL"
+            />
+          </label>
+        ) : null}
+        {kind === "file" ? (
+          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+            <span>File (max 2 MiB)</span>
+            <input
+              type="file"
+              aria-label="Evidence file"
+              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+            />
+          </label>
+        ) : null}
+        <label className="field" style={{ minWidth: 140 }}>
+          <span>Related</span>
+          <select
+            value={relatedType}
+            onChange={(e) => {
+              setRelatedType(e.target.value);
+              setRelatedId("");
+            }}
+            aria-label="Related record type"
+          >
+            <option value="">None</option>
+            <option value="threat">Threat</option>
+            <option value="control">Control</option>
+          </select>
+        </label>
+        {relatedType ? (
+          <label className="field" style={{ minWidth: 180 }}>
+            <span>Record</span>
+            <select
+              value={relatedId}
+              onChange={(e) => setRelatedId(e.target.value)}
+              aria-label="Related record"
+            >
+              <option value="">Select…</option>
+              {relatedOptions.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={
+            create.isPending ||
+            (kind === "file"
+              ? !file || (Boolean(relatedType) && !relatedId.trim())
+              : !title.trim() ||
+                (kind === "note" ? !note.trim() : !url.trim()) ||
+                (Boolean(relatedType) && !relatedId.trim()))
+          }
+          onClick={() => create.mutate()}
+        >
+          Add evidence
+        </button>
+      </div>
+      <div className="row" style={{ marginBottom: 10 }}>
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Filter evidence"
+          aria-label="Filter evidence"
+        />
+      </div>
+      {evidence.isError && (
+        <QueryError message={(evidence.error as Error).message} onRetry={() => void evidence.refetch()} />
+      )}
+      {evidence.isLoading && <div className="busy">Loading evidence…</div>}
+      {!evidence.isLoading && !evidence.isError && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Title</th>
+                <th>Kind</th>
+                <th>Related</th>
+                <th>Content</th>
+                <th>Created</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {visible.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    No evidence yet. Add a note, URL, or file citation for this model.
+                  </td>
+                </tr>
+              ) : (
+                visible.map((row) => {
+                  const kindLabel = String(row.kind ?? "");
+                  const content =
+                    kindLabel === "url"
+                      ? String(row.url ?? "—")
+                      : kindLabel === "file"
+                        ? String(
+                            (() => {
+                              try {
+                                return JSON.parse(String(row.body ?? "{}"))?.filename ?? row.storage_ref;
+                              } catch {
+                                return row.storage_ref ?? "—";
+                              }
+                            })(),
+                          )
+                        : evidenceText(String(row.body ?? ""));
+                  return (
+                    <tr key={String(row.id)}>
+                      <td>{String(row.title)}</td>
+                      <td>
+                        <span className="chip">{prettyStatus(kindLabel)}</span>
+                      </td>
+                      <td>
+                        {row.related_type
+                          ? `${prettyStatus(String(row.related_type))} · ${String(row.related_id ?? "").slice(0, 8)}`
+                          : "—"}
+                      </td>
+                      <td>
+                        {kindLabel === "url" && row.url ? (
+                          <a href={String(row.url)} target="_blank" rel="noreferrer">
+                            {String(row.url)}
+                          </a>
+                        ) : (
+                          content || "—"
+                        )}
+                      </td>
+                      <td className="mono">{String(row.created_at ?? "").slice(0, 19)}</td>
+                      <td>
+                        {kindLabel === "file" && row.storage_ref ? (
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={download.isPending}
+                            onClick={() => download.mutate(String(row.id))}
+                          >
+                            Download
+                          </button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

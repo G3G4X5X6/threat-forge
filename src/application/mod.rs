@@ -17,6 +17,8 @@ use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now, slugify};
 use crate::state::AppState;
+use crate::storage::StorageBackend;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct SetupRequest {
@@ -167,6 +169,7 @@ pub struct CreateEvidence {
     pub title: String,
     pub body: Option<String>,
     pub url: Option<String>,
+    pub storage_ref: Option<String>,
     pub related_type: Option<String>,
     pub related_id: Option<String>,
 }
@@ -225,6 +228,8 @@ pub struct PatchScenario {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateReport {
     pub kind: String,
+    #[serde(default)]
+    pub format: Option<String>,
 }
 
 pub async fn setup_complete(pool: &SqlitePool) -> AppResult<bool> {
@@ -2218,24 +2223,91 @@ pub async fn create_evidence(
 ) -> AppResult<Evidence> {
     ctx.require(Permission::ModelWrite)?;
     let _ = get_model(pool, ctx, model_id).await?;
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(AppError::Validation("evidence title is required".into()));
+    }
+    let kind = body.kind.trim().to_ascii_lowercase();
+    if !matches!(kind.as_str(), "note" | "url" | "json" | "file" | "log") {
+        return Err(AppError::Validation(
+            "evidence kind must be note, url, json, file, or log".into(),
+        ));
+    }
+    let (related_type, related_id) = normalize_evidence_relation(
+        body.related_type.as_deref(),
+        body.related_id.as_deref(),
+    )?;
+    let url = body
+        .url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if kind == "url" {
+        let Some(ref href) = url else {
+            return Err(AppError::Validation(
+                "url evidence requires a url field".into(),
+            ));
+        };
+        if !(href.starts_with("https://") || href.starts_with("http://")) {
+            return Err(AppError::Validation(
+                "evidence url must start with http:// or https://".into(),
+            ));
+        }
+    }
+    let storage_ref = body
+        .storage_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if storage_ref
+        .as_deref()
+        .is_some_and(|r| r.contains("..") || r.starts_with('/') || r.contains('\\'))
+    {
+        return Err(AppError::Validation("invalid storage_ref".into()));
+    }
+    if kind == "file" && storage_ref.is_none() && url.is_none() {
+        return Err(AppError::Validation(
+            "file evidence requires storage_ref or url".into(),
+        ));
+    }
+    let note_body = body.body.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if matches!(kind.as_str(), "note" | "json" | "log") && note_body.is_none() && url.is_none() {
+        return Err(AppError::Validation(
+            "evidence body is required for this kind".into(),
+        ));
+    }
     let id = new_id();
     let ts = now();
     sqlx::query(
-        "INSERT INTO evidence (id, organization_id, model_id, kind, title, body, url, related_type, related_id, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO evidence (id, organization_id, model_id, kind, title, body, url, storage_ref, related_type, related_id, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
     .bind(model_id)
-    .bind(&body.kind)
-    .bind(&body.title)
-    .bind(&body.body)
-    .bind(&body.url)
-    .bind(&body.related_type)
-    .bind(&body.related_id)
+    .bind(&kind)
+    .bind(title)
+    .bind(note_body)
+    .bind(&url)
+    .bind(&storage_ref)
+    .bind(&related_type)
+    .bind(&related_id)
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "evidence",
+        Some(&id),
+        "create",
+        None,
+        json!({"kind": kind, "title": title, "related_type": related_type, "related_id": related_id}),
+    )
     .await?;
     sqlx::query_as::<_, Evidence>("SELECT * FROM evidence WHERE id=? AND organization_id=?")
         .bind(id)
@@ -2243,6 +2315,193 @@ pub async fn create_evidence(
         .fetch_one(pool)
         .await
         .map_err(AppError::from)
+}
+
+pub struct UploadEvidenceMeta {
+    pub title: String,
+    pub related_type: Option<String>,
+    pub related_id: Option<String>,
+}
+
+const MAX_EVIDENCE_UPLOAD_BYTES: usize = 2 * 1024 * 1024;
+
+pub async fn upload_evidence_file(
+    state: &AppState,
+    ctx: &TenantCtx,
+    model_id: &str,
+    meta: UploadEvidenceMeta,
+    filename: &str,
+    content_type: Option<&str>,
+    bytes: &[u8],
+) -> AppResult<Evidence> {
+    ctx.require(Permission::ModelWrite)?;
+    let _ = get_model(&state.pool, ctx, model_id).await?;
+    if bytes.is_empty() {
+        return Err(AppError::Validation("uploaded file is empty".into()));
+    }
+    if bytes.len() > MAX_EVIDENCE_UPLOAD_BYTES {
+        return Err(AppError::Validation(
+            "uploaded file exceeds 2 MiB limit".into(),
+        ));
+    }
+    let title = meta.title.trim();
+    let title = if title.is_empty() {
+        sanitize_upload_name(filename)
+    } else {
+        title.to_string()
+    };
+    if title.is_empty() {
+        return Err(AppError::Validation("evidence title is required".into()));
+    }
+    let (related_type, related_id) = normalize_evidence_relation(
+        meta.related_type.as_deref(),
+        meta.related_id.as_deref(),
+    )?;
+    let evidence_id = new_id();
+    let object_id = new_id();
+    let safe_name = sanitize_upload_name(filename);
+    let relative = format!(
+        "{}/{}/{}_{}",
+        ctx.organization_id, model_id, evidence_id, safe_name
+    );
+    state.storage.put(&relative, bytes)?;
+    let checksum = hex::encode(Sha256::digest(bytes));
+    let ts = now();
+    let ctype = content_type
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("application/octet-stream");
+    sqlx::query(
+        "INSERT INTO storage_objects (id, organization_id, path, content_type, size_bytes, checksum, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&object_id)
+    .bind(&ctx.organization_id)
+    .bind(&relative)
+    .bind(ctype)
+    .bind(bytes.len() as i64)
+    .bind(&checksum)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query(
+        "INSERT INTO evidence (id, organization_id, model_id, kind, title, body, url, storage_ref, related_type, related_id, created_by, created_at)
+         VALUES (?, ?, ?, 'file', ?, ?, NULL, ?, ?, ?, ?, ?)",
+    )
+    .bind(&evidence_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&title)
+    .bind(json!({"filename": safe_name, "content_type": ctype, "size_bytes": bytes.len()}).to_string())
+    .bind(&relative)
+    .bind(&related_type)
+    .bind(&related_id)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await?;
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "evidence",
+        Some(&evidence_id),
+        "upload",
+        None,
+        json!({"title": title, "storage_ref": relative, "size_bytes": bytes.len()}),
+    )
+    .await?;
+    sqlx::query_as::<_, Evidence>("SELECT * FROM evidence WHERE id=? AND organization_id=?")
+        .bind(evidence_id)
+        .bind(&ctx.organization_id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(AppError::from)
+}
+
+pub async fn evidence_file_bytes(
+    state: &AppState,
+    ctx: &TenantCtx,
+    evidence_id: &str,
+) -> AppResult<(String, String, Vec<u8>)> {
+    let row = sqlx::query_as::<_, Evidence>(
+        "SELECT * FROM evidence WHERE id=? AND organization_id=?",
+    )
+    .bind(evidence_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("evidence".into()))?;
+    let _ = get_model(&state.pool, ctx, &row.model_id).await?;
+    let storage_ref = row
+        .storage_ref
+        .as_deref()
+        .ok_or_else(|| AppError::NotFound("evidence file".into()))?;
+    let bytes = state.storage.get(storage_ref)?;
+    let filename = row
+        .body
+        .as_deref()
+        .and_then(|body| serde_json::from_str::<Value>(body).ok())
+        .and_then(|v| v.get("filename")?.as_str().map(str::to_string))
+        .unwrap_or_else(|| "attachment.bin".into());
+    let content_type = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT content_type FROM storage_objects WHERE organization_id=? AND path=?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(storage_ref)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten()
+    .unwrap_or_else(|| "application/octet-stream".into());
+    Ok((filename, content_type, bytes))
+}
+
+fn sanitize_upload_name(name: &str) -> String {
+    let base = name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(name)
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    let trimmed = base.trim_matches('.').trim_matches('_');
+    if trimmed.is_empty() {
+        "upload.bin".into()
+    } else {
+        trimmed.chars().take(120).collect()
+    }
+}
+
+fn normalize_evidence_relation(
+    related_type: Option<&str>,
+    related_id: Option<&str>,
+) -> AppResult<(Option<String>, Option<String>)> {
+    let related_type = related_type.map(str::trim).filter(|s| !s.is_empty());
+    let related_id = related_id.map(str::trim).filter(|s| !s.is_empty());
+    match (related_type, related_id) {
+        (None, None) => Ok((None, None)),
+        (Some(value), Some(id)) => {
+            if !matches!(
+                value,
+                "threat" | "scenario" | "risk" | "control" | "finding" | "candidate" | "remediation"
+            ) {
+                return Err(AppError::Validation(
+                    "related_type must be threat, scenario, risk, control, finding, candidate, or remediation"
+                        .into(),
+                ));
+            }
+            Ok((Some(value.to_string()), Some(id.to_string())))
+        }
+        _ => Err(AppError::Validation(
+            "related_type and related_id must be provided together".into(),
+        )),
+    }
 }
 
 pub async fn list_assets(
@@ -2536,9 +2795,14 @@ pub async fn generate_report(
     state: &AppState,
     ctx: &TenantCtx,
     model_id: &str,
-    kind: &str,
+    req: &CreateReport,
 ) -> AppResult<Report> {
     ctx.require(Permission::ReportGenerate)?;
+    let kind = req.kind.trim();
+    if kind.is_empty() {
+        return Err(AppError::Validation("report kind is required".into()));
+    }
+    let format = report_engine::ReportFormat::parse(req.format.as_deref())?;
     let canonical = canonical_for_model(&state.pool, ctx, model_id).await?;
     let threats = list_threats(&state.pool, ctx, model_id).await?;
     let risks = list_risks(&state.pool, ctx, model_id).await?;
@@ -2566,8 +2830,9 @@ pub async fn generate_report(
             &evidence,
             analysis_id,
             rule_pack_version,
+            format,
         )?,
-        _ => report_engine::render_technical(
+        "technical" => report_engine::render_technical(
             &canonical,
             &threats,
             &risks,
@@ -2577,19 +2842,26 @@ pub async fn generate_report(
             &remediations,
             analysis_id,
             rule_pack_version,
+            format,
         )?,
+        other => {
+            return Err(AppError::Validation(format!(
+                "unsupported report kind: {other}"
+            )));
+        }
     };
     let id = new_id();
     let ts = now();
     sqlx::query(
         "INSERT INTO reports (id, organization_id, model_id, kind, status, analysis_run_id, format, body, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'succeeded', ?, 'markdown', ?, ?, ?)",
+         VALUES (?, ?, ?, ?, 'succeeded', ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
     .bind(model_id)
     .bind(kind)
     .bind(analysis.as_ref().map(|a| a.id.clone()))
+    .bind(format.as_str())
     .bind(&body)
     .bind(&ctx.user_id)
     .bind(&ts)
@@ -2603,7 +2875,7 @@ pub async fn generate_report(
         Some(&id),
         "generate",
         None,
-        json!({"kind": kind}),
+        json!({"kind": kind, "format": format.as_str()}),
     )
     .await?;
     get_report(&state.pool, ctx, &id).await

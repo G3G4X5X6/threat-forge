@@ -30,6 +30,7 @@ Persistent unified operational view over security work. Threat/Risk/Control rema
 
 ## Evidence
 Text, URL, JSON, screenshot, PDF, log or file; stored metadata plus object-storage reference where applicable.
+v1 create API accepts `note` / `url` / `json` / `file` / `log` with validated `related_type`+`related_id`, `http(s)` URLs, and optional `storage_ref` (path traversal rejected). Multipart upload (`POST /threat-models/{id}/evidence/upload`) stores bytes via the local storage backend and records checksum metadata; `GET /evidence/{id}/content` downloads the file. Notes, URLs, and files are first-class in the Workspace Evidence tab.
 
 ## Revision
 Every meaningful save may be represented by a revision; named snapshots are explicit. Git-like branching is out of v1.

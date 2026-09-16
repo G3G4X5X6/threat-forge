@@ -7,7 +7,7 @@ use crate::auth::{generate_session_token, hash_password, hash_token};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
     ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate, Permission,
-    ProjectMember, RemediationTask, RiskModel, Role, Team, TenantCtx, User,
+    RemediationTask, RiskModel, Role, Team, TenantCtx, User,
 };
 use crate::engines::risk::RiskModelDef;
 use crate::error::{AppError, AppResult};
@@ -123,6 +123,49 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
         open_findings,
         open_remediation,
     })
+}
+
+pub async fn list_findings_inbox(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::FindingInboxItem>> {
+    ctx.require(Permission::ProjectRead)?;
+    Ok(sqlx::query_as(
+        "SELECT f.id, f.organization_id, f.model_id, f.threat_id, f.risk_id, f.title, f.status, f.severity, f.source,
+                f.created_at, f.updated_at,
+                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
+                (SELECT COUNT(*) FROM remediation_tasks r
+                 WHERE r.finding_id = f.id AND r.organization_id = f.organization_id AND r.status = 'open') AS open_remediation
+         FROM findings f
+         JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = f.organization_id
+         JOIN projects p ON p.id = tm.project_id AND p.organization_id = f.organization_id
+         WHERE f.organization_id = ?
+         ORDER BY f.updated_at DESC",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn list_remediation_inbox(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::RemediationInboxItem>> {
+    ctx.require(Permission::ProjectRead)?;
+    Ok(sqlx::query_as(
+        "SELECT r.id, r.organization_id, r.finding_id, r.title, r.status, r.assignee, r.due_at, r.created_at, r.updated_at,
+                f.title AS finding_title, f.model_id AS model_id,
+                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name
+         FROM remediation_tasks r
+         JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
+         JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = r.organization_id
+         JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
+         WHERE r.organization_id = ?
+         ORDER BY r.updated_at DESC",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn list_users(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<User>> {
@@ -920,7 +963,7 @@ pub async fn list_project_members(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     project_id: &str,
-) -> AppResult<Vec<ProjectMember>> {
+) -> AppResult<Vec<crate::domain::ProjectMemberView>> {
     on_project(pool, ctx, project_id, Permission::ProjectRead).await?;
     let project: Option<(String,)> =
         sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
@@ -929,9 +972,16 @@ pub async fn list_project_members(
             .fetch_optional(pool)
             .await?;
     let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
-    Ok(sqlx::query_as::<_, ProjectMember>(
-        "SELECT project_id, user_id, role_id FROM project_members WHERE project_id=?",
+    Ok(sqlx::query_as(
+        "SELECT pm.project_id, pm.user_id, pm.role_id,
+                u.email AS email, u.display_name AS display_name, r.name AS role_name
+         FROM project_members pm
+         JOIN users u ON u.id = pm.user_id AND u.organization_id = ?
+         JOIN roles r ON r.id = pm.role_id
+         WHERE pm.project_id = ?
+         ORDER BY u.email",
     )
+    .bind(&ctx.organization_id)
     .bind(project_id)
     .fetch_all(pool)
     .await?)
@@ -948,7 +998,7 @@ pub async fn add_project_member(
     ctx: &TenantCtx,
     project_id: &str,
     req: AddProjectMember,
-) -> AppResult<ProjectMember> {
+) -> AppResult<crate::domain::ProjectMemberView> {
     on_project(pool, ctx, project_id, Permission::Admin).await?;
     let project: Option<(String,)> =
         sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
@@ -964,6 +1014,14 @@ pub async fn add_project_member(
             .fetch_optional(pool)
             .await?;
     let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
+    let role: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+    )
+    .bind(&req.role_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let _ = role.ok_or_else(|| AppError::NotFound("role".into()))?;
     sqlx::query(
         "INSERT OR REPLACE INTO project_members (project_id, user_id, role_id) VALUES (?, ?, ?)",
     )
@@ -983,9 +1041,47 @@ pub async fn add_project_member(
         json!({"user_id": req.user_id, "role_id": req.role_id}),
     )
     .await?;
-    Ok(ProjectMember {
-        project_id: project_id.into(),
-        user_id: req.user_id,
-        role_id: req.role_id,
-    })
+    list_project_members(pool, ctx, project_id)
+        .await?
+        .into_iter()
+        .find(|m| m.user_id == req.user_id)
+        .ok_or_else(|| AppError::Internal("project member missing after grant".into()))
+}
+
+pub async fn remove_project_member(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    project_id: &str,
+    user_id: &str,
+) -> AppResult<()> {
+    on_project(pool, ctx, project_id, Permission::Admin).await?;
+    let project: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
+            .bind(project_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
+    let result = sqlx::query(
+        "DELETE FROM project_members WHERE project_id=? AND user_id=?",
+    )
+    .bind(project_id)
+    .bind(user_id)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("project member".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "project_member",
+        Some(project_id),
+        "revoke",
+        None,
+        json!({"user_id": user_id}),
+    )
+    .await?;
+    Ok(())
 }

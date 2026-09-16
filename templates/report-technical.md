@@ -14,6 +14,15 @@
 ## Architecture
 {{architecture.summary}}
 
+### Elements
+{{architecture.elements}}
+
+### Data flows
+{{architecture.flows}}
+
+### Trust boundaries
+{{architecture.boundaries}}
+
 ## Threats
 {{threats}}
 

@@ -32,7 +32,7 @@ export function hasToken() {
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has("content-type")) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
   const t = token();
@@ -134,6 +134,8 @@ export const client = {
       body: JSON.stringify(body),
     }),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
+  findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
+  remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
   patchFinding: (id: string, body: { status: string }) =>
     api<Record<string, unknown>>(`/findings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   evidence: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/evidence`),
@@ -173,6 +175,7 @@ export const client = {
       title: string;
       body?: string;
       url?: string;
+      storage_ref?: string;
       related_type?: string;
       related_id?: string;
     },
@@ -181,6 +184,48 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  uploadEvidence: (
+    modelId: string,
+    body: {
+      file: File;
+      title?: string;
+      related_type?: string;
+      related_id?: string;
+    },
+  ) => {
+    const form = new FormData();
+    form.append("file", body.file);
+    if (body.title?.trim()) form.append("title", body.title.trim());
+    if (body.related_type) form.append("related_type", body.related_type);
+    if (body.related_id) form.append("related_id", body.related_id);
+    return api<Record<string, unknown>>(`/threat-models/${modelId}/evidence/upload`, {
+      method: "POST",
+      body: form,
+    });
+  },
+  downloadEvidenceContent: async (id: string) => {
+    const headers = new Headers();
+    const t = token();
+    if (t) headers.set("authorization", `Bearer ${t}`);
+    const res = await fetch(`/api/v1/evidence/${id}/content`, {
+      headers,
+      credentials: "include",
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let message = res.statusText;
+      try {
+        message = JSON.parse(text)?.error?.message ?? message;
+      } catch {
+        /* keep */
+      }
+      throw new ApiError(res.status, "ERROR", message);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return { blob, filename: match?.[1] ?? "attachment.bin" };
+  },
   accept: (id: string) => api<Candidate>(`/candidates/${id}/accept`, { method: "POST", body: "{}" }),
   reject: (id: string, reason: string) =>
     api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
@@ -194,8 +239,11 @@ export const client = {
     api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
   verifyControl: (id: string, body: { result: string; notes?: string }) =>
     api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify(body) }),
-  report: (modelId: string, kind: string) =>
-    api<Record<string, string>>(`/threat-models/${modelId}/reports`, { method: "POST", body: JSON.stringify({ kind }) }),
+  report: (modelId: string, kind: string, format: "markdown" | "html" = "markdown") =>
+    api<Record<string, string>>(`/threat-models/${modelId}/reports`, {
+      method: "POST",
+      body: JSON.stringify({ kind, format }),
+    }),
   importModel: (id: string, content: string) =>
     api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
   exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
@@ -282,6 +330,8 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  removeProjectMember: (projectId: string, userId: string) =>
+    api<void>(`/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
   diff: (modelId: string, from: string, to: string) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/diff?from=${from}&to=${to}`),
   reports: (modelId: string) => api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/reports`),

@@ -13,6 +13,7 @@ export type WorkspaceTab =
   | "runs"
   | "revisions"
   | "assets"
+  | "evidence"
   | "libraries"
   | "reports"
   | "audit";

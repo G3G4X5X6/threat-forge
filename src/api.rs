@@ -1,6 +1,6 @@
 use std::convert::Infallible;
 
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{FromRequestParts, Multipart, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
@@ -19,7 +19,7 @@ use crate::application::{
     self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
     CreateModel, CreateProject, CreateReport, CreateThreatFromLibrary, LoginRequest, PatchAsset,
     PatchDataObject, PatchFinding, PatchModel, PatchProject, PatchScenario, PatchThreat,
-    ReviewAction, RiskOverride, RiskTreat, SetupRequest, VerifyControl,
+    ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -107,10 +107,17 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/threat-models/{id}/findings", get(list_findings))
         .route("/findings/{id}", axum::routing::patch(patch_finding))
+        .route("/findings", get(list_findings_inbox))
+        .route("/remediation", get(list_remediation_inbox))
         .route(
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
         )
+        .route(
+            "/threat-models/{id}/evidence/upload",
+            post(upload_evidence),
+        )
+        .route("/evidence/{id}/content", get(download_evidence_content))
         .route(
             "/threat-models/{id}/assets",
             get(list_assets).post(create_asset),
@@ -133,6 +140,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/projects/{id}/members",
             get(list_project_members).post(add_project_member),
+        )
+        .route(
+            "/projects/{id}/members/{user_id}",
+            delete(remove_project_member),
         )
         .route("/teams/{id}/members", post(add_team_member))
         .route("/api-tokens", get(list_tokens).post(create_token))
@@ -657,6 +668,24 @@ async fn patch_finding(
     )?))
 }
 
+async fn list_findings_inbox(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_findings_inbox(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn list_remediation_inbox(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_remediation_inbox(&state.pool, &ctx).await?,
+    )?))
+}
+
 async fn list_evidence(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -679,6 +708,117 @@ async fn create_evidence(
             application::create_evidence(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+async fn upload_evidence(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    let mut title = String::new();
+    let mut related_type = None;
+    let mut related_id = None;
+    let mut filename = String::new();
+    let mut content_type = None;
+    let mut bytes: Option<Vec<u8>> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "title" => {
+                title = field
+                    .text()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+            }
+            "related_type" => {
+                related_type = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
+                );
+            }
+            "related_id" => {
+                related_id = Some(
+                    field
+                        .text()
+                        .await
+                        .map_err(|e| AppError::BadRequest(e.to_string()))?,
+                );
+            }
+            "file" => {
+                filename = field
+                    .file_name()
+                    .unwrap_or("upload.bin")
+                    .to_string();
+                content_type = field.content_type().map(|v| v.to_string());
+                bytes = Some(
+                    field
+                        .bytes()
+                        .await
+                        .map_err(|e| AppError::BadRequest(e.to_string()))?
+                        .to_vec(),
+                );
+            }
+            _ => {
+                let _ = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(e.to_string()))?;
+            }
+        }
+    }
+    let Some(bytes) = bytes else {
+        return Err(AppError::Validation("multipart file field is required".into()));
+    };
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::upload_evidence_file(
+                &state,
+                &ctx,
+                &id,
+                UploadEvidenceMeta {
+                    title,
+                    related_type,
+                    related_id,
+                },
+                &filename,
+                content_type.as_deref(),
+                &bytes,
+            )
+            .await?,
+        )?),
+    ))
+}
+
+async fn download_evidence_content(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let (filename, content_type, bytes) =
+        application::evidence_file_bytes(&state, &ctx, &id).await?;
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(&content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    let disposition = format!(
+        "attachment; filename=\"{}\"",
+        filename.replace('"', "_")
+    );
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
 }
 
 async fn list_assets(
@@ -776,7 +916,7 @@ async fn create_report(
     Json(body): Json<CreateReport>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::generate_report(&state, &ctx, &id, &body.kind).await?,
+        application::generate_report(&state, &ctx, &id, &body).await?,
     )?))
 }
 
@@ -1320,4 +1460,13 @@ async fn add_project_member(
             application::v1::add_project_member(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+async fn remove_project_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, user_id)): Path<(String, String)>,
+) -> AppResult<StatusCode> {
+    application::v1::remove_project_member(&state.pool, &ctx, &id, &user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }

@@ -182,6 +182,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &[],
                     None,
                     "n/a",
+                    threat_modeling::engines::report::ReportFormat::Markdown,
                 )?
             } else {
                 threat_modeling::engines::report::render_technical(
@@ -194,6 +195,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &[],
                     None,
                     "n/a",
+                    threat_modeling::engines::report::ReportFormat::Markdown,
                 )?
             };
             println!("{body}");

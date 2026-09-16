@@ -443,6 +443,43 @@ pub struct ModelTemplate {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct FindingInboxItem {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub threat_id: Option<String>,
+    pub risk_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    pub source: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub model_name: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub open_remediation: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RemediationInboxItem {
+    pub id: String,
+    pub organization_id: String,
+    pub finding_id: String,
+    pub title: String,
+    pub status: String,
+    pub assignee: Option<String>,
+    pub due_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub finding_title: String,
+    pub model_id: String,
+    pub model_name: String,
+    pub project_id: String,
+    pub project_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Dashboard {
     pub projects: i64,
@@ -479,6 +516,16 @@ pub struct ProjectMember {
     pub project_id: String,
     pub user_id: String,
     pub role_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ProjectMemberView {
+    pub project_id: String,
+    pub user_id: String,
+    pub role_id: String,
+    pub email: String,
+    pub display_name: String,
+    pub role_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

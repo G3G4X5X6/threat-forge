@@ -12,13 +12,13 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat Management
 - Risk Management
 - Control Management
-- Findings Center
+- Findings Center (`/findings`) lists organization-wide findings and open remediation with filters, status updates, and deep links into the model workspace (`?tab=findings` / `?tab=remediation`).
 - Remediation
 - Libraries
 - Rule Packs
 - Analysis Runs
-- Reports
-- Administration
+- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, print CSS for PDF). Organization template editing and native PDF remain deferred.
+- Administration includes a Rule Packs catalog (filterable published versions) and plugin capability listing.
 - Audit
 
 ## Canvas
@@ -53,8 +53,8 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
 - Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
-- Assets tab lists and creates model-scoped Assets and Data objects (domain inventory separate from canvas stamps).
-- Projects and threat models can be renamed or deleted from the Projects page. Each project is a section (title, status/meta, actions) with a nested model table (status, kit, environment, lock, updated). Only the model name link opens the workspace.
+- Evidence tab lists model evidence and creates note/URL/file citations optionally linked to a threat or control. File uploads use local attachment storage (`storage_ref`) with download. Inspectors can still add notes on a selected record.
+- Projects page can manage project membership role overrides (grant/revoke) so organization-scoped roles can be elevated only within a project.
 - Assets and Data object rows can be removed from the inventory (tenant-scoped delete).
 - Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
 - Data objects can likewise link to architecture elements and jump to the canvas.

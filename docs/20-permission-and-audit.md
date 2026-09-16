@@ -6,6 +6,9 @@ project.read, project.write, model.read, model.write, model.lock, threat.review,
 
 ## Scope
 Organization roles can be overridden at Project membership level.
+`GET/POST /projects/{id}/members` lists and grants enriched memberships (`email`, `display_name`, `role_name`).
+`DELETE /projects/{id}/members/{user_id}` revokes a project override.
+Authorization checks (`on_project`) accept either the caller’s organization permissions or a matching permission from the project membership role.
 
 ## Audit
 Immutable AuditEvent includes actor, organization, resource type/id, action, timestamp, IP, user agent, before/after, request ID and metadata.

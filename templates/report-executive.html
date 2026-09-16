@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Executive Security Report</title>
+  <style>
+    body { font-family: "Segoe UI", system-ui, sans-serif; color: #141c2b; background: #eef1f4; margin: 0; padding: 28px; line-height: 1.45; }
+    main { max-width: 46rem; margin: 0 auto; background: #fff; border: 1px solid #aeb8c4; padding: 28px 32px; }
+    h1 { font-family: Georgia, "Times New Roman", serif; font-size: 1.75rem; margin: 0 0 1rem; letter-spacing: -0.02em; }
+    h2 { font-size: 1.05rem; margin: 1.4rem 0 0.5rem; border-bottom: 1px solid #141c2b; padding-bottom: 0.25rem; }
+    p, li { font-size: 0.95rem; }
+    ul { margin: 0.35rem 0 0; padding-left: 1.25rem; }
+    .posture { font-size: 1.15rem; font-weight: 600; }
+    .meta { color: #4e5a68; font-size: 0.85rem; }
+    .print-hint { color: #4e5a68; font-size: 0.8rem; margin-top: 1.5rem; }
+    @media print {
+      body { background: #fff; padding: 0; }
+      main { border: 0; max-width: none; padding: 0; }
+      .print-hint { display: none; }
+      a { color: inherit; text-decoration: none; }
+      h2 { break-after: avoid; }
+      ul { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Executive Security Report</h1>
+
+    <h2>Security Posture</h2>
+    <p class="posture">{{ posture }}</p>
+
+    <h2>Risk Overview</h2>
+    <p>{{ risk_overview }}</p>
+
+    <h2>Top Risks</h2>
+    {{ top_risks | safe }}
+
+    <h2>Control Coverage</h2>
+    <p>{{ control_coverage }}</p>
+
+    <h2>Remediation</h2>
+    <p>{{ remediation_summary }}</p>
+
+    <h2>Analysis Snapshot</h2>
+    <p class="meta">{{ analysis_snapshot }}</p>
+
+    <p class="print-hint">Use the browser print dialog to save as PDF.</p>
+  </main>
+</body>
+</html>

@@ -15,10 +15,10 @@ Every generated report records:
 This makes historical results reproducible and explainable.
 
 ## Pipeline
-Report Request → Job → Structured Report Model → Template Engine → HTML → PDF renderer where needed.
+Report Request → Structured Report Model → Template Engine → Markdown or HTML. PDF renderer is reserved for a later slice; v1 ships Markdown + HTML immediately.
 
 ## Templates
 Templates are versioned and customizable at organization level. Keep rendering independent from domain objects.
 
 ## Outputs
-PDF, HTML, Markdown. Architecture diagrams can be SVG/PNG.
+Markdown and HTML are generated in-process from versioned templates (`templates/report-*.md|html`). HTML includes architecture inventories (elements, flows, boundaries) and print CSS for browser print-to-PDF. Native PDF rendering and organization-level custom templates remain deferred.

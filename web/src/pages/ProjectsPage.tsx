@@ -140,6 +140,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
   const [profile, setProfile] = useState("web-api");
   const [projectName, setProjectName] = useState(String(project.name ?? ""));
   const [editing, setEditing] = useState(false);
+  const [showMembers, setShowMembers] = useState(false);
   useEffect(() => {
     setProjectName(String(project.name ?? ""));
   }, [project.name]);
@@ -240,6 +241,9 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
               <button className="btn" type="button" onClick={() => setEditing(true)}>
                 Rename
               </button>
+              <button className="btn" type="button" onClick={() => setShowMembers((v) => !v)}>
+                {showMembers ? "Hide members" : "Members"}
+              </button>
               <button
                 className="btn btn-danger"
                 type="button"
@@ -310,7 +314,130 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
           </table>
         </div>
       )}
+      {showMembers ? <ProjectMembersPanel projectId={id} /> : null}
     </section>
+  );
+}
+
+function ProjectMembersPanel({ projectId }: { projectId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [userId, setUserId] = useState("");
+  const [roleId, setRoleId] = useState("role-member");
+  const members = useQuery({
+    queryKey: ["project-members", projectId],
+    queryFn: () => client.projectMembers(projectId),
+  });
+  const users = useQuery({ queryKey: ["users"], queryFn: client.users });
+  const roles = useQuery({ queryKey: ["roles"], queryFn: client.roles });
+  const grant = useMutation({
+    mutationFn: () => client.addProjectMember(projectId, { user_id: userId, role_id: roleId }),
+    onSuccess: () => {
+      setUserId("");
+      void qc.invalidateQueries({ queryKey: ["project-members", projectId] });
+      toast("Project role granted");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => client.removeProjectMember(projectId, id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["project-members", projectId] });
+      toast("Project role revoked");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const memberIds = new Set((members.data ?? []).map((m) => String(m.user_id)));
+  const candidates = (users.data ?? []).filter((u) => !memberIds.has(String(u.id)));
+
+  return (
+    <div className="project-members">
+      <h3 className="display" style={{ fontSize: 18, margin: "4px 0 8px" }}>
+        Project role override
+      </h3>
+      <p className="kicker" style={{ marginBottom: 10 }}>
+        Grant a project role to users whose organization role is too narrow. Membership permissions
+        apply only inside this project.
+      </p>
+      <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+        <select
+          value={userId}
+          onChange={(e) => setUserId(e.target.value)}
+          aria-label="User to grant"
+        >
+          <option value="">Select user…</option>
+          {candidates.map((u) => (
+            <option key={String(u.id)} value={String(u.id)}>
+              {String(u.display_name)} ({String(u.email)})
+            </option>
+          ))}
+        </select>
+        <select value={roleId} onChange={(e) => setRoleId(e.target.value)} aria-label="Project role">
+          {(roles.data ?? [])
+            .filter((r) => ["viewer", "member", "security_engineer", "admin"].includes(String(r.name)))
+            .map((r) => (
+              <option key={String(r.id)} value={String(r.id)}>
+                {String(r.name)}
+              </option>
+            ))}
+        </select>
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={!userId || grant.isPending}
+          onClick={() => grant.mutate()}
+        >
+          Grant role
+        </button>
+      </div>
+      {members.isError && (
+        <QueryError message={(members.error as Error).message} onRetry={() => void members.refetch()} />
+      )}
+      {members.isLoading && <div className="busy">Loading members…</div>}
+      {!members.isLoading && !members.isError && (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Email</th>
+                <th>Project role</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {(members.data ?? []).length === 0 ? (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    No project-level overrides yet.
+                  </td>
+                </tr>
+              ) : (
+                (members.data ?? []).map((m) => (
+                  <tr key={String(m.user_id)}>
+                    <td>{String(m.display_name)}</td>
+                    <td>{String(m.email)}</td>
+                    <td>
+                      <span className="chip">{prettyStatus(String(m.role_name))}</span>
+                    </td>
+                    <td>
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={revoke.isPending}
+                        onClick={() => revoke.mutate(String(m.user_id))}
+                      >
+                        Revoke
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

@@ -35,6 +35,11 @@ export default function Shell({
           </Link>
         )}
         {user && (
+          <Link to="/findings" className="nav-link">
+            Findings
+          </Link>
+        )}
+        {user && (
           <Link to="/admin" className="nav-link">
             Admin
           </Link>
