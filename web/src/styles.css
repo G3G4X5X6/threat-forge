@@ -1167,6 +1167,9 @@ select:disabled {
   pointer-events: none;
   opacity: 0;
 }
+.canvas-context-menu {
+  z-index: 80;
+}
 .canvas-desk .menu-sep,
 .canvas-context-menu .menu-sep {
   height: 1px;

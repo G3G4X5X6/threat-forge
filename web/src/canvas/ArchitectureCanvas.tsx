@@ -1,4 +1,4 @@
-import * as ContextMenu from "@radix-ui/react-context-menu";
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import {
   addEdge,
   Background,
@@ -129,7 +129,7 @@ function CanvasInner({
   const dragStart = useRef<{ id: string; x: number; y: number; members: Node[] } | null>(null);
   const panePointRef = useRef<{ x: number; y: number } | null>(null);
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
-  /** Screen-space anchor so controlled ContextMenu opens at the pointer. */
+  /** Screen-space anchor so the menu opens at the pointer (not Trigger-wrapped pane). */
   const [paneMenuAnchor, setPaneMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const paneMenuPendingRef = useRef(false);
   useEffect(() => {
@@ -140,6 +140,21 @@ function CanvasInner({
     paneMenuPendingRef.current = false;
     setPaneMenuOpen(true);
   }, [paneMenuAnchor]);
+  const closePaneMenu = useCallback(() => {
+    setPaneMenuOpen(false);
+    setPaneMenuAnchor(null);
+    paneMenuPendingRef.current = false;
+  }, []);
+  const openPaneMenu = useCallback(
+    (clientX: number, clientY: number) => {
+      const p = screenToFlowPosition({ x: clientX, y: clientY });
+      panePointRef.current = snapFlowPoint(p.x, p.y);
+      paneMenuPendingRef.current = true;
+      setPaneMenuOpen(false);
+      setPaneMenuAnchor({ x: clientX, y: clientY });
+    },
+    [screenToFlowPosition],
+  );
   const selectKit = (id: ModelingKitId) => {
     setKitId(id);
     onKitChange?.(id);
@@ -586,23 +601,34 @@ function CanvasInner({
           {!arch.isLoading && nodes.length === 0 && (
             <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
           )}
-          <ContextMenu.Root
+          <DropdownMenu.Root
             open={paneMenuOpen}
             onOpenChange={(open) => {
-              setPaneMenuOpen(open);
-              if (!open) setPaneMenuAnchor(null);
+              if (!open) closePaneMenu();
+              else setPaneMenuOpen(true);
             }}
+            modal={false}
           >
             {paneMenuAnchor ? (
-              <ContextMenu.Trigger asChild>
-                <span
+              <DropdownMenu.Trigger asChild>
+                <button
+                  type="button"
                   aria-hidden
+                  tabIndex={-1}
                   className="canvas-context-menu-anchor"
                   style={{ left: paneMenuAnchor.x, top: paneMenuAnchor.y }}
                 />
-              </ContextMenu.Trigger>
+              </DropdownMenu.Trigger>
             ) : null}
-            <div className="canvas-wrap" data-tool={tool}>
+            <div
+              className="canvas-wrap"
+              data-tool={tool}
+              onContextMenuCapture={(event) => {
+                // Always suppress the browser menu on the sheet; XYFlow decides
+                // click-vs-drag and only then calls onPaneContextMenu for a click.
+                event.preventDefault();
+              }}
+            >
               <ReactFlow
                 nodes={nodes}
                 edges={edges}
@@ -658,6 +684,7 @@ function CanvasInner({
                 onNodeDragStop={() => persistView()}
                 onSelectionChange={onSelectionChange}
                 onPaneClick={() => {
+                  closePaneMenu();
                   setSelected(null);
                   setFocusIds([]);
                   setConnectFrom(null);
@@ -666,11 +693,7 @@ function CanvasInner({
                 }}
                 onPaneContextMenu={(event) => {
                   event.preventDefault();
-                  const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-                  panePointRef.current = snapFlowPoint(p.x, p.y);
-                  paneMenuPendingRef.current = true;
-                  setPaneMenuOpen(false);
-                  setPaneMenuAnchor({ x: event.clientX, y: event.clientY });
+                  openPaneMenu(event.clientX, event.clientY);
                 }}
                 onNodesDelete={(deleted) => {
                   const ids = new Set(deleted.map((n) => n.id));
@@ -690,7 +713,7 @@ function CanvasInner({
                 }}
                 deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
                 selectionOnDrag={tool === "select"}
-                panOnDrag={tool === "pan" ? true : [1, 2]}
+                panOnDrag={tool === "pan" ? [0, 1, 2] : [1, 2]}
                 multiSelectionKeyCode="Shift"
                 nodesDraggable={!locked && tool !== "connect"}
                 nodesConnectable={!locked && tool === "connect"}
@@ -708,11 +731,11 @@ function CanvasInner({
                 <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
               </ReactFlow>
             </div>
-            <ContextMenu.Portal>
-              <ContextMenu.Content className="menu canvas-context-menu">
-                <ContextMenu.Label className="menu-meta">Add</ContextMenu.Label>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content className="menu canvas-context-menu" side="bottom" align="start" sideOffset={0}>
+                <DropdownMenu.Label className="menu-meta">Add</DropdownMenu.Label>
                 {kit.stamps.map((stamp) => (
-                  <ContextMenu.Item
+                  <DropdownMenu.Item
                     key={stamp.type}
                     className="menu-item"
                     disabled={locked}
@@ -723,10 +746,10 @@ function CanvasInner({
                     }}
                   >
                     <StampGlyph type={stamp.type} /> {stamp.label}
-                  </ContextMenu.Item>
+                  </DropdownMenu.Item>
                 ))}
                 {kit.zones.map((zone) => (
-                  <ContextMenu.Item
+                  <DropdownMenu.Item
                     key={zone.label}
                     className="menu-item"
                     disabled={locked}
@@ -737,26 +760,26 @@ function CanvasInner({
                     }}
                   >
                     <ZoneGlyph /> {zone.label}
-                  </ContextMenu.Item>
+                  </DropdownMenu.Item>
                 ))}
-                <ContextMenu.Separator className="menu-sep" />
-                <ContextMenu.Label className="menu-meta">Actions</ContextMenu.Label>
-                <ContextMenu.Item
+                <DropdownMenu.Separator className="menu-sep" />
+                <DropdownMenu.Label className="menu-meta">Actions</DropdownMenu.Label>
+                <DropdownMenu.Item
                   className="menu-item"
                   disabled={locked || !selected}
                   onSelect={() => removeSelection()}
                 >
                   Delete selection
-                </ContextMenu.Item>
-                <ContextMenu.Item className="menu-item" onSelect={() => arrangeGraph()}>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item className="menu-item" onSelect={() => arrangeGraph()}>
                   Arrange
-                </ContextMenu.Item>
-                <ContextMenu.Item className="menu-item" onSelect={() => walkStride()}>
+                </DropdownMenu.Item>
+                <DropdownMenu.Item className="menu-item" onSelect={() => walkStride()}>
                   Next STRIDE
-                </ContextMenu.Item>
-              </ContextMenu.Content>
-            </ContextMenu.Portal>
-          </ContextMenu.Root>
+                </DropdownMenu.Item>
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
         </CanvasSheetProvider>
       </div>
       {model ? (
