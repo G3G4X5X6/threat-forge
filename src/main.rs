@@ -246,8 +246,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Plugin { action } => {
             let config = AppConfig::load(None, None, false);
-            let plugins =
-                threat_modeling::plugin::installed(&config.data_dir.join("plugins"));
+            let plugins = threat_modeling::plugin::installed(&config.data_dir.join("plugins"));
             println!("plugin runtime is deny-by-default ({action}); WASM execution deferred");
             for plugin in plugins {
                 println!(

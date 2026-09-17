@@ -218,8 +218,14 @@ fn architecture_flows(model: &CanonicalModel, format: ReportFormat) -> String {
         .collect();
     item_list(
         model.flows.iter().map(|flow| {
-            let source = names.get(flow.source_id.as_str()).copied().unwrap_or(flow.source_id.as_str());
-            let target = names.get(flow.target_id.as_str()).copied().unwrap_or(flow.target_id.as_str());
+            let source = names
+                .get(flow.source_id.as_str())
+                .copied()
+                .unwrap_or(flow.source_id.as_str());
+            let target = names
+                .get(flow.target_id.as_str())
+                .copied()
+                .unwrap_or(flow.target_id.as_str());
             let protocol = flow
                 .protocol
                 .as_deref()
@@ -232,10 +238,7 @@ fn architecture_flows(model: &CanonicalModel, format: ReportFormat) -> String {
 }
 
 fn architecture_boundaries(model: &CanonicalModel, format: ReportFormat) -> String {
-    item_list(
-        model.boundaries.iter().map(|b| b.name.clone()),
-        format,
-    )
+    item_list(model.boundaries.iter().map(|b| b.name.clone()), format)
 }
 
 fn evidence_text(raw: &str) -> String {
@@ -529,7 +532,10 @@ boundaries:
         assert!(body.contains("<ul>"), "{body}");
         assert!(body.contains("Technical Threat Model Report"), "{body}");
         assert!(body.contains("Internet User — external_entity"), "{body}");
-        assert!(body.contains("Internet User → API Service (https)"), "{body}");
+        assert!(
+            body.contains("Internet User → API Service (https)"),
+            "{body}"
+        );
         assert!(body.contains("Edge Zone"), "{body}");
         assert!(body.contains("@media print"), "{body}");
     }

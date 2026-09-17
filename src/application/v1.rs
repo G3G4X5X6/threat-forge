@@ -6,8 +6,9 @@ use utoipa::ToSchema;
 use crate::auth::{generate_session_token, hash_password, hash_token};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate, OrganizationSettings,
-    Permission, RemediationTask, ReportTemplate, RiskModel, Role, Team, TenantCtx, User,
+    ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate,
+    OrganizationSettings, Permission, RemediationTask, ReportTemplate, RiskModel, Role, Team,
+    TenantCtx, User,
 };
 use crate::engines::risk::RiskModelDef;
 use crate::error::{AppError, AppResult};
@@ -1135,8 +1136,8 @@ pub async fn simulate_rule(
     if crate::engines::validation::has_errors(&issues) {
         return Err(AppError::Validation("model has validation errors".into()));
     }
-    let hits = crate::engines::analyze_with_rules(&canonical, &[def])
-        .map_err(AppError::Internal)?;
+    let hits =
+        crate::engines::analyze_with_rules(&canonical, &[def]).map_err(AppError::Internal)?;
     let hit_rows: Vec<Value> = hits
         .iter()
         .map(|h| {
@@ -1182,13 +1183,11 @@ pub async fn publish_rule_version(
             current.status
         )));
     }
-    sqlx::query(
-        "UPDATE rule_versions SET status='published' WHERE id=? AND organization_id=?",
-    )
-    .bind(id)
-    .bind(&ctx.organization_id)
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE rule_versions SET status='published' WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
     audit(
         pool,
         Some(&ctx.organization_id),
@@ -1298,11 +1297,7 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
 }
 
-pub async fn search(
-    pool: &SqlitePool,
-    ctx: &TenantCtx,
-    query: &str,
-) -> AppResult<SearchResponse> {
+pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResult<SearchResponse> {
     ctx.require(Permission::ProjectRead)?;
     let q = query.trim();
     if q.len() < 2 {
@@ -1616,14 +1611,13 @@ pub async fn delete_report_template(
 ) -> AppResult<()> {
     ctx.require(Permission::Admin)?;
     let (kind, format) = validate_report_kind_format(kind, format)?;
-    let result = sqlx::query(
-        "DELETE FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&kind)
-    .bind(&format)
-    .execute(pool)
-    .await?;
+    let result =
+        sqlx::query("DELETE FROM report_templates WHERE organization_id=? AND kind=? AND format=?")
+            .bind(&ctx.organization_id)
+            .bind(&kind)
+            .bind(&format)
+            .execute(pool)
+            .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound("report template".into()));
     }
@@ -1867,14 +1861,13 @@ pub async fn purge_retention(
     }
     let deleted_audit_events = query.execute(pool).await?.rows_affected();
 
-    let deleted_reports = sqlx::query(
-        "DELETE FROM reports WHERE organization_id=? AND created_at < ?",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&reports_cutoff)
-    .execute(pool)
-    .await?
-    .rows_affected();
+    let deleted_reports =
+        sqlx::query("DELETE FROM reports WHERE organization_id=? AND created_at < ?")
+            .bind(&ctx.organization_id)
+            .bind(&reports_cutoff)
+            .execute(pool)
+            .await?
+            .rows_affected();
 
     let deleted_jobs = sqlx::query("DELETE FROM jobs WHERE organization_id=? AND created_at < ?")
         .bind(&ctx.organization_id)
@@ -1897,14 +1890,13 @@ pub async fn purge_retention(
             .execute(pool)
             .await?;
     }
-    let deleted_analysis_runs = sqlx::query(
-        "DELETE FROM analysis_runs WHERE organization_id=? AND created_at < ?",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&analysis_cutoff)
-    .execute(pool)
-    .await?
-    .rows_affected();
+    let deleted_analysis_runs =
+        sqlx::query("DELETE FROM analysis_runs WHERE organization_id=? AND created_at < ?")
+            .bind(&ctx.organization_id)
+            .bind(&analysis_cutoff)
+            .execute(pool)
+            .await?
+            .rows_affected();
 
     audit(
         pool,
@@ -2332,13 +2324,11 @@ pub async fn remove_project_member(
             .fetch_optional(pool)
             .await?;
     let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
-    let result = sqlx::query(
-        "DELETE FROM project_members WHERE project_id=? AND user_id=?",
-    )
-    .bind(project_id)
-    .bind(user_id)
-    .execute(pool)
-    .await?;
+    let result = sqlx::query("DELETE FROM project_members WHERE project_id=? AND user_id=?")
+        .bind(project_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
     if result.rows_affected() == 0 {
         return Err(AppError::NotFound("project member".into()));
     }

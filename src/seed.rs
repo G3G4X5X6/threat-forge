@@ -134,7 +134,12 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Spoofing",
             Some("Pretending to be something or someone else"),
         ),
-        ("STRIDE", "tampering", "Tampering", Some("Modifying data or code")),
+        (
+            "STRIDE",
+            "tampering",
+            "Tampering",
+            Some("Modifying data or code"),
+        ),
         (
             "STRIDE",
             "repudiation",
@@ -173,7 +178,12 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             None,
         ),
         ("CWE", "CWE-352", "Cross-Site Request Forgery (CSRF)", None),
-        ("CWE", "CWE-250", "Execution with Unnecessary Privileges", None),
+        (
+            "CWE",
+            "CWE-250",
+            "Execution with Unnecessary Privileges",
+            None,
+        ),
         (
             "CWE",
             "CWE-915",
@@ -437,11 +447,13 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(&ts)
         .execute(pool)
         .await?;
-        sqlx::query("UPDATE controls SET taxonomy_json=? WHERE control_id=? AND organization_id IS NULL")
-            .bind(taxonomy_json)
-            .bind(control_id)
-            .execute(pool)
-            .await?;
+        sqlx::query(
+            "UPDATE controls SET taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
+        )
+        .bind(taxonomy_json)
+        .bind(control_id)
+        .execute(pool)
+        .await?;
     }
 
     Ok(())

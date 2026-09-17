@@ -98,13 +98,10 @@ impl TestApp {
             body.extend_from_slice(b"\r\n");
         }
         body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-        let mut builder = Request::builder()
-            .method("POST")
-            .uri(path)
-            .header(
-                "content-type",
-                format!("multipart/form-data; boundary={boundary}"),
-            );
+        let mut builder = Request::builder().method("POST").uri(path).header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        );
         if let Some(token) = token {
             builder = builder.header("authorization", format!("Bearer {token}"));
         }
@@ -1911,7 +1908,9 @@ async fn projects_and_threat_models_can_be_deleted() {
         .json(
             "POST",
             &format!("/api/v1/projects/{project_id}/threat-models"),
-            Some(json!({"name": "Doomed Model", "environment": "production", "profile": "web-api"})),
+            Some(
+                json!({"name": "Doomed Model", "environment": "production", "profile": "web-api"}),
+            ),
             Some(&token),
         )
         .await;
@@ -1920,7 +1919,9 @@ async fn projects_and_threat_models_can_be_deleted() {
         .json(
             "POST",
             &format!("/api/v1/projects/{project_id}/threat-models"),
-            Some(json!({"name": "Keep Then Cascade", "environment": "production", "profile": "sdl"})),
+            Some(
+                json!({"name": "Keep Then Cascade", "environment": "production", "profile": "sdl"}),
+            ),
             Some(&token),
         )
         .await;
@@ -2007,7 +2008,9 @@ async fn reports_can_be_generated_as_html() {
         .json(
             "POST",
             &format!("/api/v1/projects/{project_id}/threat-models"),
-            Some(json!({"name": "Report Model", "environment": "production", "profile": "web-api"})),
+            Some(
+                json!({"name": "Report Model", "environment": "production", "profile": "web-api"}),
+            ),
             Some(&token),
         )
         .await;
@@ -2133,7 +2136,9 @@ async fn evidence_file_can_be_uploaded_and_downloaded() {
         .json(
             "POST",
             &format!("/api/v1/projects/{project_id}/threat-models"),
-            Some(json!({"name": "Upload Model", "environment": "production", "profile": "web-api"})),
+            Some(
+                json!({"name": "Upload Model", "environment": "production", "profile": "web-api"}),
+            ),
             Some(&token),
         )
         .await;
@@ -2461,15 +2466,21 @@ async fn taxonomy_catalog_and_threat_mapping() {
     let items = taxonomy.as_array().unwrap();
     assert!(items.len() >= 10, "{taxonomy}");
     assert!(
-        items.iter().any(|row| row["scheme"] == "CWE" && row["key"] == "CWE-306"),
+        items
+            .iter()
+            .any(|row| row["scheme"] == "CWE" && row["key"] == "CWE-306"),
         "{taxonomy}"
     );
     assert!(
-        items.iter().any(|row| row["scheme"] == "NIST" && row["key"] == "AC-3"),
+        items
+            .iter()
+            .any(|row| row["scheme"] == "NIST" && row["key"] == "AC-3"),
         "{taxonomy}"
     );
     assert!(
-        items.iter().any(|row| row["scheme"] == "ISO" && row["key"] == "A.8.24"),
+        items
+            .iter()
+            .any(|row| row["scheme"] == "ISO" && row["key"] == "A.8.24"),
         "{taxonomy}"
     );
 
@@ -2626,7 +2637,8 @@ async fn global_search_finds_models_threats_and_library() {
     assert_eq!(status, StatusCode::OK, "{found}");
     let hits = found["hits"].as_array().unwrap();
     assert!(
-        hits.iter().any(|hit| hit["kind"] == "project" && hit["title"] == "Searchable Checkout"),
+        hits.iter()
+            .any(|hit| hit["kind"] == "project" && hit["title"] == "Searchable Checkout"),
         "{found}"
     );
     assert!(
@@ -2685,14 +2697,7 @@ async fn auth_password_reset_change_verify_and_logout_all() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
 
-    let (status, _) = app
-        .json(
-            "GET",
-            "/api/v1/auth/me",
-            None,
-            Some(&token),
-        )
-        .await;
+    let (status, _) = app.json("GET", "/api/v1/auth/me", None, Some(&token)).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 
     let (status, login) = app
@@ -2787,7 +2792,12 @@ async fn auth_password_reset_change_verify_and_logout_all() {
     assert_eq!(me2["email_verified"], true, "{me2}");
 
     let (status, _) = app
-        .json("POST", "/api/v1/auth/logout-all", None, Some(&analyst_token))
+        .json(
+            "POST",
+            "/api/v1/auth/logout-all",
+            None,
+            Some(&analyst_token),
+        )
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = app
@@ -2879,7 +2889,10 @@ async fn organization_report_template_overrides_generation() {
         .await;
     assert_eq!(status, StatusCode::OK, "{report2}");
     assert!(
-        !report2["body"].as_str().unwrap_or_default().contains("ORG_OVERRIDE"),
+        !report2["body"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("ORG_OVERRIDE"),
         "{report2}"
     );
 }
@@ -2942,7 +2955,9 @@ async fn model_comments_and_activity_feed() {
     assert_eq!(status, StatusCode::OK, "{activity}");
     let items = activity.as_array().unwrap();
     assert!(
-        items.iter().any(|row| row["kind"] == "comment" && row["body"] == "Please review the auth boundary."),
+        items.iter().any(
+            |row| row["kind"] == "comment" && row["body"] == "Please review the auth boundary."
+        ),
         "{activity}"
     );
 
@@ -3028,7 +3043,10 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
         .json("POST", "/api/v1/retention-policy/purge", None, Some(&token))
         .await;
     assert_eq!(status, StatusCode::OK, "{purged}");
-    assert!(purged["deleted_audit_events"].as_u64().unwrap_or(0) >= 1, "{purged}");
+    assert!(
+        purged["deleted_audit_events"].as_u64().unwrap_or(0) >= 1,
+        "{purged}"
+    );
 
     let remaining_critical: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND action='password_change' AND created_at=?",
@@ -3529,7 +3547,10 @@ async fn revision_compare_reports_architecture_rename_and_add() {
         "expected added db: {added:?}"
     );
     let changed = diff["elements"]["changed"].as_array().unwrap();
-    let api_change = changed.iter().find(|e| e["id"] == "api").expect("api rename");
+    let api_change = changed
+        .iter()
+        .find(|e| e["id"] == "api")
+        .expect("api rename");
     assert!(
         api_change["fields"]
             .as_array()
@@ -3539,18 +3560,13 @@ async fn revision_compare_reports_architecture_rename_and_add() {
         "{api_change}"
     );
     let flow_added = diff["flows"]["added"].as_array().unwrap();
-    assert!(
-        flow_added.iter().any(|f| f["id"] == "f2"),
-        "{flow_added:?}"
-    );
+    assert!(flow_added.iter().any(|f| f["id"] == "f2"), "{flow_added:?}");
     let boundary_changed = diff["boundaries"]["changed"].as_array().unwrap();
     assert!(
-        boundary_changed.iter().any(|b| b["id"] == "zone"
-            && b["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|f| f == "name")),
+        boundary_changed
+            .iter()
+            .any(|b| b["id"] == "zone"
+                && b["fields"].as_array().unwrap().iter().any(|f| f == "name")),
         "{boundary_changed:?}"
     );
     assert!(diff["added_elements"]

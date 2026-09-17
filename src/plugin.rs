@@ -52,11 +52,9 @@ fn sanitize_capabilities(caps: Vec<String>) -> Vec<String> {
 
 fn load_manifest_file(path: &Path) -> AppResult<PluginManifest> {
     let text = std::fs::read_to_string(path).map_err(|e| AppError::Internal(e.to_string()))?;
-    let mut manifest: PluginManifest =
-        serde_json::from_str(&text).map_err(|e| AppError::Validation(format!(
-            "invalid plugin manifest {}: {e}",
-            path.display()
-        )))?;
+    let mut manifest: PluginManifest = serde_json::from_str(&text).map_err(|e| {
+        AppError::Validation(format!("invalid plugin manifest {}: {e}", path.display()))
+    })?;
     if manifest.id.trim().is_empty() || manifest.name.trim().is_empty() {
         return Err(AppError::Validation(format!(
             "plugin manifest {} requires id and name",

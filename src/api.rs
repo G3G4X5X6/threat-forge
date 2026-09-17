@@ -18,10 +18,10 @@ use utoipa::OpenApi;
 use crate::application::{
     self, ArchitectureWrite, ChangePassword, CreateAsset, CreateComment, CreateControl,
     CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReport,
-    CreateThreatFromLibrary, EmailVerifyConfirm, LoginRequest, PatchAsset, PatchDataObject,
-    PatchFinding, PatchModel, PatchProject, PatchScenario, PatchThreat, PasswordResetConfirm,
-    PasswordResetRequest, ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta,
-    VerifyControl,
+    CreateThreatFromLibrary, EmailVerifyConfirm, LoginRequest, PasswordResetConfirm,
+    PasswordResetRequest, PatchAsset, PatchDataObject, PatchFinding, PatchModel, PatchProject,
+    PatchScenario, PatchThreat, ReviewAction, RiskOverride, RiskTreat, SetupRequest,
+    UploadEvidenceMeta, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -127,10 +127,7 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
         )
-        .route(
-            "/threat-models/{id}/evidence/upload",
-            post(upload_evidence),
-        )
+        .route("/threat-models/{id}/evidence/upload", post(upload_evidence))
         .route("/evidence/{id}/content", get(download_evidence_content))
         .route(
             "/threat-models/{id}/assets",
@@ -449,10 +446,7 @@ async fn email_verification_confirm(
 }
 
 #[utoipa::path(get, path = "/api/v1/auth/me")]
-async fn me(
-    State(state): State<AppState>,
-    Auth(ctx): Auth,
-) -> AppResult<Json<AuthUser>> {
+async fn me(State(state): State<AppState>, Auth(ctx): Auth) -> AppResult<Json<AuthUser>> {
     Ok(Json(
         application::load_auth_user(&state.pool, &ctx.user_id).await?,
     ))
@@ -850,10 +844,7 @@ async fn upload_evidence(
                 );
             }
             "file" => {
-                filename = field
-                    .file_name()
-                    .unwrap_or("upload.bin")
-                    .to_string();
+                filename = field.file_name().unwrap_or("upload.bin").to_string();
                 content_type = field.content_type().map(|v| v.to_string());
                 bytes = Some(
                     field
@@ -872,7 +863,9 @@ async fn upload_evidence(
         }
     }
     let Some(bytes) = bytes else {
-        return Err(AppError::Validation("multipart file field is required".into()));
+        return Err(AppError::Validation(
+            "multipart file field is required".into(),
+        ));
     };
     Ok((
         StatusCode::CREATED,
@@ -909,10 +902,7 @@ async fn download_evidence_content(
         HeaderValue::from_str(&content_type)
             .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
     );
-    let disposition = format!(
-        "attachment; filename=\"{}\"",
-        filename.replace('"', "_")
-    );
+    let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', "_"));
     if let Ok(value) = HeaderValue::from_str(&disposition) {
         headers.insert(header::CONTENT_DISPOSITION, value);
     }

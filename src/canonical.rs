@@ -382,52 +382,31 @@ impl CanonicalModel {
     pub fn diff_architecture(&self, other: &CanonicalModel) -> ArchitectureDiff {
         ArchitectureDiff {
             elements: diff_entities(
-                self.elements.iter().map(|e| {
-                    (
-                        e.id.clone(),
-                        e.name.clone(),
-                        element_fields(e),
-                    )
-                }),
-                other.elements.iter().map(|e| {
-                    (
-                        e.id.clone(),
-                        e.name.clone(),
-                        element_fields(e),
-                    )
-                }),
+                self.elements
+                    .iter()
+                    .map(|e| (e.id.clone(), e.name.clone(), element_fields(e))),
+                other
+                    .elements
+                    .iter()
+                    .map(|e| (e.id.clone(), e.name.clone(), element_fields(e))),
             ),
             flows: diff_entities(
-                self.flows.iter().map(|f| {
-                    (
-                        f.id.clone(),
-                        flow_label(f),
-                        flow_fields(f),
-                    )
-                }),
-                other.flows.iter().map(|f| {
-                    (
-                        f.id.clone(),
-                        flow_label(f),
-                        flow_fields(f),
-                    )
-                }),
+                self.flows
+                    .iter()
+                    .map(|f| (f.id.clone(), flow_label(f), flow_fields(f))),
+                other
+                    .flows
+                    .iter()
+                    .map(|f| (f.id.clone(), flow_label(f), flow_fields(f))),
             ),
             boundaries: diff_entities(
-                self.boundaries.iter().map(|b| {
-                    (
-                        b.id.clone(),
-                        b.name.clone(),
-                        boundary_fields(b),
-                    )
-                }),
-                other.boundaries.iter().map(|b| {
-                    (
-                        b.id.clone(),
-                        b.name.clone(),
-                        boundary_fields(b),
-                    )
-                }),
+                self.boundaries
+                    .iter()
+                    .map(|b| (b.id.clone(), b.name.clone(), boundary_fields(b))),
+                other
+                    .boundaries
+                    .iter()
+                    .map(|b| (b.id.clone(), b.name.clone(), boundary_fields(b))),
             ),
             threats: diff_domain_summaries(&self.threats, &other.threats),
             risks: diff_domain_summaries(&self.risks, &other.risks),
@@ -448,10 +427,7 @@ fn domain_fields(item: &DomainObjectSummary) -> Vec<(String, String)> {
     fields
 }
 
-fn diff_domain_summaries(
-    from: &[DomainObjectSummary],
-    to: &[DomainObjectSummary],
-) -> EntityDiff {
+fn diff_domain_summaries(from: &[DomainObjectSummary], to: &[DomainObjectSummary]) -> EntityDiff {
     diff_entities(
         from.iter()
             .map(|item| (item.id.clone(), item.title.clone(), domain_fields(item))),
@@ -471,10 +447,7 @@ fn element_fields(e: &CanonicalElement) -> Vec<(String, String)> {
     vec![
         ("name".into(), e.name.clone()),
         ("type".into(), e.type_name.clone()),
-        (
-            "subtype".into(),
-            e.subtype.clone().unwrap_or_default(),
-        ),
+        ("subtype".into(), e.subtype.clone().unwrap_or_default()),
         (
             "description".into(),
             e.description.clone().unwrap_or_default(),
@@ -489,14 +462,8 @@ fn flow_fields(f: &CanonicalFlow) -> Vec<(String, String)> {
     vec![
         ("source_id".into(), f.source_id.clone()),
         ("target_id".into(), f.target_id.clone()),
-        (
-            "name".into(),
-            f.name.clone().unwrap_or_default(),
-        ),
-        (
-            "protocol".into(),
-            f.protocol.clone().unwrap_or_default(),
-        ),
+        ("name".into(), f.name.clone().unwrap_or_default()),
+        ("protocol".into(), f.protocol.clone().unwrap_or_default()),
         ("authentication".into(), stable_json(&f.authentication)),
         ("encryption".into(), stable_json(&f.encryption)),
         ("data_ids".into(), sorted_join(&f.data_ids)),
@@ -507,10 +474,7 @@ fn flow_fields(f: &CanonicalFlow) -> Vec<(String, String)> {
 fn boundary_fields(b: &CanonicalBoundary) -> Vec<(String, String)> {
     vec![
         ("name".into(), b.name.clone()),
-        (
-            "parent_id".into(),
-            b.parent_id.clone().unwrap_or_default(),
-        ),
+        ("parent_id".into(), b.parent_id.clone().unwrap_or_default()),
         ("member_ids".into(), sorted_join(&b.member_ids)),
         ("properties".into(), stable_json(&b.properties)),
     ]
