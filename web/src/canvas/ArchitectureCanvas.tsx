@@ -300,6 +300,11 @@ function CanvasInner({
         walkStride();
         return;
       }
+      if (e.shiftKey && (e.key === "a" || e.key === "A")) {
+        e.preventDefault();
+        arrangeGraph();
+        return;
+      }
       if (locked) return;
       if (e.key === "v" || e.key === "V") {
         setTool("select");
@@ -307,10 +312,6 @@ function CanvasInner({
       }
       if (e.key === "c" || e.key === "C") setTool("connect");
       if (e.key === "h" || e.key === "H") setTool("pan");
-      if (e.shiftKey && (e.key === "a" || e.key === "A")) {
-        e.preventDefault();
-        arrangeGraph();
-      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
