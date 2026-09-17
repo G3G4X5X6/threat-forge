@@ -700,8 +700,9 @@ function CanvasInner({
               e.id === id
                 ? {
                     ...e,
-                    label: patch.protocol,
+                    label: patch.protocol ?? e.label,
                     data: {
+                      ...e.data,
                       authentication_json: patch.authentication_json,
                       encryption_json: patch.encryption_json,
                     },

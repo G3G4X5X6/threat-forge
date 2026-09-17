@@ -617,6 +617,23 @@ describe("canvas architecture projection", () => {
     ]);
     expect(shouldRemoveWaypoint({ x: 5, y: 3 }, { x: 0, y: 0 }, { x: 200, y: 0 })).toBe(true);
     expect(shouldRemoveWaypoint({ x: 100, y: 40 }, { x: 0, y: 0 }, { x: 200, y: 0 })).toBe(false);
+    const chain = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ];
+    expect(insertWaypoint(chain, { x: 50, y: 20 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 60, y: 20 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ]);
+    expect(insertWaypoint(chain, { x: 110, y: 60 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 120, y: 60 },
+      { x: 100, y: 100 },
+    ]);
   });
 
   it("places stamps and nested zones on the 20px grid", () => {
@@ -809,6 +826,65 @@ describe("canvas architecture projection", () => {
       next,
     );
     expect(JSON.parse(cleared.flows[0]!.properties_json).waypoints).toBeUndefined();
+  });
+
+  it("keeps existing flow waypoints when inspector edits edge data without waypoints", () => {
+    const current: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "flow-1",
+          source_id: "internet",
+          target_id: "api",
+          protocol: "HTTPS",
+          authentication_json: '{"required":false}',
+          encryption_json: '{"enabled":true}',
+          properties_json: JSON.stringify({
+            source_handle: "right",
+            target_handle: "left",
+            waypoints: [{ x: 200, y: 80 }],
+          }),
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          sourceHandle: "right",
+          targetHandle: "left",
+          label: "HTTPS",
+          data: {
+            authentication_json: '{"required":true}',
+            encryption_json: '{"enabled":false}',
+          },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(next.flows[0]!.properties_json).waypoints).toEqual([{ x: 200, y: 80 }]);
+    expect(next.flows[0]).toMatchObject({
+      authentication_json: '{"required":true}',
+      encryption_json: '{"enabled":false}',
+    });
   });
 
   it("resolves canvas subjects for scenarios, risks, and controls through the linked threat", () => {
