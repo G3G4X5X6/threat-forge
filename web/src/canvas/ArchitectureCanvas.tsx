@@ -60,6 +60,7 @@ import {
   selectionFromPicked,
   type Selection,
 } from "./inspector";
+import { CanvasSheetProvider } from "./canvas-context";
 import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
 
 type OverlayMode = "threats" | "risks" | "off";
@@ -233,6 +234,11 @@ function CanvasInner({
   const persistView = useCallback(() => {
     persist(getNodes(), getEdges());
   }, [getEdges, getNodes, persist]);
+
+  const sheetCtx = useMemo(
+    () => ({ locked, persistView }),
+    [locked, persistView],
+  );
 
   const arrangeGraph = useCallback(() => {
     const current = archRef.current;
@@ -554,12 +560,13 @@ function CanvasInner({
         </div>
       </div>
       <div className="canvas-stage">
-        {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
-        {!arch.isLoading && nodes.length === 0 && (
-          <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
-        )}
-        <div className="canvas-wrap" data-tool={tool}>
-          <ReactFlow
+        <CanvasSheetProvider value={sheetCtx}>
+          {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
+          {!arch.isLoading && nodes.length === 0 && (
+            <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
+          )}
+          <div className="canvas-wrap" data-tool={tool}>
+            <ReactFlow
             nodes={nodes}
             edges={edges}
             onNodesChange={(changes) => {
@@ -653,7 +660,8 @@ function CanvasInner({
             />
             <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
           </ReactFlow>
-        </div>
+          </div>
+        </CanvasSheetProvider>
       </div>
       {model ? (
         <CanvasInspector
