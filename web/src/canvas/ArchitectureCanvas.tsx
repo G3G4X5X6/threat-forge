@@ -659,6 +659,12 @@ function CanvasInner({
               allowPaneMenuRef.current = true;
               setPaneMenuOpen(true);
             }}
+            onNodeContextMenu={(event) => {
+              event.stopPropagation();
+            }}
+            onEdgeContextMenu={(event) => {
+              event.stopPropagation();
+            }}
             onNodesDelete={(deleted) => {
               const ids = new Set(deleted.map((n) => n.id));
               persist(
@@ -677,7 +683,7 @@ function CanvasInner({
             }}
             deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
             selectionOnDrag={tool === "select"}
-            panOnDrag={tool === "pan" ? true : [1]}
+            panOnDrag={tool === "pan" ? [0, 1] : [1]}
             multiSelectionKeyCode="Shift"
             nodesDraggable={!locked && tool !== "connect"}
             nodesConnectable={!locked && tool === "connect"}
