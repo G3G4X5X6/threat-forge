@@ -43,6 +43,80 @@ export function snapPoint(x: number, y: number, grid = GRID_SIZE): { x: number; 
   };
 }
 
+export type FlowWaypoint = { x: number; y: number };
+
+export const WAYPOINT_REMOVE_RADIUS = 24;
+
+export function normalizeWaypoints(value: unknown): FlowWaypoint[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const points: FlowWaypoint[] = [];
+  for (const row of value) {
+    if (!row || typeof row !== "object") continue;
+    const x = Number((row as { x?: unknown }).x);
+    const y = Number((row as { y?: unknown }).y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    points.push(snapPoint(x, y));
+  }
+  return points.length > 0 ? points : undefined;
+}
+
+export function polylinePath(points: FlowWaypoint[]): string {
+  if (points.length === 0) return "";
+  const [first, ...rest] = points;
+  return [`M ${first!.x},${first!.y}`, ...rest.map((p) => `L ${p.x},${p.y}`)].join(" ");
+}
+
+export function polylineLabelPoint(points: FlowWaypoint[]): FlowWaypoint {
+  if (points.length === 0) return { x: 0, y: 0 };
+  if (points.length === 1) return points[0]!;
+  const i = Math.floor((points.length - 1) / 2);
+  const a = points[i]!;
+  const b = points[i + 1] ?? a;
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+function dist2(a: FlowWaypoint, b: FlowWaypoint): number {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return dx * dx + dy * dy;
+}
+
+function distToSegment(p: FlowWaypoint, a: FlowWaypoint, b: FlowWaypoint): number {
+  const abx = b.x - a.x;
+  const aby = b.y - a.y;
+  const apx = p.x - a.x;
+  const apy = p.y - a.y;
+  const ab2 = abx * abx + aby * aby;
+  const t = ab2 === 0 ? 0 : Math.max(0, Math.min(1, (apx * abx + apy * aby) / ab2));
+  return dist2(p, { x: a.x + abx * t, y: a.y + aby * t });
+}
+
+/** `points` is the full chain including source and target endpoints. */
+export function insertWaypoint(points: FlowWaypoint[], point: FlowWaypoint): FlowWaypoint[] {
+  const snapped = snapPoint(point.x, point.y);
+  if (points.length < 2) return [...points, snapped];
+  let bestSeg = 0;
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < points.length - 1; i++) {
+    const d = distToSegment(snapped, points[i]!, points[i + 1]!);
+    if (d < best) {
+      best = d;
+      bestSeg = i;
+    }
+  }
+  return [...points.slice(0, bestSeg + 1), snapped, ...points.slice(bestSeg + 1)];
+}
+
+export function shouldRemoveWaypoint(
+  point: FlowWaypoint,
+  source: FlowWaypoint,
+  target: FlowWaypoint,
+  radius = WAYPOINT_REMOVE_RADIUS,
+): boolean {
+  const r2 = radius * radius;
+  return dist2(point, source) <= r2 || dist2(point, target) <= r2;
+}
+
 /** True when (x, y) sits on the hollow ring of a trust boundary (for hit-testing). */
 export function pointOnBoundaryRing(
   rect: Pick<Rect, "x" | "y" | "width" | "height">,

@@ -39,6 +39,11 @@ import {
   stridePrompt,
   strideWalk,
   unionRuleFlags,
+  normalizeWaypoints,
+  polylinePath,
+  polylineLabelPoint,
+  insertWaypoint,
+  shouldRemoveWaypoint,
 } from "./graph";
 
 const production = { id: "prod", x: 220, y: 48, width: 520, height: 280 };
@@ -573,6 +578,45 @@ describe("canvas architecture projection", () => {
     expect(snapPoint(47, 93, 20)).toEqual({ x: 40, y: 100 });
     expect(snapPoint(50, 10, 20)).toEqual({ x: 60, y: 20 });
     expect(snapPoint(0, 0, 20)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("normalizes waypoints by snapping and dropping invalid points", () => {
+    expect(
+      normalizeWaypoints([
+        { x: 48, y: 61 },
+        { x: "nope", y: 20 },
+        { x: Number.NaN, y: 20 },
+        null,
+      ]),
+    ).toEqual([{ x: 40, y: 60 }]);
+    expect(normalizeWaypoints([])).toBeUndefined();
+    expect(normalizeWaypoints(undefined)).toBeUndefined();
+  });
+
+  it("builds an M/L polyline and a label point on the path", () => {
+    expect(polylinePath([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 80 },
+    ])).toBe("M 0,0 L 100,0 L 100,80");
+    expect(polylineLabelPoint([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+    ])).toEqual({ x: 50, y: 0 });
+  });
+
+  it("inserts a waypoint on the nearest segment and removes near endpoints", () => {
+    const ends = [
+      { x: 0, y: 0 },
+      { x: 200, y: 0 },
+    ];
+    expect(insertWaypoint(ends, { x: 100, y: 40 })).toEqual([
+      { x: 0, y: 0 },
+      { x: 100, y: 40 },
+      { x: 200, y: 0 },
+    ]);
+    expect(shouldRemoveWaypoint({ x: 5, y: 3 }, { x: 0, y: 0 }, { x: 200, y: 0 })).toBe(true);
+    expect(shouldRemoveWaypoint({ x: 100, y: 40 }, { x: 0, y: 0 }, { x: 200, y: 0 })).toBe(false);
   });
 
   it("places stamps and nested zones on the 20px grid", () => {
