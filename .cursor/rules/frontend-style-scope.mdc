@@ -1,0 +1,36 @@
+---
+description: 调整前端样式必须先明确影响范围，禁止选择器泄漏到范围外。
+globs: web/**/*.{css,tsx}
+alwaysApply: false
+---
+
+# 样式影响范围
+
+调整样式时一定要明确影响范围，禁止影响超出范围。
+
+`web/src/styles.css` 是全局表。`.inspector`、`.field`、`.row`、`.btn` 被 Canvas、Review、Threats 等多个页面共用。改一条选择器等于改所有挂了这些 class 的界面。
+
+## 动手前
+
+先写下本次目标（一个组件、一块面板、一种控件），再写选择器。选择器必须只能匹配该目标。
+
+## 禁止
+
+- 用宽父级 + 元素选择器代替具体控件：`.inspector input { width: 100%; }` 会把 checkbox/radio 一并拉满。
+- 为修 A 去改共享工具类（`.row`、`.field`、`.btn`、`input`、`select`），除非任务就是改全局控件。
+- 靠后写的覆盖规则“顺便”压住泄漏。范围错了就收选择器，不要叠补丁。
+
+## 必须
+
+- 文本框用 `.field input` / `input:not([type="checkbox"]):not([type="radio"])`；checkbox 用 `.check input`。
+- 只属于 Canvas 的规则挂在 `.canvas-desk` / `.canvas-inspector` 之下，不要写到共用 `.inspector`。
+- 改完后检查：同 class 的其他页面、同面板里的其他控件（尤其 checkbox、radio、button、chip）。
+
+```css
+/* BAD — 范围是「侧栏文本框」，实际打到所有 input */
+.inspector input { width: 100%; }
+
+/* GOOD — 只拉文本类控件；勾选框保持原生尺寸 */
+.inspector input:not([type="checkbox"]):not([type="radio"]) { width: 100%; }
+.inspector .check input { width: auto; flex: 0 0 auto; }
+```
