@@ -77,6 +77,14 @@ pub struct PatchRemediation {
 pub struct RevisionDiff {
     pub from_revision: i64,
     pub to_revision: i64,
+    /// Compare scope for this response. v1 ships architecture (CanonicalModel) compare.
+    pub scope: String,
+    /// Clarifies that threat/risk/candidate history is not part of revision snapshots yet.
+    pub note: String,
+    pub elements: crate::canonical::EntityDiff,
+    pub flows: crate::canonical::EntityDiff,
+    pub boundaries: crate::canonical::EntityDiff,
+    /// Backward-compatible flat element id lists (same as `elements.added` / `elements.removed` ids).
     pub added_elements: Vec<String>,
     pub removed_elements: Vec<String>,
 }
@@ -468,21 +476,17 @@ pub async fn diff_revisions(
     let _ = get_model(pool, ctx, model_id).await?;
     let from = load_revision(pool, ctx, from_id).await?;
     let to = load_revision(pool, ctx, to_id).await?;
-    let from_ids: Vec<String> = from.elements.iter().map(|e| e.id.clone()).collect();
-    let to_ids: Vec<String> = to.elements.iter().map(|e| e.id.clone()).collect();
-    let added = to_ids
-        .iter()
-        .filter(|id| !from_ids.contains(id))
-        .cloned()
-        .collect();
-    let removed = from_ids
-        .iter()
-        .filter(|id| !to_ids.contains(id))
-        .cloned()
-        .collect();
+    let arch = from.diff_architecture(&to);
+    let added: Vec<String> = arch.elements.added.iter().map(|e| e.id.clone()).collect();
+    let removed: Vec<String> = arch.elements.removed.iter().map(|e| e.id.clone()).collect();
     Ok(RevisionDiff {
         from_revision: from_revision_number(pool, from_id).await?,
         to_revision: from_revision_number(pool, to_id).await?,
+        scope: "architecture".into(),
+        note: "Compare covers CanonicalModel architecture (elements, flows, boundaries). Threat/risk/candidate history is not stored in revision snapshots yet.".into(),
+        elements: arch.elements,
+        flows: arch.flows,
+        boundaries: arch.boundaries,
         added_elements: added,
         removed_elements: removed,
     })
@@ -832,7 +836,6 @@ pub async fn create_library_item(
     ctx: &TenantCtx,
     req: CreateLibraryItem,
 ) -> AppResult<Value> {
-    ctx.require(Permission::Admin)?;
     let library_id = req.library_id.trim().to_string();
     let name = req.name.trim().to_string();
     if library_id.is_empty() || name.is_empty() {
@@ -841,16 +844,9 @@ pub async fn create_library_item(
         ));
     }
     if let Some(project_id) = req.project_id.as_deref() {
-        let exists: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM projects WHERE id=? AND organization_id=?",
-        )
-        .bind(project_id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?;
-        if exists.is_none() {
-            return Err(AppError::NotFound("project".into()));
-        }
+        on_project(pool, ctx, project_id, Permission::ModelWrite).await?;
+    } else {
+        ctx.require(Permission::Admin)?;
     }
     let mappings = req.taxonomy.unwrap_or_default();
     super::validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
@@ -914,8 +910,15 @@ pub async fn create_library_item(
     }))
 }
 
-pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
+pub async fn list_libraries(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    project_id: Option<&str>,
+) -> AppResult<Vec<Value>> {
     ctx.require(Permission::ModelRead)?;
+    if let Some(project_id) = project_id {
+        on_project(pool, ctx, project_id, Permission::ProjectRead).await?;
+    }
     #[allow(clippy::type_complexity)]
     let rows: Vec<(
         String,
@@ -926,15 +929,35 @@ pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec
         Option<String>,
         Option<String>,
         String,
-    )> = sqlx::query_as(
-        "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
-         FROM threat_library_items
-         WHERE organization_id IS NULL OR organization_id=?
-         ORDER BY CASE WHEN organization_id IS NULL THEN 0 ELSE 1 END, name",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?;
+    )> = if let Some(project_id) = project_id {
+        sqlx::query_as(
+            "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
+             FROM threat_library_items
+             WHERE organization_id IS NULL
+                OR (organization_id=? AND project_id IS NULL)
+                OR (organization_id=? AND project_id=?)
+             ORDER BY CASE
+                WHEN organization_id IS NULL THEN 0
+                WHEN project_id IS NULL THEN 1
+                ELSE 2
+             END, name",
+        )
+        .bind(&ctx.organization_id)
+        .bind(&ctx.organization_id)
+        .bind(project_id)
+        .fetch_all(pool)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
+             FROM threat_library_items
+             WHERE organization_id IS NULL OR organization_id=?
+             ORDER BY CASE WHEN organization_id IS NULL THEN 0 ELSE 1 END, name",
+        )
+        .bind(&ctx.organization_id)
+        .fetch_all(pool)
+        .await?
+    };
     Ok(rows
         .into_iter()
         .map(
@@ -1935,6 +1958,24 @@ pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppRe
     Ok(json.map(|j| RiskModelDef::parse(&j)).unwrap_or_default())
 }
 
+/// Label recorded on analysis runs, e.g. `Default 5x5@1.0.0`.
+pub async fn default_risk_model_version(
+    pool: &SqlitePool,
+    organization_id: &str,
+) -> AppResult<String> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT name, version FROM risk_models
+         WHERE is_default=1 AND (organization_id IS NULL OR organization_id=?)
+         ORDER BY organization_id DESC LIMIT 1",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row
+        .map(|(name, version)| format!("{name}@{version}"))
+        .unwrap_or_else(|| "Default 5x5@1.0.0".into()))
+}
+
 pub async fn list_roles(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Role>> {
     ctx.require(Permission::ProjectRead)?;
     Ok(sqlx::query_as::<_, Role>(
@@ -2050,6 +2091,48 @@ pub async fn create_risk_model(
     .bind(if is_default { 1 } else { 0 })
     .bind(&ts)
     .execute(pool)
+    .await?;
+    sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
+pub async fn set_default_risk_model(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<RiskModel> {
+    ctx.require(Permission::Admin)?;
+    let existing = sqlx::query_as::<_, RiskModel>(
+        "SELECT * FROM risk_models WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
+    sqlx::query("UPDATE risk_models SET is_default=0 WHERE organization_id=?")
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE risk_models SET is_default=1 WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk_model",
+        Some(id),
+        "set_default",
+        None,
+        json!({"name": existing.name, "version": existing.version}),
+    )
     .await?;
     sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
         .bind(id)

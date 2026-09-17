@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
             "/risk-models",
             get(list_risk_models).post(create_risk_model),
         )
+        .route("/risk-models/{id}/default", post(set_default_risk_model))
         .route(
             "/projects/{id}/members",
             get(list_project_members).post(add_project_member),
@@ -1358,10 +1359,16 @@ async fn revoke_token(
 async fn list_libraries(
     State(state): State<AppState>,
     Auth(ctx): Auth,
+    Query(query): Query<LibrariesQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::v1::list_libraries(&state.pool, &ctx).await?,
+        application::v1::list_libraries(&state.pool, &ctx, query.project_id.as_deref()).await?,
     )?))
+}
+
+#[derive(Debug, Deserialize)]
+struct LibrariesQuery {
+    project_id: Option<String>,
 }
 
 async fn create_library_item(
@@ -1748,6 +1755,16 @@ async fn create_risk_model(
             application::v1::create_risk_model(&state.pool, &ctx, body).await?,
         )?),
     ))
+}
+
+async fn set_default_risk_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::set_default_risk_model(&state.pool, &ctx, &id).await?,
+    )?))
 }
 
 async fn list_project_members(

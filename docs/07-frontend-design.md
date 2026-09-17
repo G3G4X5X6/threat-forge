@@ -60,7 +60,8 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
 - Data objects can likewise link to architecture elements and jump to the canvas.
 - Controls can be added from the catalog (Controls tab or Libraries → Add to model), optionally linked to a threat, then verified.
-- Threat library items can be added to the open model (Libraries → Add to model), creating a formal threat plus scenario, risk, finding, remediation, and evidence (`generated_by=library`). Library and control catalog rows show taxonomy mappings; Threats inspector can edit mappings against the shared catalog.
+- Threat library items can be added to the open model (Libraries → Add to model), creating a formal threat plus scenario, risk, finding, remediation, and evidence (`generated_by=library`). The Libraries tab filters by the model's project (global + org + project), shows scope, can create project-scoped items, and optionally passes `affected_element_ids`. Library and control catalog rows show taxonomy mappings; Threats inspector can edit mappings against the shared catalog.
+- Workspace toolstrip template selector loads `GET /templates` and applies the chosen template (replacing the hard-coded REST API id).
 - Scenarios can be edited in the Scenarios inspector (title, actor, description) via `PATCH /scenarios/{id}`.
 - Findings can open an additional remediation task beyond the one created on accept.
 - Planned: additional stamp vocabularies.

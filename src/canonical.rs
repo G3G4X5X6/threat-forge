@@ -321,3 +321,289 @@ fn merge_crosses(properties: &mut Value, crosses: bool) {
 pub fn point_in_rect(px: f64, py: f64, x: f64, y: f64, width: f64, height: f64) -> bool {
     px >= x && px <= x + width && py >= y && py <= y + height
 }
+
+/// Structured architecture compare between two CanonicalModel snapshots.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ArchitectureDiff {
+    pub elements: EntityDiff,
+    pub flows: EntityDiff,
+    pub boundaries: EntityDiff,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema, Default)]
+pub struct EntityDiff {
+    pub added: Vec<DiffEntry>,
+    pub removed: Vec<DiffEntry>,
+    pub changed: Vec<ChangedEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct DiffEntry {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ChangedEntry {
+    pub id: String,
+    pub label: String,
+    pub fields: Vec<String>,
+}
+
+impl CanonicalModel {
+    /// Compare architecture content (elements / flows / boundaries).
+    /// Layout-only changes (position/size) are ignored so rename and structural edits stay visible.
+    pub fn diff_architecture(&self, other: &CanonicalModel) -> ArchitectureDiff {
+        ArchitectureDiff {
+            elements: diff_entities(
+                self.elements.iter().map(|e| {
+                    (
+                        e.id.clone(),
+                        e.name.clone(),
+                        element_fields(e),
+                    )
+                }),
+                other.elements.iter().map(|e| {
+                    (
+                        e.id.clone(),
+                        e.name.clone(),
+                        element_fields(e),
+                    )
+                }),
+            ),
+            flows: diff_entities(
+                self.flows.iter().map(|f| {
+                    (
+                        f.id.clone(),
+                        flow_label(f),
+                        flow_fields(f),
+                    )
+                }),
+                other.flows.iter().map(|f| {
+                    (
+                        f.id.clone(),
+                        flow_label(f),
+                        flow_fields(f),
+                    )
+                }),
+            ),
+            boundaries: diff_entities(
+                self.boundaries.iter().map(|b| {
+                    (
+                        b.id.clone(),
+                        b.name.clone(),
+                        boundary_fields(b),
+                    )
+                }),
+                other.boundaries.iter().map(|b| {
+                    (
+                        b.id.clone(),
+                        b.name.clone(),
+                        boundary_fields(b),
+                    )
+                }),
+            ),
+        }
+    }
+}
+
+fn flow_label(f: &CanonicalFlow) -> String {
+    f.name
+        .clone()
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| format!("{}→{}", f.source_id, f.target_id))
+}
+
+fn element_fields(e: &CanonicalElement) -> Vec<(String, String)> {
+    vec![
+        ("name".into(), e.name.clone()),
+        ("type".into(), e.type_name.clone()),
+        (
+            "subtype".into(),
+            e.subtype.clone().unwrap_or_default(),
+        ),
+        (
+            "description".into(),
+            e.description.clone().unwrap_or_default(),
+        ),
+        ("tags".into(), sorted_join(&e.tags)),
+        ("properties".into(), stable_json(&e.properties)),
+        ("boundary_ids".into(), sorted_join(&e.boundary_ids)),
+    ]
+}
+
+fn flow_fields(f: &CanonicalFlow) -> Vec<(String, String)> {
+    vec![
+        ("source_id".into(), f.source_id.clone()),
+        ("target_id".into(), f.target_id.clone()),
+        (
+            "name".into(),
+            f.name.clone().unwrap_or_default(),
+        ),
+        (
+            "protocol".into(),
+            f.protocol.clone().unwrap_or_default(),
+        ),
+        ("authentication".into(), stable_json(&f.authentication)),
+        ("encryption".into(), stable_json(&f.encryption)),
+        ("data_ids".into(), sorted_join(&f.data_ids)),
+        ("properties".into(), stable_json(&f.properties)),
+    ]
+}
+
+fn boundary_fields(b: &CanonicalBoundary) -> Vec<(String, String)> {
+    vec![
+        ("name".into(), b.name.clone()),
+        (
+            "parent_id".into(),
+            b.parent_id.clone().unwrap_or_default(),
+        ),
+        ("member_ids".into(), sorted_join(&b.member_ids)),
+        ("properties".into(), stable_json(&b.properties)),
+    ]
+}
+
+fn diff_entities<I, J>(from: I, to: J) -> EntityDiff
+where
+    I: IntoIterator<Item = (String, String, Vec<(String, String)>)>,
+    J: IntoIterator<Item = (String, String, Vec<(String, String)>)>,
+{
+    use std::collections::BTreeMap;
+    let from_map: BTreeMap<String, (String, Vec<(String, String)>)> = from
+        .into_iter()
+        .map(|(id, label, fields)| (id, (label, fields)))
+        .collect();
+    let to_map: BTreeMap<String, (String, Vec<(String, String)>)> = to
+        .into_iter()
+        .map(|(id, label, fields)| (id, (label, fields)))
+        .collect();
+
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let mut changed = Vec::new();
+
+    for (id, (label, _)) in &to_map {
+        if !from_map.contains_key(id) {
+            added.push(DiffEntry {
+                id: id.clone(),
+                label: label.clone(),
+            });
+        }
+    }
+    for (id, (label, _)) in &from_map {
+        if !to_map.contains_key(id) {
+            removed.push(DiffEntry {
+                id: id.clone(),
+                label: label.clone(),
+            });
+        }
+    }
+    for (id, (to_label, to_fields)) in &to_map {
+        if let Some((from_label, from_fields)) = from_map.get(id) {
+            let mut fields = Vec::new();
+            let from_lookup: BTreeMap<&str, &str> = from_fields
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            for (k, v) in to_fields {
+                if from_lookup.get(k.as_str()).copied() != Some(v.as_str()) {
+                    fields.push(k.clone());
+                }
+            }
+            for (k, _) in from_fields {
+                if !to_fields.iter().any(|(tk, _)| tk == k) {
+                    fields.push(k.clone());
+                }
+            }
+            fields.sort();
+            fields.dedup();
+            if !fields.is_empty() {
+                changed.push(ChangedEntry {
+                    id: id.clone(),
+                    label: if to_label.is_empty() {
+                        from_label.clone()
+                    } else {
+                        to_label.clone()
+                    },
+                    fields,
+                });
+            }
+        }
+    }
+
+    EntityDiff {
+        added,
+        removed,
+        changed,
+    }
+}
+
+fn sorted_join(items: &[String]) -> String {
+    let mut sorted = items.to_vec();
+    sorted.sort();
+    sorted.join(",")
+}
+
+fn stable_json(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_else(|_| "null".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_model() -> CanonicalModel {
+        CanonicalModel {
+            schema_version: "1.0".into(),
+            id: "m1".into(),
+            name: "Model".into(),
+            description: None,
+            project_id: None,
+            environment: None,
+            tags: vec![],
+            elements: vec![],
+            flows: vec![],
+            boundaries: vec![],
+            assets: vec![],
+            data: vec![],
+        }
+    }
+
+    #[test]
+    fn detects_element_rename_and_add() {
+        let mut from = empty_model();
+        from.elements.push(CanonicalElement {
+            id: "api".into(),
+            type_name: "process".into(),
+            subtype: None,
+            name: "API".into(),
+            description: None,
+            position: None,
+            size: None,
+            tags: vec![],
+            properties: json!({}),
+            boundary_ids: vec![],
+        });
+        let mut to = from.clone();
+        to.elements[0].name = "Gateway".into();
+        to.elements.push(CanonicalElement {
+            id: "db".into(),
+            type_name: "data_store".into(),
+            subtype: None,
+            name: "DB".into(),
+            description: None,
+            position: None,
+            size: None,
+            tags: vec![],
+            properties: json!({}),
+            boundary_ids: vec![],
+        });
+        let diff = from.diff_architecture(&to);
+        assert_eq!(diff.elements.added.len(), 1);
+        assert_eq!(diff.elements.added[0].id, "db");
+        assert_eq!(diff.elements.changed.len(), 1);
+        assert_eq!(diff.elements.changed[0].id, "api");
+        assert!(diff.elements.changed[0].fields.contains(&"name".into()));
+        assert!(diff.elements.removed.is_empty());
+    }
+}

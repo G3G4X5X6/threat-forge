@@ -374,7 +374,10 @@ export const client = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  libraries: () => api<Array<Record<string, unknown>>>("/libraries"),
+  libraries: (projectId?: string) =>
+    api<Array<Record<string, unknown>>>(
+      `/libraries${projectId ? `?project_id=${encodeURIComponent(projectId)}` : ""}`,
+    ),
   createLibrary: (body: {
     library_id: string;
     name: string;
@@ -443,6 +446,8 @@ export const client = {
   riskModels: () => api<Array<Record<string, unknown>>>("/risk-models"),
   createRiskModel: (body: object) =>
     api<Record<string, unknown>>("/risk-models", { method: "POST", body: JSON.stringify(body) }),
+  setDefaultRiskModel: (id: string) =>
+    api<Record<string, unknown>>(`/risk-models/${id}/default`, { method: "POST" }),
   projectMembers: (projectId: string) =>
     api<Array<Record<string, unknown>>>(`/projects/${projectId}/members`),
   addProjectMember: (projectId: string, body: object) =>
@@ -453,8 +458,27 @@ export const client = {
   removeProjectMember: (projectId: string, userId: string) =>
     api<void>(`/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
   diff: (modelId: string, from: string, to: string) =>
-    api<Record<string, unknown>>(`/threat-models/${modelId}/diff?from=${from}&to=${to}`),
+    api<RevisionDiff>(`/threat-models/${modelId}/diff?from=${from}&to=${to}`),
   reports: (modelId: string) => api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/reports`),
+};
+
+export type DiffEntry = { id: string; label: string };
+export type ChangedEntry = { id: string; label: string; fields: string[] };
+export type EntityDiff = {
+  added: DiffEntry[];
+  removed: DiffEntry[];
+  changed: ChangedEntry[];
+};
+export type RevisionDiff = {
+  from_revision: number;
+  to_revision: number;
+  scope: string;
+  note: string;
+  elements: EntityDiff;
+  flows: EntityDiff;
+  boundaries: EntityDiff;
+  added_elements: string[];
+  removed_elements: string[];
 };
 
 export type Issue = { level: string; code: string; message: string; path?: string };

@@ -1493,18 +1493,21 @@ pub async fn enqueue_analysis(
     let model = get_model(&state.pool, ctx, model_id).await?;
     let pack_version =
         crate::engines::rule::rule_pack_version_for_profile(model.profile.as_deref());
+    let risk_model_version =
+        v1::default_risk_model_version(&state.pool, &ctx.organization_id).await?;
     let run_id = new_id();
     let ts = now();
     // Persist the run before enqueueing so workers never claim a job whose
     // analysis_run row is still missing (which left runs stuck in `queued`).
     sqlx::query(
         "INSERT INTO analysis_runs (id, organization_id, model_id, job_id, status, trigger, rule_pack_version, risk_model_version, summary_json, created_by, created_at)
-         VALUES (?, ?, ?, NULL, 'queued', 'api', ?, '5x5@1.0.0', '{}', ?, ?)",
+         VALUES (?, ?, ?, NULL, 'queued', 'api', ?, ?, '{}', ?, ?)",
     )
     .bind(&run_id)
     .bind(&ctx.organization_id)
     .bind(model_id)
     .bind(&pack_version)
+    .bind(&risk_model_version)
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(&state.pool)
@@ -1926,7 +1929,7 @@ pub async fn create_threat_from_library(
     body: CreateThreatFromLibrary,
 ) -> AppResult<Threat> {
     ctx.require(Permission::ModelWrite)?;
-    let _ = get_model(pool, ctx, model_id).await?;
+    let model = get_model(pool, ctx, model_id).await?;
     let library_id = body.library_id.trim();
     if library_id.is_empty() {
         return Err(AppError::Validation("library_id is required".into()));
@@ -1934,10 +1937,24 @@ pub async fn create_threat_from_library(
     type LibraryItemRow = (String, String, Option<String>, String, Option<String>, String);
     let item: Option<LibraryItemRow> = sqlx::query_as(
         "SELECT library_id, name, description, severity, stride, taxonomy_json FROM threat_library_items
-         WHERE library_id=? AND (organization_id IS NULL OR organization_id=?)",
+         WHERE library_id=?
+           AND (
+             organization_id IS NULL
+             OR (organization_id=? AND project_id IS NULL)
+             OR (organization_id=? AND project_id=?)
+           )
+         ORDER BY CASE
+           WHEN project_id = ? THEN 0
+           WHEN organization_id IS NOT NULL AND project_id IS NULL THEN 1
+           ELSE 2
+         END
+         LIMIT 1",
     )
     .bind(library_id)
     .bind(&ctx.organization_id)
+    .bind(&ctx.organization_id)
+    .bind(&model.project_id)
+    .bind(&model.project_id)
     .fetch_optional(pool)
     .await?;
     let Some((library_id, name, description, severity, stride, taxonomy_json)) = item else {
@@ -2357,7 +2374,8 @@ pub async fn override_risk(
         return Err(AppError::Validation("override reason is required".into()));
     }
     let ts = now();
-    let score = risk_engine::score(body.likelihood, body.impact);
+    let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    let score = risk_engine::score_with(&def, body.likelihood, body.impact);
     sqlx::query(
         "UPDATE risks SET override_likelihood=?, override_impact=?, override_score=?, final_likelihood=?, final_impact=?, final_score=?, override_reason=?, overridden_by=?, overridden_at=?, updated_at=?
          WHERE id=? AND organization_id=?",

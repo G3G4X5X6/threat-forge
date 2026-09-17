@@ -17,4 +17,5 @@ Accept, reject, suppress, edit, assign, severity/status change and bulk operatio
 
 ## Threat library
 Global System Library + Organization Library + Project Custom Library.
-Library items can be instantiated onto a threat model (`POST /threat-models/{id}/threats` with `library_id`), producing a formal Threat (`generated_by=library`) plus Scenario / Risk / Finding / Remediation.
+`GET /libraries?project_id=` filters to global + org + that project. Instantiating a library threat (`POST /threat-models/{id}/threats` with `library_id`) resolves project-scoped items for the model's project only (not other projects). Optional `affected_element_ids` attach the threat to canvas elements.
+Library items produce a formal Threat (`generated_by=library`) plus Scenario / Risk / Finding / Remediation.

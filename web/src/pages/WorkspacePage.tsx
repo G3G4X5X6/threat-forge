@@ -158,14 +158,23 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     onError: (err: Error) => toast(err.message),
   });
   const applyTemplate = useMutation({
-    mutationFn: () => client.applyTemplate(modelId, "tmpl-rest-api"),
-    onSuccess: () => {
+    mutationFn: (templateId: string) => client.applyTemplate(modelId, templateId),
+    onSuccess: (_data, templateId) => {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
-      toast("REST API template applied");
+      toast(`Template ${templateId} applied`);
     },
     onError: (err: Error) => toast(err.message),
   });
+  const templates = useQuery({ queryKey: ["templates"], queryFn: () => client.templates() });
+  const [templateId, setTemplateId] = useState("");
+  useEffect(() => {
+    const list = templates.data ?? [];
+    if (list.length === 0) return;
+    const preferred = list.find((t) => String(t.id) === "tmpl-rest-api") ?? list[0];
+    if (!preferred) return;
+    setTemplateId((current) => current || String(preferred.id));
+  }, [templates.data]);
   const step = nextTransition(String(model.data?.status ?? "draft"));
   const transition = useMutation({
     mutationFn: (status: string) => client.transition(modelId, status),
@@ -182,7 +191,13 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const exampleRun = loadExample.mutate;
   const exportRun = exportYaml.mutate;
   const lockRun = lock.mutate;
-  const templateRun = applyTemplate.mutate;
+  const applySelectedTemplate = () => {
+    if (!templateId) {
+      toast("Select a template first");
+      return;
+    }
+    applyTemplate.mutate(templateId);
+  };
   useEffect(() => {
     setExtraCommands([
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
@@ -190,7 +205,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       { id: "export", label: "Export architecture as YAML", run: () => exportRun() },
       { id: "import", label: "Import architecture from file", run: pickImportFile },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
-      { id: "template", label: "Apply REST API template", run: () => templateRun() },
+      { id: "template", label: "Apply selected model template", run: applySelectedTemplate },
       {
         id: "lock",
         label: locked ? "Unlock architecture" : "Lock architecture",
@@ -198,7 +213,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templateRun, validateRun]);
+  }, [analyzeRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templateId, validateRun]);
 
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
@@ -248,6 +263,31 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               </button>
               <button className="btn" onClick={() => validate.mutate()} disabled={validate.isPending}>
                 Validate
+              </button>
+              <select
+                aria-label="Model template"
+                value={templateId}
+                onChange={(e) => setTemplateId(e.target.value)}
+                disabled={locked || applyTemplate.isPending || (templates.data ?? []).length === 0}
+              >
+                {(templates.data ?? []).length === 0 ? (
+                  <option value="">No templates</option>
+                ) : (
+                  (templates.data ?? []).map((t) => (
+                    <option key={String(t.id)} value={String(t.id)}>
+                      {String(t.name ?? t.id)}
+                    </option>
+                  ))
+                )}
+              </select>
+              <button
+                className="btn"
+                type="button"
+                onClick={applySelectedTemplate}
+                disabled={!templateId || locked || applyTemplate.isPending}
+                title={locked ? "Unlock architecture to apply a template" : undefined}
+              >
+                Apply template
               </button>
               <button className="btn btn-primary" onClick={() => analyze.mutate()} disabled={analyze.isPending}>
                 {analyze.isPending ? "Analyzing…" : "Analyze"}
@@ -1219,14 +1259,20 @@ function Risks({ modelId }: { modelId: string }) {
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const riskModels = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const axes = useMemo(() => parseRiskAxes(riskModels.data), [riskModels.data]);
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
   const [treatNotes, setTreatNotes] = useState("");
   const [likelihood, setLikelihood] = useState(2);
   const [impact, setImpact] = useState(2);
   const [overrideReason, setOverrideReason] = useState("");
+  useEffect(() => {
+    setLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
+    setImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
+  }, [axes.likelihood, axes.impact]);
   const treat = useMutation({
     mutationFn: ({
       id,
@@ -1264,7 +1310,7 @@ function Risks({ modelId }: { modelId: string }) {
   return (
     <div className="workspace-body">
       <div className="page" style={{ paddingTop: 12 }}>
-        <RiskMatrix items={rows} />
+        <RiskMatrix items={rows} axes={axes} label={axes.label} />
         {q.isLoading && <div className="busy">Loading risks…</div>}
         {!q.isLoading && rows.length === 0 && (
           <div className="empty">No risks yet. Accept a candidate to create a scored risk.</div>
@@ -1345,6 +1391,7 @@ function Risks({ modelId }: { modelId: string }) {
                 Record treatment
               </button>
               <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "4px 0" }} />
+              <p className="kicker">Override uses {axes.label}</p>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
                 <label className="stack" style={{ gap: 4 }}>
                   <span className="kicker">Likelihood</span>
@@ -1353,7 +1400,7 @@ function Risks({ modelId }: { modelId: string }) {
                     value={likelihood}
                     onChange={(e) => setLikelihood(Number(e.target.value))}
                   >
-                    {[1, 2, 3, 4, 5].map((n) => (
+                    {axes.likelihood.map((n) => (
                       <option key={n} value={n}>
                         {n}
                       </option>
@@ -1367,7 +1414,7 @@ function Risks({ modelId }: { modelId: string }) {
                     value={impact}
                     onChange={(e) => setImpact(Number(e.target.value))}
                   >
-                    {[1, 2, 3, 4, 5].map((n) => (
+                    {axes.impact.map((n) => (
                       <option key={n} value={n}>
                         {n}
                       </option>
@@ -1796,20 +1843,79 @@ function Audit() {
   );
 }
 
-function RiskMatrix({ items }: { items: Array<Record<string, unknown>> }) {
-  const cells = Array.from({ length: 5 }, (_, impact) =>
-    Array.from({ length: 5 }, (_, likelihood) =>
-      items.filter(
-        (r) =>
-          Number(r.final_likelihood ?? r.calculated_likelihood) === likelihood + 1 &&
-          Number(r.final_impact ?? r.calculated_impact) === 5 - impact,
-      ).length,
+function parseRiskAxes(models: Array<Record<string, unknown>> | undefined): {
+  likelihood: number[];
+  impact: number[];
+  label: string;
+} {
+  const fallback = {
+    likelihood: [1, 2, 3, 4, 5],
+    impact: [1, 2, 3, 4, 5],
+    label: "Default 5x5@1.0.0",
+  };
+  if (!models?.length) return fallback;
+  const orgDefault = models.find((m) => m.is_default && m.organization_id);
+  const anyDefault = models.find((m) => m.is_default);
+  const chosen = orgDefault ?? anyDefault ?? models[0];
+  if (!chosen) return fallback;
+  let def: { likelihood?: unknown; impact?: unknown } = {};
+  const raw = chosen.definition_json ?? chosen.definition;
+  if (typeof raw === "string") {
+    try {
+      def = JSON.parse(raw) as { likelihood?: unknown; impact?: unknown };
+    } catch {
+      return fallback;
+    }
+  } else if (raw && typeof raw === "object") {
+    def = raw as { likelihood?: unknown; impact?: unknown };
+  }
+  const likelihood = Array.isArray(def.likelihood)
+    ? def.likelihood.map(Number).filter((n) => Number.isFinite(n))
+    : fallback.likelihood;
+  const impact = Array.isArray(def.impact)
+    ? def.impact.map(Number).filter((n) => Number.isFinite(n))
+    : fallback.impact;
+  if (!likelihood.length || !impact.length) return fallback;
+  return {
+    likelihood,
+    impact,
+    label: `${String(chosen.name)}@${String(chosen.version)}`,
+  };
+}
+
+function RiskMatrix({
+  items,
+  axes,
+  label,
+}: {
+  items: Array<Record<string, unknown>>;
+  axes: { likelihood: number[]; impact: number[] };
+  label: string;
+}) {
+  const likelihood = axes.likelihood;
+  const impact = [...axes.impact].reverse();
+  const cells = impact.map((impactValue) =>
+    likelihood.map(
+      (likelihoodValue) =>
+        items.filter(
+          (r) =>
+            Number(r.final_likelihood ?? r.calculated_likelihood) === likelihoodValue &&
+            Number(r.final_impact ?? r.calculated_impact) === impactValue,
+        ).length,
     ),
   );
   return (
     <div>
-      <p className="kicker">Cell counts use the final score after any override. Likelihood increases right; impact increases up.</p>
-      <div className="matrix" role="img" aria-label="Risk matrix">
+      <p className="kicker">
+        {label}: cell counts use the final score after any override. Likelihood increases right; impact increases
+        up.
+      </p>
+      <div
+        className="matrix"
+        role="img"
+        aria-label={`Risk matrix ${label}`}
+        style={{ gridTemplateColumns: `repeat(${likelihood.length}, 40px)` }}
+      >
         {cells.flatMap((row, y) =>
           row.map((count, x) => (
             <div key={`${x}-${y}`} className={`matrix-cell ${count ? "hot" : ""}`}>
@@ -1959,6 +2065,8 @@ function Remediation({ modelId }: { modelId: string }) {
 function Revisions({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const revisions = useQuery({ queryKey: ["revisions", modelId], queryFn: () => client.revisions(modelId) });
   const snapshots = useQuery({ queryKey: ["snapshots", modelId], queryFn: () => client.snapshots(modelId) });
   const [from, setFrom] = useState("");
@@ -1984,6 +2092,73 @@ function Revisions({ modelId }: { modelId: string }) {
     queryFn: () => client.diff(modelId, from, to),
     enabled: Boolean(from && to),
   });
+  const focusOnCanvas = (id: string) => {
+    setFocusIds([id]);
+    setTab("canvas");
+  };
+  const section = (title: string, data: { added: Array<{ id: string; label: string }>; removed: Array<{ id: string; label: string }>; changed: Array<{ id: string; label: string; fields: string[] }> } | undefined) => {
+    if (!data) return null;
+    const empty = data.added.length === 0 && data.removed.length === 0 && data.changed.length === 0;
+    return (
+      <div className="stack" style={{ gap: 8 }}>
+        <h3 style={{ margin: 0, fontSize: 14 }}>{title}</h3>
+        {empty ? (
+          <p className="kicker" style={{ margin: 0 }}>
+            No changes
+          </p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Change</th>
+                <th>Item</th>
+                <th>Detail</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.added.map((item) => (
+                <tr key={`added-${item.id}`}>
+                  <td>Added</td>
+                  <td>{item.label}</td>
+                  <td className="mono">{item.id}</td>
+                  <td>
+                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
+                      Focus
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {data.removed.map((item) => (
+                <tr key={`removed-${item.id}`}>
+                  <td>Removed</td>
+                  <td>{item.label}</td>
+                  <td className="mono">{item.id}</td>
+                  <td>
+                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
+                      Focus
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {data.changed.map((item) => (
+                <tr key={`changed-${item.id}`}>
+                  <td>Changed</td>
+                  <td>{item.label}</td>
+                  <td>{item.fields.join(", ")}</td>
+                  <td>
+                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
+                      Focus
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    );
+  };
   return (
     <div className="page">
       <div className="row">
@@ -2008,10 +2183,24 @@ function Revisions({ modelId }: { modelId: string }) {
         </select>
       </div>
       {diff.data && (
-        <p className="kicker">
-          Added {Array.isArray(diff.data.added_elements) ? diff.data.added_elements.length : 0} elements,
-          removed {Array.isArray(diff.data.removed_elements) ? diff.data.removed_elements.length : 0}.
-        </p>
+        <div className="stack" style={{ gap: 16 }}>
+          <p className="kicker" style={{ margin: 0 }}>
+            Architecture compare r{diff.data.from_revision} → r{diff.data.to_revision}
+            {" · "}
+            elements +{diff.data.elements.added.length}/−{diff.data.elements.removed.length}/~{diff.data.elements.changed.length}
+            {", "}
+            flows +{diff.data.flows.added.length}/−{diff.data.flows.removed.length}/~{diff.data.flows.changed.length}
+            {", "}
+            boundaries +{diff.data.boundaries.added.length}/−{diff.data.boundaries.removed.length}/~
+            {diff.data.boundaries.changed.length}
+          </p>
+          <p className="kicker" style={{ margin: 0 }}>
+            {diff.data.note}
+          </p>
+          {section("Elements", diff.data.elements)}
+          {section("Flows", diff.data.flows)}
+          {section("Boundaries", diff.data.boundaries)}
+        </div>
       )}
       <table className="table">
         <thead>
@@ -2714,10 +2903,49 @@ function Libraries({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
-  const threats = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
+  const model = useQuery({ queryKey: ["model", modelId], queryFn: () => client.model(modelId) });
+  const projectId = typeof model.data?.project_id === "string" ? model.data.project_id : "";
+  const architecture = useQuery({
+    queryKey: ["architecture", modelId],
+    queryFn: () => client.architecture(modelId),
+  });
+  const threats = useQuery({
+    queryKey: ["libraries", projectId],
+    queryFn: () => client.libraries(projectId || undefined),
+    enabled: Boolean(projectId) || model.isSuccess,
+  });
   const controls = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
+  const [libraryId, setLibraryId] = useState("project-threat");
+  const [libraryName, setLibraryName] = useState("Project threat");
+  const [severity, setSeverity] = useState("medium");
+  const [affectedIds, setAffectedIds] = useState("");
+  const createProjectItem = useMutation({
+    mutationFn: () =>
+      client.createLibrary({
+        library_id: libraryId,
+        name: libraryName,
+        severity,
+        stride: "spoofing",
+        taxonomy: [{ scheme: "STRIDE", key: "spoofing" }],
+        project_id: projectId,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["libraries"] });
+      toast("Project library item created");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const addThreat = useMutation({
-    mutationFn: (libraryId: string) => client.createThreatFromLibrary(modelId, { library_id: libraryId }),
+    mutationFn: (id: string) => {
+      const elements = affectedIds
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return client.createThreatFromLibrary(modelId, {
+        library_id: id,
+        affected_element_ids: elements.length > 0 ? elements : undefined,
+      });
+    },
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
@@ -2741,18 +2969,76 @@ function Libraries({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const elementOptions = architecture.data?.elements ?? [];
   return (
     <div className="page">
       <h2 className="display" style={{ fontSize: 22 }}>
         Threat library
       </h2>
       <p className="kicker">
-        Add a library threat to this model. Creates a formal threat plus scenario, risk, finding, and remediation.
+        Showing global, organization, and this project&apos;s library items. Add to the model creates a formal threat
+        plus scenario, risk, finding, and remediation.
       </p>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!projectId) {
+            toast("Model has no project");
+            return;
+          }
+          createProjectItem.mutate();
+        }}
+      >
+        <input
+          className="search"
+          style={{ width: 160 }}
+          value={libraryId}
+          onChange={(e) => setLibraryId(e.target.value)}
+          aria-label="Project library id"
+          placeholder="library id"
+        />
+        <input
+          className="search"
+          style={{ width: 180 }}
+          value={libraryName}
+          onChange={(e) => setLibraryName(e.target.value)}
+          aria-label="Project library name"
+          placeholder="name"
+        />
+        <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="critical">critical</option>
+        </select>
+        <button className="btn btn-primary" type="submit" disabled={createProjectItem.isPending || !projectId}>
+          Add project library item
+        </button>
+      </form>
+      <label className="stack" style={{ gap: 4, maxWidth: 480 }}>
+        <span className="kicker">Affected element ids when adding (comma-separated, optional)</span>
+        <input
+          className="search"
+          value={affectedIds}
+          onChange={(e) => setAffectedIds(e.target.value)}
+          aria-label="Affected element ids"
+          placeholder={elementOptions.map((el) => el.id).slice(0, 3).join(", ") || "element-id"}
+          list="library-affected-elements"
+        />
+        <datalist id="library-affected-elements">
+          {elementOptions.map((el) => (
+            <option key={el.id} value={el.id}>
+              {el.name}
+            </option>
+          ))}
+        </datalist>
+      </label>
       <table className="table">
         <thead>
           <tr>
             <th>Name</th>
+            <th>Scope</th>
             <th>Severity</th>
             <th>STRIDE</th>
             <th>Taxonomy</th>
@@ -2761,8 +3047,9 @@ function Libraries({ modelId }: { modelId: string }) {
         </thead>
         <tbody>
           {(threats.data ?? []).map((t) => (
-            <tr key={String(t.library_id)}>
+            <tr key={String(t.id ?? t.library_id)}>
               <td>{String(t.name)}</td>
+              <td>{String(t.scope ?? "global")}</td>
               <td>{String(t.severity)}</td>
               <td>{String(t.stride)}</td>
               <td className="mono" style={{ fontSize: 12 }}>
@@ -2798,8 +3085,8 @@ function Libraries({ modelId }: { modelId: string }) {
         <tbody>
           {(controls.data ?? []).map((c) => (
             <tr key={String(c.control_id)}>
-              <td className="mono">{String(c.control_id)}</td>
-              <td>{String(c.description ?? c.name)}</td>
+              <td>{String(c.name ?? c.control_id)}</td>
+              <td>{String(c.description ?? "")}</td>
               <td className="mono" style={{ fontSize: 12 }}>
                 {formatTaxonomy(c)}
               </td>
@@ -2810,7 +3097,7 @@ function Libraries({ modelId }: { modelId: string }) {
                   disabled={addControl.isPending}
                   onClick={() => addControl.mutate(String(c.control_id))}
                 >
-                  Add to model
+                  Add control
                 </button>
               </td>
             </tr>

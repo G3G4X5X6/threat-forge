@@ -17,7 +17,7 @@ Domain object plus Canvas container. Supports parent-child nesting and many-to-m
 DataFlow is a dedicated first-class object. Other semantic relationships are domain-specific rather than collapsing everything into a generic graph edge.
 
 ## Threat
-Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, NIST, ISO, Custom; ATT&CK reserved). Library instantiation and candidate acceptance copy library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy. Org admins may `POST /taxonomy` to add Custom entries and `POST /libraries` for organization- or project-scoped library items.
+Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, NIST, ISO, Custom; ATT&CK reserved). Library instantiation and candidate acceptance copy library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy. Org admins may `POST /taxonomy` to add Custom entries and `POST /libraries` for organization-scoped library items. Project members with model write may `POST /libraries` with `project_id` for project-scoped items. `GET /libraries?project_id=` returns global + organization + that project's items only.
 
 ## ThreatScenario
 A Threat may have many scenarios. Each scenario can create multiple Risks.
@@ -37,6 +37,8 @@ v1 create API accepts `note` / `url` / `json` / `file` / `log` with validated `r
 
 ## Revision
 Every meaningful save may be represented by a revision; named snapshots are explicit. Git-like branching is out of v1.
+
+Revision Compare (`GET /threat-models/{id}/diff?from=&to=`) diffs two revision `snapshot_json` CanonicalModel payloads and returns structured added/removed/changed lists for elements, flows, and boundaries. Position/size layout drift is ignored. Domain objects (threats, risks, candidates) are not part of the snapshot yet — full historical domain compare is deferred.
 
 ## Tenant ownership
 Tenant-owned records contain organization_id. Repositories require tenant context.

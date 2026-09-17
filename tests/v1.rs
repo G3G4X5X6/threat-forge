@@ -3305,3 +3305,380 @@ async fn security_headers_include_csp() {
         Some("nosniff")
     );
 }
+
+#[tokio::test]
+async fn org_default_risk_model_drives_override_and_analysis_version() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, created) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({
+                "name": "Compact 3x3",
+                "version": "1.0.0",
+                "definition": {"likelihood":[1,2,3],"impact":[1,2,3]},
+                "is_default": true
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["is_default"], true);
+
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Risk Model Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Risk Model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"content": example})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["risk_model_version"], "Compact 3x3@1.0.0", "{run}");
+
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let accept_id = cands.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{accept_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let risk_id = risks.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, overridden) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "likelihood": 3,
+                "impact": 3,
+                "reason": "Validated residual risk under compact matrix"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{overridden}");
+    assert_eq!(overridden["final_score"], 9, "{overridden}");
+    assert_eq!(overridden["override_score"], 9, "{overridden}");
+
+    // Values above axis max clamp to 3×3.
+    let (status, clamped) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "likelihood": 9,
+                "impact": 9,
+                "reason": "Clamp check against org default matrix"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{clamped}");
+    assert_eq!(clamped["final_score"], 9, "{clamped}");
+}
+
+#[tokio::test]
+async fn revision_compare_reports_architecture_rename_and_add() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Compare Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Compare model", "environment": "production"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "api", "type": "process", "name": "API", "position": {"x": 80, "y": 80}},
+                    {"id": "client", "type": "external_entity", "name": "Client", "position": {"x": 40, "y": 200}}
+                ],
+                "flows": [
+                    {"id": "f1", "source_id": "client", "target_id": "api", "protocol": "HTTPS"}
+                ],
+                "boundaries": [
+                    {"id": "zone", "name": "App Zone", "position": {"x": 20, "y": 20}, "size": {"width": 400, "height": 300}}
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "api", "type": "process", "name": "API Gateway", "position": {"x": 80, "y": 80}},
+                    {"id": "client", "type": "external_entity", "name": "Client", "position": {"x": 40, "y": 200}},
+                    {"id": "db", "type": "data_store", "name": "Database", "position": {"x": 320, "y": 80}}
+                ],
+                "flows": [
+                    {"id": "f1", "source_id": "client", "target_id": "api", "protocol": "HTTPS"},
+                    {"id": "f2", "source_id": "api", "target_id": "db", "protocol": "SQL"}
+                ],
+                "boundaries": [
+                    {"id": "zone", "name": "Trusted Zone", "position": {"x": 20, "y": 20}, "size": {"width": 400, "height": 300}}
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, revs) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/revisions"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let revs = revs.as_array().unwrap();
+    assert!(revs.len() >= 2, "{revs:?}");
+    // Revisions are newest-first.
+    let to = revs[0]["id"].as_str().unwrap();
+    let from = revs[1]["id"].as_str().unwrap();
+
+    let (status, diff) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diff?from={from}&to={to}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(diff["scope"], "architecture");
+    assert!(diff["note"].as_str().unwrap().contains("CanonicalModel"));
+
+    let added = diff["elements"]["added"].as_array().unwrap();
+    assert!(
+        added.iter().any(|e| e["id"] == "db"),
+        "expected added db: {added:?}"
+    );
+    let changed = diff["elements"]["changed"].as_array().unwrap();
+    let api_change = changed.iter().find(|e| e["id"] == "api").expect("api rename");
+    assert!(
+        api_change["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f == "name"),
+        "{api_change}"
+    );
+    let flow_added = diff["flows"]["added"].as_array().unwrap();
+    assert!(
+        flow_added.iter().any(|f| f["id"] == "f2"),
+        "{flow_added:?}"
+    );
+    let boundary_changed = diff["boundaries"]["changed"].as_array().unwrap();
+    assert!(
+        boundary_changed.iter().any(|b| b["id"] == "zone"
+            && b["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f == "name")),
+        "{boundary_changed:?}"
+    );
+    assert!(diff["added_elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|id| id == "db"));
+}
+
+#[tokio::test]
+async fn project_library_scoped_to_own_project_and_templates_apply() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (_, project_a) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Lib Project A"})),
+            Some(&token),
+        )
+        .await;
+    let project_a_id = project_a["id"].as_str().unwrap();
+    let (_, project_b) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Lib Project B"})),
+            Some(&token),
+        )
+        .await;
+    let project_b_id = project_b["id"].as_str().unwrap();
+
+    let (status, created) = app
+        .json(
+            "POST",
+            "/api/v1/libraries",
+            Some(json!({
+                "library_id": "proj-a-only",
+                "name": "Project A secret threat",
+                "severity": "high",
+                "stride": "spoofing",
+                "taxonomy": [{"scheme":"STRIDE","key":"spoofing"}],
+                "project_id": project_a_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["scope"], "project");
+
+    let (status, for_a) = app
+        .json(
+            "GET",
+            &format!("/api/v1/libraries?project_id={project_a_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{for_a}");
+    assert!(
+        for_a
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["library_id"] == "proj-a-only"),
+        "{for_a}"
+    );
+
+    let (status, for_b) = app
+        .json(
+            "GET",
+            &format!("/api/v1/libraries?project_id={project_b_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{for_b}");
+    assert!(
+        !for_b
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["library_id"] == "proj-a-only"),
+        "project A library must not appear for project B: {for_b}"
+    );
+
+    let (_, model_b) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_b_id}/threat-models"),
+            Some(json!({"name": "Model B"})),
+            Some(&token),
+        )
+        .await;
+    let model_b_id = model_b["id"].as_str().unwrap();
+    let (status, denied) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_b_id}/threats"),
+            Some(json!({"library_id": "proj-a-only"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+
+    let (status, templates) = app
+        .json("GET", "/api/v1/templates", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{templates}");
+    let templates = templates.as_array().unwrap();
+    assert!(!templates.is_empty(), "{templates:?}");
+    let template_id = templates[0]["id"].as_str().unwrap();
+
+    let (status, applied) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_b_id}/apply-template"),
+            Some(json!({"template_id": template_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+    assert!(
+        !applied["elements"].as_array().unwrap().is_empty()
+            || !applied["flows"].as_array().unwrap().is_empty()
+            || !applied["boundaries"].as_array().unwrap().is_empty(),
+        "{applied}"
+    );
+}

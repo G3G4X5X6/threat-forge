@@ -341,17 +341,26 @@ function RiskModelsPanel() {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const models = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
+  const [asDefault, setAsDefault] = useState(false);
   const create = useMutation({
     mutationFn: () =>
       client.createRiskModel({
         name: "Compact 3x3",
         version: "1.0.0",
         definition: { likelihood: [1, 2, 3], impact: [1, 2, 3] },
-        is_default: false,
+        is_default: asDefault,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
-      toast("Risk model added");
+      toast(asDefault ? "3×3 model added and set as default" : "Risk model added");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const setDefault = useMutation({
+    mutationFn: (id: string) => client.setDefaultRiskModel(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["risk-models"] });
+      toast("Default risk model updated");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -360,16 +369,30 @@ function RiskModelsPanel() {
       <h2 className="display" style={{ fontSize: 22 }}>
         Risk models
       </h2>
-      <p className="kicker">Default scoring is 5×5. Additional matrices can be stored per organization.</p>
-      <button className="btn" onClick={() => create.mutate()} disabled={create.isPending}>
-        Add 3×3 model
-      </button>
+      <p className="kicker">
+        Organization default drives accept scoring, risk override, and analysis run version labels. Global 5×5
+        remains the fallback when no org default is set.
+      </p>
+      <div className="row" style={{ gap: 10 }}>
+        <button className="btn" onClick={() => create.mutate()} disabled={create.isPending}>
+          Add 3×3 model
+        </button>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={asDefault}
+            onChange={(e) => setAsDefault(e.target.checked)}
+          />
+          Set as organization default on create
+        </label>
+      </div>
       <table className="table">
         <thead>
           <tr>
             <th>Name</th>
             <th>Version</th>
             <th>Default</th>
+            <th />
           </tr>
         </thead>
         <tbody>
@@ -378,6 +401,18 @@ function RiskModelsPanel() {
               <td>{String(m.name)}</td>
               <td>{String(m.version)}</td>
               <td>{m.is_default ? "yes" : "no"}</td>
+              <td>
+                {m.organization_id && !m.is_default ? (
+                  <button
+                    className="btn"
+                    type="button"
+                    disabled={setDefault.isPending}
+                    onClick={() => setDefault.mutate(String(m.id))}
+                  >
+                    Set default
+                  </button>
+                ) : null}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -673,7 +708,7 @@ evidence:
 function LibrariesPanel() {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
-  const libraries = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
+  const libraries = useQuery({ queryKey: ["libraries"], queryFn: () => client.libraries() });
   const [libraryId, setLibraryId] = useState("org-threat");
   const [name, setName] = useState("Org threat");
   const [severity, setSeverity] = useState("medium");
@@ -697,7 +732,7 @@ function LibrariesPanel() {
       <h2 className="display" style={{ fontSize: 22 }}>
         Threat libraries
       </h2>
-      <p className="kicker">Global items are seeded; organization items can be added here.</p>
+        <p className="kicker">Global items are seeded; organization items can be added here. Project-scoped items are created from a Workspace Libraries tab.</p>
       <form
         className="row"
         onSubmit={(e) => {
