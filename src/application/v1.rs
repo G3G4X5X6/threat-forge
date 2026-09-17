@@ -77,13 +77,15 @@ pub struct PatchRemediation {
 pub struct RevisionDiff {
     pub from_revision: i64,
     pub to_revision: i64,
-    /// Compare scope for this response. v1 ships architecture (CanonicalModel) compare.
+    /// Compare scope: architecture plus domain summaries when present in snapshots.
     pub scope: String,
-    /// Clarifies that threat/risk/candidate history is not part of revision snapshots yet.
     pub note: String,
     pub elements: crate::canonical::EntityDiff,
     pub flows: crate::canonical::EntityDiff,
     pub boundaries: crate::canonical::EntityDiff,
+    pub threats: crate::canonical::EntityDiff,
+    pub risks: crate::canonical::EntityDiff,
+    pub candidates: crate::canonical::EntityDiff,
     /// Backward-compatible flat element id lists (same as `elements.added` / `elements.removed` ids).
     pub added_elements: Vec<String>,
     pub removed_elements: Vec<String>,
@@ -408,14 +410,8 @@ pub async fn create_snapshot(
     let revision_id = if let Some(id) = req.revision_id {
         id
     } else {
-        sqlx::query_scalar::<_, String>(
-            "SELECT id FROM model_revisions WHERE model_id=? AND organization_id=? ORDER BY revision_number DESC LIMIT 1",
-        )
-        .bind(model_id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::Validation("save architecture before creating a snapshot".into()))?
+        // Capture current workspace (architecture + domain) as a fresh revision.
+        super::record_model_revision(pool, ctx, model_id, "named snapshot").await?
     };
     let id = new_id();
     let ts = now();
@@ -479,14 +475,32 @@ pub async fn diff_revisions(
     let arch = from.diff_architecture(&to);
     let added: Vec<String> = arch.elements.added.iter().map(|e| e.id.clone()).collect();
     let removed: Vec<String> = arch.elements.removed.iter().map(|e| e.id.clone()).collect();
+    let has_domain = !from.threats.is_empty()
+        || !from.risks.is_empty()
+        || !from.candidates.is_empty()
+        || !to.threats.is_empty()
+        || !to.risks.is_empty()
+        || !to.candidates.is_empty();
+    let note = if has_domain {
+        "Compare covers CanonicalModel architecture and domain summaries (threats, risks, candidates). Older architecture-only revisions show empty domain sections.".into()
+    } else {
+        "Compare covers CanonicalModel architecture. These revisions have no domain object summaries (architecture-only snapshots).".into()
+    };
     Ok(RevisionDiff {
         from_revision: from_revision_number(pool, from_id).await?,
         to_revision: from_revision_number(pool, to_id).await?,
-        scope: "architecture".into(),
-        note: "Compare covers CanonicalModel architecture (elements, flows, boundaries). Threat/risk/candidate history is not stored in revision snapshots yet.".into(),
+        scope: if has_domain {
+            "architecture+domain".into()
+        } else {
+            "architecture".into()
+        },
+        note,
         elements: arch.elements,
         flows: arch.flows,
         boundaries: arch.boundaries,
+        threats: arch.threats,
+        risks: arch.risks,
+        candidates: arch.candidates,
         added_elements: added,
         removed_elements: removed,
     })
@@ -1070,6 +1084,79 @@ pub async fn create_rule_version(
     .fetch_one(pool)
     .await
     .map_err(AppError::from)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct SimulateRule {
+    pub model_id: String,
+    pub yaml_text: Option<String>,
+    pub rule_version_id: Option<String>,
+}
+
+pub async fn simulate_rule(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: SimulateRule,
+) -> AppResult<Value> {
+    ctx.require(Permission::AnalysisRun)?;
+    let model_id = req.model_id.trim();
+    if model_id.is_empty() {
+        return Err(AppError::Validation("model_id is required".into()));
+    }
+    let _ = get_model(pool, ctx, model_id).await?;
+
+    let yaml = if let Some(version_id) = req.rule_version_id.as_deref() {
+        let trimmed = version_id.trim();
+        if trimmed.is_empty() {
+            return Err(AppError::Validation("rule_version_id is empty".into()));
+        }
+        sqlx::query_scalar::<_, String>(
+            "SELECT yaml_text FROM rule_versions WHERE id=? AND organization_id=?",
+        )
+        .bind(trimmed)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("rule_version".into()))?
+    } else {
+        let text = req.yaml_text.unwrap_or_default();
+        if text.trim().is_empty() {
+            return Err(AppError::Validation(
+                "yaml_text or rule_version_id is required".into(),
+            ));
+        }
+        text
+    };
+
+    let def = crate::engines::rule::parse_rule(&yaml)
+        .map_err(|e| AppError::Validation(format!("invalid rule yaml: {e}")))?;
+    let canonical = super::canonical_for_model(pool, ctx, model_id).await?;
+    let issues = crate::engines::validate(&canonical);
+    if crate::engines::validation::has_errors(&issues) {
+        return Err(AppError::Validation("model has validation errors".into()));
+    }
+    let hits = crate::engines::analyze_with_rules(&canonical, &[def])
+        .map_err(AppError::Internal)?;
+    let hit_rows: Vec<Value> = hits
+        .iter()
+        .map(|h| {
+            json!({
+                "rule_id": h.rule_id,
+                "title": h.title,
+                "severity": h.severity,
+                "affected_element_ids": h.affected_element_ids,
+                "evidence": h.evidence,
+                "confidence": h.confidence,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "model_id": model_id,
+        "hit_count": hit_rows.len(),
+        "hits": hit_rows,
+        "read_only": true,
+        "note": "Simulation does not write threat candidates.",
+    }))
 }
 
 pub async fn publish_rule_version(

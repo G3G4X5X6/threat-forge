@@ -95,13 +95,18 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     onError: (err: Error) => toast(err.message),
   });
   const analyze = useMutation({
-    mutationFn: () => client.analyze(modelId),
+    mutationFn: async () => {
+      const run = await client.analyze(modelId);
+      await client.waitForAnalysis(run);
+      return run;
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       if (tab !== "canvas") setTab("candidates");
       toast(tab === "canvas" ? "Analysis finished. Marks updated on the diagram." : "Analysis finished");
     },
@@ -2063,6 +2068,7 @@ function Revisions({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const setTab = useUi((s) => s.setTab);
   const setFocusIds = useUi((s) => s.setFocusIds);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const revisions = useQuery({ queryKey: ["revisions", modelId], queryFn: () => client.revisions(modelId) });
   const snapshots = useQuery({ queryKey: ["snapshots", modelId], queryFn: () => client.snapshots(modelId) });
   const [from, setFrom] = useState("");
@@ -2071,6 +2077,7 @@ function Revisions({ modelId }: { modelId: string }) {
     mutationFn: () => client.createSnapshot(modelId, `snapshot-${Date.now()}`),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["snapshots", modelId] });
+      void qc.invalidateQueries({ queryKey: ["revisions", modelId] });
       toast("Named snapshot created");
     },
     onError: (err: Error) => toast(err.message),
@@ -2092,9 +2099,18 @@ function Revisions({ modelId }: { modelId: string }) {
     setFocusIds([id]);
     setTab("canvas");
   };
-  const section = (title: string, data: { added: Array<{ id: string; label: string }>; removed: Array<{ id: string; label: string }>; changed: Array<{ id: string; label: string; fields: string[] }> } | undefined) => {
+  const openDomain = (tab: WorkspaceTab, id: string) => {
+    setSelectedId(id);
+    setTab(tab);
+  };
+  const section = (
+    title: string,
+    data: { added: Array<{ id: string; label: string }>; removed: Array<{ id: string; label: string }>; changed: Array<{ id: string; label: string; fields: string[] }> } | undefined,
+    onOpen?: (id: string) => void,
+  ) => {
     if (!data) return null;
     const empty = data.added.length === 0 && data.removed.length === 0 && data.changed.length === 0;
+    const open = onOpen ?? focusOnCanvas;
     return (
       <div className="stack" style={{ gap: 8 }}>
         <h3 style={{ margin: 0, fontSize: 14 }}>{title}</h3>
@@ -2119,8 +2135,8 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
-                      Focus
+                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                      Open
                     </button>
                   </td>
                 </tr>
@@ -2131,8 +2147,8 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
-                      Focus
+                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                      Open
                     </button>
                   </td>
                 </tr>
@@ -2143,8 +2159,8 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td>{item.fields.join(", ")}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => focusOnCanvas(item.id)}>
-                      Focus
+                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                      Open
                     </button>
                   </td>
                 </tr>
@@ -2155,6 +2171,7 @@ function Revisions({ modelId }: { modelId: string }) {
       </div>
     );
   };
+  const emptyDiff = { added: [], removed: [], changed: [] };
   return (
     <div className="page">
       <div className="row">
@@ -2181,14 +2198,12 @@ function Revisions({ modelId }: { modelId: string }) {
       {diff.data && (
         <div className="stack" style={{ gap: 16 }}>
           <p className="kicker" style={{ margin: 0 }}>
-            Architecture compare r{diff.data.from_revision} → r{diff.data.to_revision}
+            {diff.data.scope} compare r{diff.data.from_revision} → r{diff.data.to_revision}
             {" · "}
             elements +{diff.data.elements.added.length}/−{diff.data.elements.removed.length}/~{diff.data.elements.changed.length}
             {", "}
-            flows +{diff.data.flows.added.length}/−{diff.data.flows.removed.length}/~{diff.data.flows.changed.length}
-            {", "}
-            boundaries +{diff.data.boundaries.added.length}/−{diff.data.boundaries.removed.length}/~
-            {diff.data.boundaries.changed.length}
+            threats +{(diff.data.threats ?? emptyDiff).added.length}/−{(diff.data.threats ?? emptyDiff).removed.length}/~
+            {(diff.data.threats ?? emptyDiff).changed.length}
           </p>
           <p className="kicker" style={{ margin: 0 }}>
             {diff.data.note}
@@ -2196,6 +2211,9 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Elements", diff.data.elements)}
           {section("Flows", diff.data.flows)}
           {section("Boundaries", diff.data.boundaries)}
+          {section("Threats", diff.data.threats ?? emptyDiff, (id) => openDomain("threats", id))}
+          {section("Risks", diff.data.risks ?? emptyDiff, (id) => openDomain("risks", id))}
+          {section("Candidates", diff.data.candidates ?? emptyDiff, (id) => openDomain("candidates", id))}
         </div>
       )}
       <table className="table">

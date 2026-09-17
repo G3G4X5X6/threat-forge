@@ -56,3 +56,5 @@ Draft → Published (v1). Published versions are immutable. `rule.publish` permi
 
 ## Tests
 Positive, negative and regression tests. Simulation is read-only.
+
+`POST /api/v1/rules/simulate` evaluates `yaml_text` (or a stored `rule_version_id`) against a threat model's canonical architecture and returns hits without inserting candidates. Admin Rule versions UI exposes Simulate against a selected model. CLI `rule simulate` remains available for offline files.

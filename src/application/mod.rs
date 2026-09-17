@@ -1420,7 +1420,7 @@ pub async fn put_architecture(
     }
 
     let architecture = get_architecture(pool, ctx, model_id).await?;
-    let snapshot = CanonicalModel::from_architecture(
+    let mut snapshot = CanonicalModel::from_architecture(
         model_id,
         &model.name,
         model.description.clone(),
@@ -1428,6 +1428,7 @@ pub async fn put_architecture(
         serde_json::from_str(&model.tags_json).unwrap_or_default(),
         &architecture,
     );
+    attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     let revision_number: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM model_revisions WHERE model_id = ?",
     )
@@ -1454,6 +1455,114 @@ pub async fn put_architecture(
         .execute(pool)
         .await?;
     Ok(architecture)
+}
+
+/// Persist a CanonicalModel revision that includes architecture + domain summaries.
+pub async fn record_model_revision(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    summary: &str,
+) -> AppResult<String> {
+    let model = get_model(pool, ctx, model_id).await?;
+    let architecture = get_architecture(pool, ctx, model_id).await?;
+    let mut snapshot = CanonicalModel::from_architecture(
+        model_id,
+        &model.name,
+        model.description.clone(),
+        model.environment.clone(),
+        serde_json::from_str(&model.tags_json).unwrap_or_default(),
+        &architecture,
+    );
+    attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
+    let revision_id = new_id();
+    let revision_number: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_number), 0) + 1 FROM model_revisions WHERE model_id = ?",
+    )
+    .bind(model_id)
+    .fetch_one(pool)
+    .await?;
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO model_revisions (id, organization_id, model_id, revision_number, summary, snapshot_json, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&revision_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(revision_number)
+    .bind(summary)
+    .bind(serde_json::to_string(&snapshot)?)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    Ok(revision_id)
+}
+
+async fn attach_domain_summaries(
+    pool: &SqlitePool,
+    organization_id: &str,
+    model_id: &str,
+    snapshot: &mut CanonicalModel,
+) -> AppResult<()> {
+    let threats: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, title, status, severity FROM threats
+         WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.threats = threats
+        .into_iter()
+        .map(|(id, title, status, severity)| crate::canonical::DomainObjectSummary {
+            id,
+            title,
+            status,
+            severity,
+            rule_id: None,
+        })
+        .collect();
+
+    let risks: Vec<(String, String, String, i64)> = sqlx::query_as(
+        "SELECT id, title, status, final_score
+         FROM risks WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.risks = risks
+        .into_iter()
+        .map(|(id, title, status, score)| crate::canonical::DomainObjectSummary {
+            id,
+            title,
+            status,
+            severity: score.to_string(),
+            rule_id: None,
+        })
+        .collect();
+
+    let candidates: Vec<(String, String, String, String, String)> = sqlx::query_as(
+        "SELECT id, title, status, severity, rule_id FROM threat_candidates
+         WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.candidates = candidates
+        .into_iter()
+        .map(|(id, title, status, severity, rule_id)| crate::canonical::DomainObjectSummary {
+            id,
+            title,
+            status,
+            severity,
+            rule_id: Some(rule_id),
+        })
+        .collect();
+    Ok(())
 }
 
 pub async fn canonical_for_model(
@@ -1757,6 +1866,7 @@ pub async fn review_candidate(
         json!({"reason": body.reason}),
     )
     .await?;
+    let _ = record_model_revision(pool, ctx, &candidate.model_id, "candidate review").await?;
     get_candidate(pool, ctx, id).await
 }
 

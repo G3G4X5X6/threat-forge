@@ -27,6 +27,23 @@ pub struct CanonicalModel {
     pub assets: Vec<Value>,
     #[serde(default)]
     pub data: Vec<Value>,
+    #[serde(default)]
+    pub threats: Vec<DomainObjectSummary>,
+    #[serde(default)]
+    pub risks: Vec<DomainObjectSummary>,
+    #[serde(default)]
+    pub candidates: Vec<DomainObjectSummary>,
+}
+
+/// Compact domain-object fingerprint stored inside revision snapshots for Compare.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct DomainObjectSummary {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +193,9 @@ impl CanonicalModel {
                 .collect(),
             assets: vec![],
             data: vec![],
+            threats: vec![],
+            risks: vec![],
+            candidates: vec![],
         }
     }
 }
@@ -322,12 +342,18 @@ pub fn point_in_rect(px: f64, py: f64, x: f64, y: f64, width: f64, height: f64) 
     px >= x && px <= x + width && py >= y && py <= y + height
 }
 
-/// Structured architecture compare between two CanonicalModel snapshots.
+/// Structured compare between two CanonicalModel snapshots (architecture + domain summaries).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 pub struct ArchitectureDiff {
     pub elements: EntityDiff,
     pub flows: EntityDiff,
     pub boundaries: EntityDiff,
+    #[serde(default)]
+    pub threats: EntityDiff,
+    #[serde(default)]
+    pub risks: EntityDiff,
+    #[serde(default)]
+    pub candidates: EntityDiff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema, Default)]
@@ -351,7 +377,7 @@ pub struct ChangedEntry {
 }
 
 impl CanonicalModel {
-    /// Compare architecture content (elements / flows / boundaries).
+    /// Compare architecture + domain summaries.
     /// Layout-only changes (position/size) are ignored so rename and structural edits stay visible.
     pub fn diff_architecture(&self, other: &CanonicalModel) -> ArchitectureDiff {
         ArchitectureDiff {
@@ -403,8 +429,35 @@ impl CanonicalModel {
                     )
                 }),
             ),
+            threats: diff_domain_summaries(&self.threats, &other.threats),
+            risks: diff_domain_summaries(&self.risks, &other.risks),
+            candidates: diff_domain_summaries(&self.candidates, &other.candidates),
         }
     }
+}
+
+fn domain_fields(item: &DomainObjectSummary) -> Vec<(String, String)> {
+    let mut fields = vec![
+        ("title".into(), item.title.clone()),
+        ("status".into(), item.status.clone()),
+        ("severity".into(), item.severity.clone()),
+    ];
+    if let Some(rule_id) = &item.rule_id {
+        fields.push(("rule_id".into(), rule_id.clone()));
+    }
+    fields
+}
+
+fn diff_domain_summaries(
+    from: &[DomainObjectSummary],
+    to: &[DomainObjectSummary],
+) -> EntityDiff {
+    diff_entities(
+        from.iter()
+            .map(|item| (item.id.clone(), item.title.clone(), domain_fields(item))),
+        to.iter()
+            .map(|item| (item.id.clone(), item.title.clone(), domain_fields(item))),
+    )
 }
 
 fn flow_label(f: &CanonicalFlow) -> String {
@@ -566,6 +619,9 @@ mod tests {
             boundaries: vec![],
             assets: vec![],
             data: vec![],
+            threats: vec![],
+            risks: vec![],
+            candidates: vec![],
         }
     }
 

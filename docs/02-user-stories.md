@@ -21,5 +21,5 @@
 ## Rule author
 - Author YAML rules with the platform expression DSL.
 - Run positive/negative/regression tests.
-- Simulate rules without mutating the model.
+- Simulate rules without mutating the model (`POST /rules/simulate` or CLI `rule simulate`).
 - Publish immutable rule-pack versions.

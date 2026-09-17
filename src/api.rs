@@ -191,6 +191,7 @@ pub fn router(state: AppState) -> Router {
             get(list_rule_versions).post(create_rule_version),
         )
         .route("/rule-versions/{id}/publish", post(publish_rule_version))
+        .route("/rules/simulate", post(simulate_rule))
         .route("/organization", axum::routing::patch(rename_organization))
         .route("/threat-models/{id}/revisions", get(list_revisions))
         .route(
@@ -1464,6 +1465,16 @@ async fn publish_rule_version(
     Ok(Json(serde_json::to_value(
         application::v1::publish_rule_version(&state.pool, &ctx, &id).await?,
     )?))
+}
+
+async fn simulate_rule(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::SimulateRule>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(
+        application::v1::simulate_rule(&state.pool, &ctx, body).await?,
+    ))
 }
 
 async fn rename_organization(

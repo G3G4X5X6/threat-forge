@@ -34,7 +34,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views. Those records can also focus their affected canvas subjects.
 - STRIDE coverage on a selected component or flow is projected from open threats and candidates; empty categories stay visible as gaps.
 - Next STRIDE walks processes and stores left-to-right, preferring subjects that still have uncovered categories (Shift+W).
-- Review, Threats, Scenarios, Risks and Controls can focus affected components and flows on the canvas; Analyze stays on the canvas when already there.
+- Review, Threats, Scenarios, Risks and Controls can focus affected components and flows on the canvas; Analyze stays on the canvas when already there. Workspace Analyze enqueues with `wait=false`, then completes via analysis-run SSE (job poll fallback) before refreshing Review.
 - Validation issues paint onto the subject in the issue path.
 - Select, connect, and pan tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
 - Cloud Cluster stamps nest inside the smallest VPC that can hold them; selected-zone stamps land inside that trust boundary; later stamps offset so they do not share the same origin.

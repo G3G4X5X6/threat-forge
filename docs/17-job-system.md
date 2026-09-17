@@ -21,5 +21,7 @@ Global bounded worker pool + per-job-type concurrency + organization quota.
 ## Progress
 Persist coarse progress and stream events through SSE; polling remains fallback.
 
+Workspace Analyze uses `POST /threat-models/{id}/analyze?wait=false`, then listens on `/analysis-runs/{id}/events` (with `GET /jobs/{id}` polling if SSE is missed). The API still defaults to `wait=true` for CLI/tests and callers that need a synchronous response.
+
 ## Job types
 Analysis, Import, Export, Report, Validation, Rule Test, Plugin Execution.

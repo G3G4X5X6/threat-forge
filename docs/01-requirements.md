@@ -8,7 +8,7 @@
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.
 - Revision, named Snapshot, Diff, Compare, Restore and Audit.
-  - Compare is architecture-scoped: two model revisions are diffed from CanonicalModel `snapshot_json` (elements, flows, boundaries — add/remove/change of name and key attributes). Layout-only position/size changes are ignored. Threat/risk/candidate historical compare is a later enhancement because those domain objects are not stored in revision snapshots yet.
+  - Compare diffs two model revisions from CanonicalModel `snapshot_json`: architecture (elements, flows, boundaries) plus domain summaries (threats, risks, candidates — id/title/status/severity). Layout-only position/size changes are ignored. Architecture saves, named snapshots, and candidate reviews each write a revision that captures the current workspace.
 - Architecture elements: External Entity, Process, Service, Microservice, Application, Data Store, Queue, API Endpoint, Asset, Data.
 - One-way Data Flows; bidirectional communication is represented by two flows.
 - Nested Trust Boundaries with membership.

@@ -135,7 +135,76 @@ export const client = {
     api<Record<string, unknown>>(`/threat-models/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   deleteModel: (id: string) => api<void>(`/threat-models/${id}`, { method: "DELETE" }),
   validate: (id: string) => api<{ issues: Issue[] }>(`/threat-models/${id}/validate`, { method: "POST", body: "{}" }),
-  analyze: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/analyze?wait=true`, { method: "POST", body: "{}" }),
+  /** Enqueues analysis without blocking; use `waitForAnalysis` for completion. */
+  analyze: (id: string) =>
+    api<AnalysisRun>(`/threat-models/${id}/analyze?wait=false`, { method: "POST", body: "{}" }),
+  job: (id: string) => api<JobRecord>(`/jobs/${id}`),
+  /**
+   * Wait for an analysis run via SSE, with job polling as fallback when events are missed.
+   */
+  waitForAnalysis: async (run: AnalysisRun, opts?: { timeoutMs?: number; pollMs?: number }) => {
+    const timeoutMs = opts?.timeoutMs ?? 60_000;
+    const pollMs = opts?.pollMs ?? 500;
+    const jobId = typeof run.job_id === "string" ? run.job_id : null;
+    if (!jobId) {
+      throw new ApiError(500, "ERROR", "Analysis run has no job_id");
+    }
+    const terminal = new Set(["succeeded", "failed", "canceled"]);
+    return await new Promise<JobRecord>((resolve, reject) => {
+      let settled = false;
+      let es: EventSource | null = null;
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(pollTimer);
+        window.clearTimeout(timeoutTimer);
+        es?.close();
+        fn();
+      };
+      const applyJob = (job: JobRecord) => {
+        if (!terminal.has(job.status)) return;
+        if (job.status === "succeeded") {
+          finish(() => resolve(job));
+        } else {
+          finish(() =>
+            reject(new ApiError(500, "JOB_FAILED", job.error ?? `Analysis ${job.status}`)),
+          );
+        }
+      };
+      try {
+        es = new EventSource(`/api/v1/analysis-runs/${encodeURIComponent(run.id)}/events`, {
+          withCredentials: true,
+        });
+        es.onmessage = (ev) => {
+          try {
+            const data = JSON.parse(ev.data) as { status?: string; message?: string };
+            if (!data.status || !terminal.has(data.status)) return;
+            if (data.status === "succeeded") {
+              finish(() => resolve({ id: jobId, status: "succeeded", progress: 100, error: null }));
+            } else {
+              finish(() =>
+                reject(new ApiError(500, "JOB_FAILED", data.message ?? `Analysis ${data.status}`)),
+              );
+            }
+          } catch {
+            /* ignore malformed SSE payloads */
+          }
+        };
+        es.onerror = () => {
+          /* keep polling; EventSource will retry until we close it */
+        };
+      } catch {
+        es = null;
+      }
+      const pollTimer = window.setInterval(() => {
+        void api<JobRecord>(`/jobs/${jobId}`).then(applyJob).catch(() => undefined);
+      }, pollMs);
+      const timeoutTimer = window.setTimeout(() => {
+        finish(() => reject(new ApiError(504, "TIMEOUT", "Analysis wait timed out")));
+      }, timeoutMs);
+      void api<JobRecord>(`/jobs/${jobId}`).then(applyJob).catch(() => undefined);
+    });
+  },
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
   threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
   createThreatFromLibrary: (
@@ -438,6 +507,14 @@ export const client = {
     }),
   publishRuleVersion: (id: string) =>
     api<Record<string, unknown>>(`/rule-versions/${id}/publish`, { method: "POST" }),
+  simulateRule: (body: { model_id: string; yaml_text?: string; rule_version_id?: string }) =>
+    api<{
+      model_id: string;
+      hit_count: number;
+      hits: Array<Record<string, unknown>>;
+      read_only: boolean;
+      note?: string;
+    }>("/rules/simulate", { method: "POST", body: JSON.stringify(body) }),
   renameOrganization: (name: string) =>
     api<Record<string, unknown>>("/organization", {
       method: "PATCH",
@@ -477,8 +554,28 @@ export type RevisionDiff = {
   elements: EntityDiff;
   flows: EntityDiff;
   boundaries: EntityDiff;
+  threats?: EntityDiff;
+  risks?: EntityDiff;
+  candidates?: EntityDiff;
   added_elements: string[];
   removed_elements: string[];
+};
+
+export type AnalysisRun = {
+  id: string;
+  model_id: string;
+  job_id?: string | null;
+  status: string;
+  rule_pack_version?: string | null;
+  risk_model_version?: string | null;
+  summary_json?: string;
+};
+
+export type JobRecord = {
+  id: string;
+  status: string;
+  progress: number;
+  error?: string | null;
 };
 
 export type Issue = { level: string; code: string; message: string; path?: string };
