@@ -35,3 +35,45 @@ describe("inspector checkbox layout", () => {
     expect(getComputedStyle(name as Element).width).toBe("100%");
   });
 });
+
+describe("canvas element chrome", () => {
+  it("keeps threat badges outside clipped node content and hides idle handles", () => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    document.body.innerHTML = `
+      <div class="canvas-desk">
+        <div class="canvas-wrap" data-tool="select">
+          <div class="react-flow__node react-flow__node-element">
+            <div class="node node-dfd node-process">
+              <strong>Process</strong>
+            </div>
+            <span class="node-mark chip">2</span>
+            <div class="react-flow__handle"></div>
+          </div>
+        </div>
+      </div>
+    `;
+    const node = document.querySelector(".canvas-desk .node") as HTMLElement;
+    const mark = document.querySelector(".canvas-desk .node-mark") as HTMLElement;
+    const handle = document.querySelector(".canvas-desk .react-flow__handle") as HTMLElement;
+    expect(getComputedStyle(node).overflow).not.toBe("hidden");
+    expect(mark.parentElement?.classList.contains("node")).toBe(false);
+    expect(Number.parseFloat(getComputedStyle(handle).opacity)).toBe(0);
+  });
+
+  it("shows handles while connecting or when a node is selected or hovered", () => {
+    expect(css).toMatch(
+      /\.canvas-desk \.canvas-wrap\[data-tool="connect"\][\s\S]*?\.react-flow__handle[\s\S]*?opacity:\s*1/,
+    );
+    expect(css).toMatch(/\.canvas-desk \.react-flow__node\.selected[\s\S]*?\.react-flow__handle[\s\S]*?opacity:\s*1/);
+    expect(css).toMatch(/\.canvas-desk \.react-flow__node:hover[\s\S]*?\.react-flow__handle[\s\S]*?opacity:\s*1/);
+    expect(css).toMatch(/\.canvas-desk \.node-selected/);
+  });
+
+  it("forces trust-boundary shells to ignore pointer events so flows underneath stay selectable", () => {
+    expect(css).toMatch(
+      /\.canvas-desk \.react-flow__node-boundary\s*\{[^}]*pointer-events:\s*none\s*!important/,
+    );
+  });
+});

@@ -24,6 +24,13 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 
 ## Canvas
 - Node/edge model is projected from domain state.
+- Sheet nodes use DFD shapes by element type (entity rectangle, process capsule, app/service rounded rect, API with oxide bar, open-ended store, dotted queue). Default stamp size is 180×72; elements can be resized with corner handles when selected, and width/height persist with the architecture.
+- Each element exposes top/right/bottom/left connection handles. Handles stay hidden until the node is hovered or selected, or Connect mode is active. Drag-connect stores the chosen source/target sides on the flow so the edge keeps the side you picked instead of snapping to the top.
+- Selected elements and trust boundaries show a clear ink outline; threat/issue badges sit outside the node body so they are not clipped.
+- Custom flow edges show protocol labels; crossing flows use dashed strokes and oxide labels; threat/risk/issue marks still paint onto flows. Trust-boundary shells use `pointer-events: none` (with `!important` to beat XYFlow inline styles) so flows inside a zone stay clickable; protocol labels also select the flow. Selected flows can be removed with Delete or the inspector.
+- Trust-boundary hit target is a ~12px hollow ring (plus the label and resizer) so interior components stay clickable; dragging a boundary still moves members with it.
+- Positions snap to a 20px grid (background dots, React Flow `snapToGrid`, stamp/zone placement, and architecture persist).
+- Left palette is grouped: Tools (Select/Connect/Pan), Kit (profile + packs), Stamps (glyphs), Sheet (Arrange, Next STRIDE, overlays).
 - Trust-boundary membership is inferred from geometry (element center inside a boundary) and persisted as first-class memberships. Saving the canvas does not drop canonical zones when they have not mounted in the graph yet.
 - Directed flows are one-way; a flow is marked as crossing when source and target do not share the same boundaries.
 - Nested boundary groups via parent_id of the smallest containing boundary.

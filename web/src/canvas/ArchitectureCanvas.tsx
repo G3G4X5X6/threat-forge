@@ -1,8 +1,8 @@
 import {
   addEdge,
   Background,
+  ConnectionMode,
   Controls,
-  MarkerType,
   MiniMap,
   ReactFlow,
   ReactFlowProvider,
@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
+import { edgeTypes, flowMarker } from "./edges";
 import {
   applyBoundaryDelta,
   applyFlagToElements,
@@ -28,6 +29,7 @@ import {
   clickConnect,
   draftFlow,
   ELEMENT_SIZE,
+  GRID_SIZE,
   graphNodeRect,
   isElementPair,
   issuesBySubject,
@@ -53,7 +55,7 @@ import {
   type ZoneStamp,
 } from "./graph";
 import { CanvasInspector, type Selection } from "./inspector";
-import { nodeTypes } from "./nodes";
+import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
 
 type OverlayMode = "threats" | "risks" | "off";
 type CanvasTool = "select" | "connect" | "pan";
@@ -300,19 +302,25 @@ function CanvasInner({
   }, [arrangeGraph, locked, walkStride]);
 
   const commitDraft = useCallback(
-    (draft: ReturnType<typeof draftFlow>) => {
+    (
+      draft: ReturnType<typeof draftFlow>,
+      handles?: { sourceHandle?: string | null; targetHandle?: string | null },
+    ) => {
       const id = `flow-${crypto.randomUUID()}`;
       const next = addEdge(
         {
           id,
+          type: "flow",
           source: draft.source_id,
           target: draft.target_id,
+          sourceHandle: handles?.sourceHandle ?? undefined,
+          targetHandle: handles?.targetHandle ?? undefined,
           label: draft.protocol,
           data: {
             authentication_json: draft.authentication_json,
             encryption_json: draft.encryption_json,
           },
-          markerEnd: arrow("#141c2b"),
+          markerEnd: flowMarker("#141c2b"),
         },
         getEdges(),
       ).map((edge) => ({ ...edge, selected: edge.id === id }));
@@ -334,7 +342,10 @@ function CanvasInner({
       if (!isElementPair(source?.type, target?.type) || !c.source || !c.target) return;
       const sourceKind = String((source?.data as { type?: string } | undefined)?.type ?? "");
       const targetKind = String((target?.data as { type?: string } | undefined)?.type ?? "");
-      commitDraft(draftFlow(c.source, c.target, sourceKind, targetKind));
+      commitDraft(draftFlow(c.source, c.target, sourceKind, targetKind), {
+        sourceHandle: c.sourceHandle,
+        targetHandle: c.targetHandle,
+      });
     },
     [commitDraft, getNodes, locked, tool],
   );
@@ -366,6 +377,7 @@ function CanvasInner({
       id,
       type: "element",
       position,
+      style: { width: ELEMENT_SIZE.width, height: ELEMENT_SIZE.height },
       data: { label, type },
       zIndex: 10,
     };
@@ -389,7 +401,7 @@ function CanvasInner({
       id,
       type: "boundary",
       position,
-      style: { width: zone.width, height: zone.height, zIndex: parents.length, pointerEvents: "none" },
+      style: { width: zone.width, height: zone.height, zIndex: parents.length },
       data: { label: zone.label },
       zIndex: parents.length,
     };
@@ -436,71 +448,87 @@ function CanvasInner({
   return (
     <div className="canvas-desk">
       <div className="palette" role="toolbar" aria-label="Architecture tools">
-        <button
-          className="btn"
-          aria-pressed={tool === "select"}
-          onClick={() => {
-            setTool("select");
-            setConnectFrom(null);
-          }}
-        >
-          Select
-        </button>
-        <button className="btn" aria-pressed={tool === "connect"} disabled={locked} onClick={() => setTool("connect")}>
-          {connectFrom ? "Click target" : "Connect"}
-        </button>
-        <button
-          className="btn"
-          aria-pressed={tool === "pan"}
-          onClick={() => {
-            setTool("pan");
-            setConnectFrom(null);
-          }}
-        >
-          Pan
-        </button>
-        <div className="palette-kits" role="group" aria-label="Modeling kit">
-          {kits().map((item) => (
-            <button
-              key={item.id}
-              className="btn"
-              aria-pressed={kitId === item.id}
-              onClick={() => selectKit(item.id)}
-            >
-              {item.label}
+        <div className="palette-group">
+          <p className="palette-label">Tools</p>
+          <button
+            className="btn"
+            aria-pressed={tool === "select"}
+            onClick={() => {
+              setTool("select");
+              setConnectFrom(null);
+            }}
+          >
+            Select
+          </button>
+          <button className="btn" aria-pressed={tool === "connect"} disabled={locked} onClick={() => setTool("connect")}>
+            {connectFrom ? "Click target" : "Connect"}
+          </button>
+          <button
+            className="btn"
+            aria-pressed={tool === "pan"}
+            onClick={() => {
+              setTool("pan");
+              setConnectFrom(null);
+            }}
+          >
+            Pan
+          </button>
+          <p className="palette-hint">V select · C connect · H pan</p>
+        </div>
+        <span className="palette-rule" />
+        <div className="palette-group">
+          <p className="palette-label">Kit</p>
+          <div className="palette-kits" role="group" aria-label="Modeling kit">
+            {kits().map((item) => (
+              <button
+                key={item.id}
+                className="btn"
+                aria-pressed={kitId === item.id}
+                onClick={() => selectKit(item.id)}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+          <p className="palette-method">{kit.method}</p>
+          <p className="palette-method mono">Packs: {kit.packs.join(" · ")}</p>
+        </div>
+        <span className="palette-rule" />
+        <div className="palette-group">
+          <p className="palette-label">Stamps</p>
+          {kit.stamps.map((stamp) => (
+            <button key={stamp.type} className="btn stamp-btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
+              <StampGlyph type={stamp.type} />
+              {stamp.label}
+            </button>
+          ))}
+          {kit.zones.map((zone) => (
+            <button key={zone.label} className="btn stamp-btn" disabled={locked} onClick={() => addBoundary(zone)}>
+              <ZoneGlyph />
+              {zone.label}
             </button>
           ))}
         </div>
-        <p className="palette-method">{kit.method}</p>
-        <p className="palette-method mono">Packs: {kit.packs.join(" · ")}</p>
         <span className="palette-rule" />
-        {kit.stamps.map((stamp) => (
-          <button key={stamp.type} className="btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
-            {stamp.label}
+        <div className="palette-group">
+          <p className="palette-label">Sheet</p>
+          <button className="btn" disabled={locked} onClick={arrangeGraph}>
+            Arrange
           </button>
-        ))}
-        {kit.zones.map((zone) => (
-          <button key={zone.label} className="btn" disabled={locked} onClick={() => addBoundary(zone)}>
-            {zone.label}
+          <button className="btn" onClick={walkStride}>
+            Next STRIDE
           </button>
-        ))}
-        <span className="palette-rule" />
-        <button className="btn" disabled={locked} onClick={arrangeGraph}>
-          Arrange
-        </button>
-        <button className="btn" onClick={walkStride}>
-          Next STRIDE
-        </button>
-        <button
-          className="btn"
-          aria-pressed={overlayMode !== "off"}
-          onClick={() =>
-            setOverlayMode((mode) => (mode === "threats" ? "risks" : mode === "risks" ? "off" : "threats"))
-          }
-        >
-          {overlayMode === "threats" ? "Threats" : overlayMode === "risks" ? "Risk heat" : "Marks off"}
-        </button>
-        <p className="palette-method">V select · C connect · H pan · Shift+A arrange · Shift+W STRIDE · Del</p>
+          <button
+            className="btn"
+            aria-pressed={overlayMode !== "off"}
+            onClick={() =>
+              setOverlayMode((mode) => (mode === "threats" ? "risks" : mode === "risks" ? "off" : "threats"))
+            }
+          >
+            {overlayMode === "threats" ? "Threats" : overlayMode === "risks" ? "Risk heat" : "Marks off"}
+          </button>
+          <p className="palette-hint">Shift+A arrange · Shift+W STRIDE · Del</p>
+        </div>
       </div>
       <div className="canvas-stage">
         {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
@@ -527,6 +555,10 @@ function CanvasInner({
               return isElementPair(source?.type, target?.type) && conn.source !== conn.target;
             }}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
+            connectionMode={ConnectionMode.Loose}
+            snapToGrid
+            snapGrid={[GRID_SIZE, GRID_SIZE]}
             onNodeDragStart={(_, node) => {
               dragStart.current = { id: node.id, x: node.position.x, y: node.position.y, members: getNodes() };
             }}
@@ -609,7 +641,7 @@ function CanvasInner({
               nodeColor={(node) => (node.type === "boundary" ? "#1d585c" : "#141c2b")}
               maskColor="rgba(247, 243, 234, 0.72)"
             />
-            <Background color="#aeb8c4" gap={20} size={1} />
+            <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
           </ReactFlow>
         </div>
       </div>
@@ -698,7 +730,7 @@ function toNodes(
       id: b.id,
       type: "boundary",
       position: { x: b.position_x, y: b.position_y },
-      style: { width: b.width, height: b.height, zIndex: depth, pointerEvents: "none" },
+      style: { width: b.width, height: b.height, zIndex: depth },
       data: { label: b.name },
       selectable: true,
       selected: selected.has(b.id) || focused.has(b.id),
@@ -709,6 +741,10 @@ function toNodes(
     id: el.id,
     type: "element",
     position: { x: el.position_x, y: el.position_y },
+    style: {
+      width: el.width > 0 ? el.width : ELEMENT_SIZE.width,
+      height: el.height > 0 ? el.height : ELEMENT_SIZE.height,
+    },
     data: {
       label: el.name,
       type: el.type,
@@ -741,8 +777,11 @@ function toEdges(
             : "#141c2b";
     return {
       id: flow.id,
+      type: "flow",
       source: flow.source,
       target: flow.target,
+      sourceHandle: flow.sourceHandle,
+      targetHandle: flow.targetHandle,
       label: flow.protocol,
       selected: selected.has(flow.id),
       className:
@@ -753,7 +792,7 @@ function toEdges(
         ]
           .filter(Boolean)
           .join(" ") || undefined,
-      markerEnd: arrow(color),
+      markerEnd: flowMarker(color),
       style: {
         stroke: color,
         strokeDasharray: flow.crosses ? "6 4" : undefined,
@@ -764,6 +803,7 @@ function toEdges(
         encryption_json: flow.encryption_json,
         overlay: flow.overlay,
         issue: flow.issue,
+        crosses: flow.crosses,
       },
     };
   });
@@ -773,8 +813,4 @@ function markColor(severity: string) {
   if (severity === "critical" || severity === "high") return "#6f2a1f";
   if (severity === "medium") return "#8a5a12";
   return "#141c2b";
-}
-
-function arrow(color: string) {
-  return { type: MarkerType.ArrowClosed, width: 16, height: 16, color };
 }

@@ -33,6 +33,36 @@ export function centerOf(rect: Pick<Rect, "x" | "y" | "width" | "height">) {
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 }
 
+export const GRID_SIZE = 20;
+
+export function snapPoint(x: number, y: number, grid = GRID_SIZE): { x: number; y: number } {
+  const size = grid > 0 ? grid : GRID_SIZE;
+  return {
+    x: Math.round(x / size) * size,
+    y: Math.round(y / size) * size,
+  };
+}
+
+/** True when (x, y) sits on the hollow ring of a trust boundary (for hit-testing). */
+export function pointOnBoundaryRing(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  x: number,
+  y: number,
+  thickness = 12,
+): boolean {
+  if (!containsPoint({ id: "", ...rect }, x, y)) return false;
+  const inset = Math.max(0, thickness);
+  const inner = {
+    id: "",
+    x: rect.x + inset,
+    y: rect.y + inset,
+    width: Math.max(0, rect.width - inset * 2),
+    height: Math.max(0, rect.height - inset * 2),
+  };
+  if (inner.width <= 0 || inner.height <= 0) return true;
+  return !containsPoint(inner, x, y);
+}
+
 export function membershipsFromGeometry(elements: Rect[], boundaries: Rect[]): Membership[] {
   const memberships: Membership[] = [];
   for (const el of elements) {
@@ -138,13 +168,13 @@ export function placeNestedZone(
   child: { width: number; height: number },
   occupied: Array<{ id?: string; x: number; y: number; width: number; height: number }> = [],
 ): { x: number; y: number } {
-  if (parents.length === 0) return { x: 36, y: 36 };
+  if (parents.length === 0) return snapPoint(36, 36);
   const area = (r: { width: number; height: number }) => r.width * r.height;
   const fits = parents
     .filter((parent) => parent.width >= child.width + ZONE_PAD * 2 && parent.height >= child.height + ZONE_PAD * 2)
     .sort((a, b) => area(a) - area(b));
   const host = fits[0] ?? [...parents].sort((a, b) => area(b) - area(a))[0];
-  if (!host) return { x: 36, y: 36 };
+  if (!host) return snapPoint(36, 36);
   const originX = fits[0] ? host.x + ZONE_PAD : host.x + 28;
   const originY = fits[0] ? host.y + ZONE_PAD : host.y + 28;
   const maxX = host.x + Math.max(0, host.width - child.width - ZONE_PAD);
@@ -168,7 +198,7 @@ export function placeNestedZone(
       y = Math.min(y + step, maxY);
     }
   }
-  return { x, y };
+  return snapPoint(x, y);
 }
 
 export function placeStampInZone(
@@ -205,7 +235,7 @@ export function placeStampInZone(
       y = Math.min(y + step, maxY);
     }
   }
-  return { x, y };
+  return snapPoint(x, y);
 }
 
 export function flowCrossesTrustBoundary(
@@ -1028,6 +1058,8 @@ export type GraphEdge = {
   id: string;
   source: string;
   target: string;
+  sourceHandle?: string | null;
+  targetHandle?: string | null;
   label?: unknown;
   data?: { authentication_json?: string; encryption_json?: string };
 };
@@ -1036,6 +1068,8 @@ export type ProjectedFlow = {
   id: string;
   source: string;
   target: string;
+  sourceHandle?: string;
+  targetHandle?: string;
   protocol?: string;
   authentication_json: string;
   encryption_json: string;
@@ -1043,6 +1077,13 @@ export type ProjectedFlow = {
   overlay?: OverlayMark;
   issue?: IssueMark;
 };
+
+const FLOW_HANDLE_SIDES = new Set(["top", "right", "bottom", "left"]);
+
+export function normalizeFlowHandle(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return FLOW_HANDLE_SIDES.has(value) ? value : undefined;
+}
 
 export function graphNodeRect(node: GraphNode): Rect {
   const isBoundary = node.type === "boundary";
@@ -1064,17 +1105,22 @@ export function projectFlows(
   overlayMarks: Map<string, OverlayMark>,
   issueMarks: Map<string, IssueMark>,
 ): ProjectedFlow[] {
-  return flows.map((flow) => ({
-    id: flow.id,
-    source: flow.source_id,
-    target: flow.target_id,
-    protocol: flow.protocol ?? undefined,
-    authentication_json: flow.authentication_json,
-    encryption_json: flow.encryption_json,
-    crosses: Boolean(parseJsonObject(flow.properties_json).crosses_trust_boundary),
-    overlay: overlayMarks.get(flow.id),
-    issue: issueMarks.get(flow.id),
-  }));
+  return flows.map((flow) => {
+    const properties = parseJsonObject(flow.properties_json);
+    return {
+      id: flow.id,
+      source: flow.source_id,
+      target: flow.target_id,
+      sourceHandle: normalizeFlowHandle(properties.source_handle),
+      targetHandle: normalizeFlowHandle(properties.target_handle),
+      protocol: flow.protocol ?? undefined,
+      authentication_json: flow.authentication_json,
+      encryption_json: flow.encryption_json,
+      crosses: Boolean(properties.crosses_trust_boundary),
+      overlay: overlayMarks.get(flow.id),
+      issue: issueMarks.get(flow.id),
+    };
+  });
 }
 
 export function architectureFromGraph(
@@ -1089,16 +1135,18 @@ export function architectureFromGraph(
     .map((n) => {
       const prev = byId.get(n.id);
       const rect = graphNodeRect(n);
+      const snapped = snapPoint(n.position.x, n.position.y);
+      const size = snapPoint(rect.width, rect.height);
       return {
         id: n.id,
         type: String(n.data?.type ?? prev?.type ?? "process"),
         subtype: prev?.subtype,
         name: String(n.data?.label ?? prev?.name ?? n.id),
         description: prev?.description,
-        position_x: n.position.x,
-        position_y: n.position.y,
-        width: rect.width,
-        height: rect.height,
+        position_x: snapped.x,
+        position_y: snapped.y,
+        width: Math.max(120, size.x),
+        height: Math.max(56, size.y),
         tags_json: prev?.tags_json ?? "[]",
         properties_json: prev?.properties_json ?? "{}",
       };
@@ -1107,11 +1155,12 @@ export function architectureFromGraph(
     .filter((n) => n.type === "boundary")
     .map((n) => {
       const rect = graphNodeRect(n);
+      const snapped = snapPoint(n.position.x, n.position.y);
       return {
         id: n.id,
         name: String(n.data?.label ?? ""),
-        x: n.position.x,
-        y: n.position.y,
+        x: snapped.x,
+        y: snapped.y,
         width: rect.width,
         height: rect.height,
       };
@@ -1142,6 +1191,15 @@ export function architectureFromGraph(
       const prev = current.flows.find((f) => f.id === e.id);
       const data = e.data ?? {};
       const draft = draftFlow(e.source, e.target);
+      const properties = parseJsonObject(prev?.properties_json ?? "{}");
+      const sourceHandle =
+        normalizeFlowHandle(e.sourceHandle) ?? normalizeFlowHandle(properties.source_handle);
+      const targetHandle =
+        normalizeFlowHandle(e.targetHandle) ?? normalizeFlowHandle(properties.target_handle);
+      if (sourceHandle) properties.source_handle = sourceHandle;
+      else delete properties.source_handle;
+      if (targetHandle) properties.target_handle = targetHandle;
+      else delete properties.target_handle;
       return {
         id: e.id,
         source_id: e.source,
@@ -1150,7 +1208,7 @@ export function architectureFromGraph(
         protocol: String(e.label ?? prev?.protocol ?? draft.protocol),
         authentication_json: data.authentication_json ?? prev?.authentication_json ?? draft.authentication_json,
         encryption_json: data.encryption_json ?? prev?.encryption_json ?? draft.encryption_json,
-        properties_json: prev?.properties_json ?? "{}",
+        properties_json: JSON.stringify(properties),
       };
     })
   ).map(markCrossing);

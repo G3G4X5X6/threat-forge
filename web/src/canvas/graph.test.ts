@@ -26,12 +26,14 @@ import {
   overlayByElement,
   placeNestedZone,
   placeStampInZone,
+  pointOnBoundaryRing,
   projectBoundaries,
   projectFlows,
   readFlag,
   removeByIds,
   riskHeatByElement,
   ruleFlagsFor,
+  snapPoint,
   stampDefaults,
   strideCoverage,
   stridePrompt,
@@ -567,6 +569,35 @@ describe("canvas architecture projection", () => {
     expect(openSecond.x !== openFirst.x || openSecond.y !== openFirst.y).toBe(true);
   });
 
+  it("snaps coordinates to a 20px grid", () => {
+    expect(snapPoint(47, 93, 20)).toEqual({ x: 40, y: 100 });
+    expect(snapPoint(50, 10, 20)).toEqual({ x: 60, y: 20 });
+    expect(snapPoint(0, 0, 20)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("places stamps and nested zones on the 20px grid", () => {
+    const zone = { id: "mesh", x: 40, y: 40, width: 560, height: 320 };
+    const stamp = placeStampInZone([zone], "mesh", { width: 180, height: 72 });
+    expect(stamp.x % 20).toBe(0);
+    expect(stamp.y % 20).toBe(0);
+    const nested = placeNestedZone([zone], { width: 200, height: 160 });
+    expect(nested.x % 20).toBe(0);
+    expect(nested.y % 20).toBe(0);
+    const open = placeStampInZone([], null, { width: 180, height: 72 });
+    expect(open.x % 20).toBe(0);
+    expect(open.y % 20).toBe(0);
+  });
+
+  it("detects the trust-boundary ring for hit-testing while ignoring the hollow interior", () => {
+    const zone = { id: "prod", x: 100, y: 80, width: 400, height: 240 };
+    expect(pointOnBoundaryRing(zone, 100, 80, 12)).toBe(true);
+    expect(pointOnBoundaryRing(zone, 300, 80, 12)).toBe(true);
+    expect(pointOnBoundaryRing(zone, 100, 200, 12)).toBe(true);
+    expect(pointOnBoundaryRing(zone, 498, 200, 12)).toBe(true);
+    expect(pointOnBoundaryRing(zone, 300, 200, 12)).toBe(false);
+    expect(pointOnBoundaryRing(zone, 50, 50, 12)).toBe(false);
+  });
+
   it("projects graph nodes and edges back into domain architecture with memberships and crossing flows", () => {
     const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
     const next = architectureFromGraph(
@@ -611,6 +642,51 @@ describe("canvas architecture projection", () => {
       source_id: "internet",
       target_id: "api",
       protocol: "HTTPS",
+    });
+  });
+
+  it("persists and projects the source/target handle sides chosen while connecting", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          sourceHandle: "right",
+          targetHandle: "left",
+          label: "HTTPS",
+          data: { authentication_json: '{"required":false}', encryption_json: '{"enabled":true}' },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(next.flows[0]!.properties_json)).toMatchObject({
+      source_handle: "right",
+      target_handle: "left",
+      crosses_trust_boundary: false,
+    });
+    const projected = projectFlows(next.flows, new Map(), new Map());
+    expect(projected[0]).toMatchObject({
+      id: "flow-1",
+      source: "internet",
+      target: "api",
+      sourceHandle: "right",
+      targetHandle: "left",
     });
   });
 
