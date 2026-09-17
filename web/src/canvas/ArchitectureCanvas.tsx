@@ -538,7 +538,6 @@ function CanvasInner({
           >
             Pan
           </button>
-          <p className="palette-hint">V select · C connect · H pan</p>
         </div>
         <span className="palette-rule" />
         <div className="palette-group">
@@ -555,8 +554,6 @@ function CanvasInner({
               </button>
             ))}
           </div>
-          <p className="palette-method">{kit.method}</p>
-          <p className="palette-method mono">Packs: {kit.packs.join(" · ")}</p>
         </div>
         <span className="palette-rule" />
         <div className="palette-group">
@@ -592,7 +589,6 @@ function CanvasInner({
           >
             {overlayMode === "threats" ? "Threats" : overlayMode === "risks" ? "Risk heat" : "Marks off"}
           </button>
-          <p className="palette-hint">Shift+A arrange · Shift+W STRIDE · Del</p>
         </div>
       </div>
       <div className="canvas-stage">

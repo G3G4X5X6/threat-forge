@@ -90,4 +90,9 @@ describe("canvas element chrome", () => {
   it("pins the context-menu anchor at fixed screen coordinates", () => {
     expect(css).toMatch(/\.canvas-context-menu-anchor\s*\{[^}]*position:\s*fixed/);
   });
+
+  it("does not style kit method copy or shortcut hints in the left palette", () => {
+    expect(css).not.toMatch(/\.palette-method/);
+    expect(css).not.toMatch(/\.palette-hint/);
+  });
 });
