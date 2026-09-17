@@ -13,10 +13,9 @@ import { useCanvasSheet } from "./canvas-context";
 import {
   insertWaypoint,
   normalizeWaypoints,
-  polylineLabelPoint,
-  polylinePath,
   shouldRemoveWaypoint,
   snapPoint,
+  smoothFlowPath,
   type FlowWaypoint,
   type IssueMark,
   type OverlayMark,
@@ -48,19 +47,25 @@ export function FlowEdgeView({
   selected,
 }: EdgeProps<FlowEdge>) {
   const { locked, persistView } = useCanvasSheet();
-  const { setEdges, setNodes, screenToFlowPosition } = useReactFlow();
+  const { setEdges, setNodes, screenToFlowPosition, getEdges } = useReactFlow();
   const dragCleanup = useRef<(() => void) | null>(null);
-  const waypoints = normalizeWaypoints(data?.waypoints) ?? [];
+  // Prefer live (possibly unsnapped) points from edge.data while dragging.
+  const liveWaypoints: FlowWaypoint[] = Array.isArray(data?.waypoints)
+    ? data.waypoints.filter(
+        (row): row is FlowWaypoint =>
+          Boolean(row) && Number.isFinite(row.x) && Number.isFinite(row.y),
+      )
+    : [];
   const chain: FlowWaypoint[] = [
     { x: sourceX, y: sourceY },
-    ...waypoints,
+    ...liveWaypoints,
     { x: targetX, y: targetY },
   ];
 
   let path: string;
   let labelX: number;
   let labelY: number;
-  if (waypoints.length === 0) {
+  if (liveWaypoints.length === 0) {
     [path, labelX, labelY] = getBezierPath({
       sourceX,
       sourceY,
@@ -70,10 +75,10 @@ export function FlowEdgeView({
       targetPosition,
     });
   } else {
-    path = polylinePath(chain);
-    const mid = polylineLabelPoint(chain);
-    labelX = mid.x;
-    labelY = mid.y;
+    const smooth = smoothFlowPath(chain);
+    path = smooth.path;
+    labelX = smooth.label.x;
+    labelY = smooth.label.y;
   }
 
   const crosses = Boolean(data?.crosses);
@@ -93,54 +98,56 @@ export function FlowEdgeView({
     setEdges((edges) => edges.map((edge) => ({ ...edge, selected: edge.id === id })));
   };
 
-  const updateWaypoints = (next: FlowWaypoint[] | undefined) => {
-    // Persist contract: explicit [] (not missing/undefined) clears properties_json.waypoints.
-    const stored = next ?? [];
-    setEdges((edges) =>
-      edges.map((edge) =>
-        edge.id === id
-          ? { ...edge, data: { ...edge.data, waypoints: stored } }
-          : edge,
-      ),
+  const applyWaypoints = (stored: FlowWaypoint[], commit: boolean) => {
+    const nextEdges = getEdges().map((edge) =>
+      edge.id === id ? { ...edge, data: { ...edge.data, waypoints: stored } } : edge,
     );
+    setEdges(nextEdges);
+    if (commit) persistView({ edges: nextEdges });
   };
 
   const onPathDoubleClick = (event: ReactMouseEvent) => {
     if (locked) return;
     event.stopPropagation();
+    event.preventDefault();
     const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
     const snapped = snapPoint(p.x, p.y);
     const nextChain = insertWaypoint(chain, snapped);
     const inner = nextChain.slice(1, -1);
-    updateWaypoints(normalizeWaypoints(inner));
-    persistView();
+    applyWaypoints(normalizeWaypoints(inner) ?? inner.map((pt) => snapPoint(pt.x, pt.y)), true);
   };
 
-  const onHandlePointerDown = (event: ReactPointerEvent, index: number | "ghost") => {
+  const onHandlePointerDown = (
+    event: ReactPointerEvent,
+    index: number | "ghost",
+    insertAt?: number,
+  ) => {
     if (locked) return;
     event.stopPropagation();
     event.preventDefault();
 
     const source = { x: sourceX, y: sourceY };
     const target = { x: targetX, y: targetY };
+    const startWaypoints = [...liveWaypoints];
 
     const onMove = (move: PointerEvent) => {
       const p = screenToFlowPosition({ x: move.clientX, y: move.clientY });
-      const snapped = snapPoint(p.x, p.y);
+      // Live follow the pointer (no snap) so the curve tracks the drag trajectory.
+      const live = { x: p.x, y: p.y };
       if (index === "ghost") {
-        updateWaypoints([snapped]);
+        if (typeof insertAt === "number") {
+          const next = [...startWaypoints];
+          next.splice(insertAt, 0, live);
+          applyWaypoints(next, false);
+        } else {
+          applyWaypoints([live], false);
+        }
         return;
       }
-      setEdges((edges) =>
-        edges.map((edge) => {
-          if (edge.id !== id) return edge;
-          const current = normalizeWaypoints(edge.data?.waypoints) ?? [];
-          const next = [...current];
-          if (index < 0 || index >= next.length) return edge;
-          next[index] = snapped;
-          return { ...edge, data: { ...edge.data, waypoints: next } };
-        }),
-      );
+      const next = [...startWaypoints];
+      if (index < 0 || index >= next.length) return;
+      next[index] = live;
+      applyWaypoints(next, false);
     };
 
     const onUp = (up: PointerEvent) => {
@@ -148,21 +155,31 @@ export function FlowEdgeView({
       dragCleanup.current = null;
       const p = screenToFlowPosition({ x: up.clientX, y: up.clientY });
       const snapped = snapPoint(p.x, p.y);
-      if (shouldRemoveWaypoint(snapped, source, target)) {
-        if (index === "ghost") {
-          updateWaypoints([]);
+      let next: FlowWaypoint[];
+
+      if (index === "ghost") {
+        if (typeof insertAt === "number") {
+          next = [...startWaypoints];
+          next.splice(insertAt, 0, snapped);
         } else {
-          setEdges((edges) =>
-            edges.map((edge) => {
-              if (edge.id !== id) return edge;
-              const current = normalizeWaypoints(edge.data?.waypoints) ?? [];
-              const next = current.filter((_, i) => i !== index);
-              return { ...edge, data: { ...edge.data, waypoints: normalizeWaypoints(next) ?? [] } };
-            }),
-          );
+          next = [snapped];
+        }
+      } else {
+        next = [...startWaypoints];
+        if (index >= 0 && index < next.length) next[index] = snapped;
+      }
+
+      if (shouldRemoveWaypoint(snapped, source, target)) {
+        if (index === "ghost" && typeof insertAt !== "number") {
+          next = [];
+        } else if (index === "ghost" && typeof insertAt === "number") {
+          next = [...startWaypoints];
+        } else if (typeof index === "number") {
+          next = next.filter((_, i) => i !== index);
         }
       }
-      persistView();
+
+      applyWaypoints(normalizeWaypoints(next) ?? [], true);
     };
 
     dragCleanup.current?.();
@@ -175,6 +192,20 @@ export function FlowEdgeView({
       window.removeEventListener("pointercancel", onUp);
     };
   };
+
+  // One ghost per segment so additional bends can be pulled out without relying only on double-click.
+  const segmentGhosts =
+    showHandles && chain.length >= 2
+      ? chain.slice(0, -1).map((from, i) => {
+          const to = chain[i + 1]!;
+          return {
+            key: `${id}-seg-${i}`,
+            x: (from.x + to.x) / 2,
+            y: (from.y + to.y) / 2,
+            insertAt: i,
+          };
+        })
+      : [];
 
   return (
     <>
@@ -213,15 +244,18 @@ export function FlowEdgeView({
             {protocol}
           </div>
         ) : null}
-        {showHandles && waypoints.length === 0 ? (
-          <div
-            className="flow-waypoint flow-waypoint-ghost nodrag nopan"
-            style={{ transform: `translate(${labelX}px, ${labelY}px)` }}
-            onPointerDown={(event) => onHandlePointerDown(event, "ghost")}
-          />
-        ) : null}
         {showHandles &&
-          waypoints.map((point, index) => (
+          segmentGhosts.map((ghost) => (
+            <div
+              key={ghost.key}
+              className="flow-waypoint flow-waypoint-ghost nodrag nopan"
+              style={{ transform: `translate(${ghost.x}px, ${ghost.y}px)` }}
+              title="Drag to add a bend"
+              onPointerDown={(event) => onHandlePointerDown(event, "ghost", ghost.insertAt)}
+            />
+          ))}
+        {showHandles &&
+          liveWaypoints.map((point, index) => (
             <div
               key={`${id}-waypoint-${index}`}
               className="flow-waypoint nodrag nopan"

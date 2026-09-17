@@ -1,8 +1,10 @@
-import { createContext, useContext } from "react";
+import { createContext, useContext, type ReactNode } from "react";
+import type { Edge, Node } from "@xyflow/react";
 
 export type CanvasSheetContextValue = {
   locked: boolean;
-  persistView: () => void;
+  /** Optional explicit graph snapshot — pass after setEdges so persist does not race the RF queue. */
+  persistView: (snapshot?: { nodes?: Node[]; edges?: Edge[] }) => void;
 };
 
 const CanvasSheetContext = createContext<CanvasSheetContextValue>({
@@ -15,7 +17,7 @@ export function CanvasSheetProvider({
   children,
 }: {
   value: CanvasSheetContextValue;
-  children: React.ReactNode;
+  children: ReactNode;
 }) {
   return <CanvasSheetContext.Provider value={value}>{children}</CanvasSheetContext.Provider>;
 }

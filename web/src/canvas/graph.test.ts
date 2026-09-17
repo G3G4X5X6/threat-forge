@@ -44,6 +44,7 @@ import {
   polylineLabelPoint,
   insertWaypoint,
   shouldRemoveWaypoint,
+  smoothFlowPath,
 } from "./graph";
 
 const production = { id: "prod", x: 220, y: 48, width: 520, height: 280 };
@@ -603,6 +604,18 @@ describe("canvas architecture projection", () => {
       { x: 0, y: 0 },
       { x: 100, y: 0 },
     ])).toEqual({ x: 50, y: 0 });
+  });
+
+  it("builds a smooth cubic path through waypoints that stays curved", () => {
+    const bent = smoothFlowPath([
+      { x: 0, y: 0 },
+      { x: 100, y: 80 },
+      { x: 200, y: 0 },
+    ]);
+    expect(bent.path.startsWith("M 0,0")).toBe(true);
+    expect(bent.path).toContain(" C ");
+    expect(bent.path).not.toMatch(/ L /);
+    expect(bent.label).toEqual({ x: 150, y: 40 });
   });
 
   it("inserts a waypoint on the nearest segment and removes near endpoints", () => {

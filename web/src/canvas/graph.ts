@@ -75,6 +75,36 @@ export function polylineLabelPoint(points: FlowWaypoint[]): FlowWaypoint {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
+/** Catmull-Rom → cubic Bezier SVG path through sheet points (source…waypoints…target). */
+export function smoothFlowPath(points: FlowWaypoint[]): { path: string; label: FlowWaypoint } {
+  if (points.length === 0) return { path: "", label: { x: 0, y: 0 } };
+  if (points.length === 1) {
+    const only = points[0]!;
+    return { path: `M ${only.x},${only.y}`, label: only };
+  }
+  if (points.length === 2) {
+    const a = points[0]!;
+    const b = points[1]!;
+    return {
+      path: `M ${a.x},${a.y} L ${b.x},${b.y}`,
+      label: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+    };
+  }
+  let path = `M ${points[0]!.x},${points[0]!.y}`;
+  for (let i = 0; i < points.length - 1; i++) {
+    const p0 = points[i === 0 ? 0 : i - 1]!;
+    const p1 = points[i]!;
+    const p2 = points[i + 1]!;
+    const p3 = points[i + 2] ?? p2;
+    const cp1x = p1.x + (p2.x - p0.x) / 6;
+    const cp1y = p1.y + (p2.y - p0.y) / 6;
+    const cp2x = p2.x - (p3.x - p1.x) / 6;
+    const cp2y = p2.y - (p3.y - p1.y) / 6;
+    path += ` C ${cp1x},${cp1y} ${cp2x},${cp2y} ${p2.x},${p2.y}`;
+  }
+  return { path, label: polylineLabelPoint(points) };
+}
+
 function dist2(a: FlowWaypoint, b: FlowWaypoint): number {
   const dx = a.x - b.x;
   const dy = a.y - b.y;

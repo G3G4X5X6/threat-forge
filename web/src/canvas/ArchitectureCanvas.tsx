@@ -231,9 +231,12 @@ function CanvasInner({
     [locked, save],
   );
 
-  const persistView = useCallback(() => {
-    persist(getNodes(), getEdges());
-  }, [getEdges, getNodes, persist]);
+  const persistView = useCallback(
+    (snapshot?: { nodes?: Node[]; edges?: Edge[] }) => {
+      persist(snapshot?.nodes ?? getNodes(), snapshot?.edges ?? getEdges());
+    },
+    [getEdges, getNodes, persist],
+  );
 
   const sheetCtx = useMemo(
     () => ({ locked, persistView }),
