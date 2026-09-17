@@ -41,6 +41,18 @@ impl ReportFormat {
     }
 }
 
+pub fn builtin_template(kind: &str, format: ReportFormat) -> AppResult<&'static str> {
+    match (kind, format) {
+        ("technical", ReportFormat::Markdown) => Ok(TECHNICAL_MD),
+        ("technical", ReportFormat::Html) => Ok(TECHNICAL_HTML),
+        ("executive", ReportFormat::Markdown) => Ok(EXECUTIVE_MD),
+        ("executive", ReportFormat::Html) => Ok(EXECUTIVE_HTML),
+        (other, _) => Err(AppError::Validation(format!(
+            "unsupported report kind: {other}"
+        ))),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_technical(
     model: &CanonicalModel,
@@ -53,6 +65,7 @@ pub fn render_technical(
     analysis_id: Option<&str>,
     rule_pack_version: &str,
     format: ReportFormat,
+    template_override: Option<&str>,
 ) -> AppResult<String> {
     let remediation_rows = if remediations.is_empty() {
         item_list(
@@ -70,10 +83,11 @@ pub fn render_technical(
         )
     };
     let template_name = "technical";
-    let template_src = match format {
+    let builtin = match format {
         ReportFormat::Markdown => TECHNICAL_MD,
         ReportFormat::Html => TECHNICAL_HTML,
     };
+    let template_src = template_override.unwrap_or(builtin);
     let mut env = Environment::new();
     if format == ReportFormat::Html {
         env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
@@ -126,6 +140,7 @@ pub fn render_executive(
     analysis_id: Option<&str>,
     rule_pack_version: &str,
     format: ReportFormat,
+    template_override: Option<&str>,
 ) -> AppResult<String> {
     let open_high = risks
         .iter()
@@ -136,10 +151,11 @@ pub fn render_executive(
         .filter(|c| c.status == "verified" || c.status == "implemented")
         .count();
     let template_name = "executive";
-    let template_src = match format {
+    let builtin = match format {
         ReportFormat::Markdown => EXECUTIVE_MD,
         ReportFormat::Html => EXECUTIVE_HTML,
     };
+    let template_src = template_override.unwrap_or(builtin);
     let mut env = Environment::new();
     if format == ReportFormat::Html {
         env.set_auto_escape_callback(|_| minijinja::AutoEscape::Html);
@@ -380,6 +396,7 @@ boundaries:
             confidence: None,
             affected_element_ids_json: "[]".into(),
             evidence_ids_json: "[]".into(),
+            taxonomy_json: "[]".into(),
             created_by: None,
             created_at: "now".into(),
             updated_at: "now".into(),
@@ -455,6 +472,7 @@ boundaries:
             None,
             "core@1.0.0+stride@1.0.0",
             ReportFormat::Markdown,
+            None,
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -478,6 +496,7 @@ boundaries:
             None,
             "web@1.0.0+api@1.0.0",
             ReportFormat::Markdown,
+            None,
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -500,6 +519,7 @@ boundaries:
             Some("run-1"),
             "core@1.0.0",
             ReportFormat::Html,
+            None,
         )
         .unwrap();
         assert!(body.contains("<!DOCTYPE html>"), "{body}");

@@ -11,12 +11,12 @@
 - Compare revisions and produce technical/executive reports.
 
 ## Architect/Developer
-- Collaborate through comments/activity and controlled model lock.
+- Collaborate through comments/activity and controlled model lock. Workspace **Activity** lists model comments plus model-scoped audit events (`GET /threat-models/{id}/activity`); comments are async notes (`POST /threat-models/{id}/comments`), not real-time collaborative editing.
 - Inspect why a threat was generated.
 - Export/import canonical JSON/YAML.
 
 ## Administrator
-- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies.
+- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies (`/admin` Retention policy: configure days and run purge; critical audit actions/resources are never purged).
 
 ## Rule author
 - Author YAML rules with the platform expression DSL.

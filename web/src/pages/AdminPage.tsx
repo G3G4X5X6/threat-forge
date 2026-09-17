@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { AuthUser } from "../api";
 import { client } from "../api";
 import QueryError from "../components/QueryError";
@@ -17,15 +17,60 @@ export default function AdminPage({ user }: { user: AuthUser }) {
             Tokens are shown once at creation. Only hashes are stored.
           </p>
         </div>
+        <OrganizationPanel />
         <UsersPanel />
         <TeamsPanel />
         <TokensPanel />
         <RolesPanel />
         <RiskModelsPanel />
         <CatalogPanel />
+        <RuleVersionsPanel />
+        <LibrariesPanel />
         <TaxonomyPanel />
+        <ReportTemplatesPanel />
+        <RetentionPanel />
       </div>
     </Shell>
+  );
+}
+
+function OrganizationPanel() {
+  const toast = useUi((s) => s.toast);
+  const [name, setName] = useState("");
+  const rename = useMutation({
+    mutationFn: () => client.renameOrganization(name),
+    onSuccess: (org) => {
+      toast(`Organization renamed to ${String(org.name)}`);
+      setName("");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Organization
+      </h2>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          rename.mutate();
+        }}
+      >
+        <input
+          className="search"
+          style={{ width: 280 }}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="New organization name"
+          aria-label="Organization name"
+          required
+        />
+        <button className="btn btn-primary" type="submit" disabled={rename.isPending || !name.trim()}>
+          Rename
+        </button>
+      </form>
+    </section>
   );
 }
 
@@ -343,6 +388,7 @@ function RiskModelsPanel() {
 
 function CatalogPanel() {
   const packs = useQuery({ queryKey: ["rule-packs"], queryFn: client.rulePacks });
+  const controlPacks = useQuery({ queryKey: ["control-packs"], queryFn: client.controlPacks });
   const plugins = useQuery({ queryKey: ["plugins"], queryFn: client.plugins });
   const [packFilter, setPackFilter] = useState("");
   const visiblePacks = (packs.data ?? []).filter((p) => {
@@ -406,9 +452,52 @@ function CatalogPanel() {
       </table>
 
       <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+        Control packs
+      </h2>
+      <p className="kicker">Immutable published control pack versions seeded for the control catalog.</p>
+      {controlPacks.isError && (
+        <QueryError
+          message={(controlPacks.error as Error).message}
+          onRetry={() => void controlPacks.refetch()}
+        />
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Pack</th>
+            <th>ID</th>
+            <th>Version</th>
+            <th>Status</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(controlPacks.data ?? []).length === 0 ? (
+            <tr>
+              <td colSpan={4} className="muted">
+                No control packs registered.
+              </td>
+            </tr>
+          ) : (
+            (controlPacks.data ?? []).map((p) => (
+              <tr key={String(p.id)}>
+                <td>{String(p.name)}</td>
+                <td className="mono">{String(p.pack_id)}</td>
+                <td>{String(p.version)}</td>
+                <td>
+                  <span className="chip">{prettyStatus(String(p.status))}</span>
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+
+      <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
         Plugins
       </h2>
-      <p className="kicker">Plugins start with no network, filesystem, process or database capabilities.</p>
+      <p className="kicker">
+        Built-in plus optional manifests under the data-dir plugins folder. Denied capabilities are stripped.
+      </p>
       <table className="table">
         <thead>
           <tr>
@@ -443,9 +532,232 @@ function CatalogPanel() {
   );
 }
 
+function RuleVersionsPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const versions = useQuery({ queryKey: ["rule-versions"], queryFn: () => client.ruleVersions() });
+  const [packId, setPackId] = useState("core");
+  const [ruleId, setRuleId] = useState("org.sample");
+  const [version, setVersion] = useState("1.0.0");
+  const [name, setName] = useState("Org sample rule");
+  const [yaml, setYaml] = useState(
+    `id: org.sample
+version: 1.0.0
+name: Org sample rule
+scope:
+  primary: application
+match:
+  element_types: [application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+threat:
+  severity: low
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed"
+`,
+  );
+  const create = useMutation({
+    mutationFn: () =>
+      client.createRuleVersion({
+        pack_id: packId,
+        rule_id: ruleId,
+        version,
+        name,
+        yaml_text: yaml,
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["rule-versions"] });
+      toast("Draft rule version created");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const publish = useMutation({
+    mutationFn: (id: string) => client.publishRuleVersion(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["rule-versions"] });
+      toast("Rule version published");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Rule versions
+      </h2>
+      <p className="kicker">
+        Create draft YAML rules, then publish with <span className="mono">rule.publish</span>. Published org
+        rules are merged into Analyze.
+      </p>
+      <form
+        className="stack"
+        style={{ gap: 8, marginBottom: 14 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          create.mutate();
+        }}
+      >
+        <div className="row">
+          <input className="search" style={{ width: 100 }} value={packId} onChange={(e) => setPackId(e.target.value)} aria-label="Pack id" placeholder="pack_id" />
+          <input className="search" style={{ width: 160 }} value={ruleId} onChange={(e) => setRuleId(e.target.value)} aria-label="Rule id" placeholder="rule_id" />
+          <input className="search" style={{ width: 90 }} value={version} onChange={(e) => setVersion(e.target.value)} aria-label="Version" placeholder="version" />
+          <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Rule name" placeholder="name" />
+          <button className="btn btn-primary" type="submit" disabled={create.isPending}>
+            Save draft
+          </button>
+        </div>
+        <textarea
+          className="search"
+          style={{ width: "100%", minHeight: 140, fontFamily: "var(--mono, monospace)" }}
+          value={yaml}
+          onChange={(e) => setYaml(e.target.value)}
+          aria-label="Rule YAML"
+        />
+      </form>
+      {versions.isError && (
+        <QueryError
+          message={(versions.error as Error).message}
+          onRetry={() => void versions.refetch()}
+        />
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Rule</th>
+            <th>Pack</th>
+            <th>Version</th>
+            <th>Status</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {(versions.data ?? []).length === 0 ? (
+            <tr>
+              <td colSpan={5} className="muted">
+                No rule versions yet.
+              </td>
+            </tr>
+          ) : (
+            (versions.data ?? []).map((row) => (
+              <tr key={String(row.id)}>
+                <td>
+                  {String(row.name)} <span className="mono">{String(row.rule_id)}</span>
+                </td>
+                <td className="mono">{String(row.pack_id ?? "")}</td>
+                <td>{String(row.version)}</td>
+                <td>
+                  <span className="chip">{prettyStatus(String(row.status))}</span>
+                </td>
+                <td>
+                  {row.status === "draft" ? (
+                    <button
+                      className="btn"
+                      type="button"
+                      disabled={publish.isPending}
+                      onClick={() => publish.mutate(String(row.id))}
+                    >
+                      Publish
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function LibrariesPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const libraries = useQuery({ queryKey: ["libraries"], queryFn: client.libraries });
+  const [libraryId, setLibraryId] = useState("org-threat");
+  const [name, setName] = useState("Org threat");
+  const [severity, setSeverity] = useState("medium");
+  const create = useMutation({
+    mutationFn: () =>
+      client.createLibrary({
+        library_id: libraryId,
+        name,
+        severity,
+        stride: "spoofing",
+        taxonomy: [{ scheme: "STRIDE", key: "spoofing" }],
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["libraries"] });
+      toast("Library item created");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Threat libraries
+      </h2>
+      <p className="kicker">Global items are seeded; organization items can be added here.</p>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          create.mutate();
+        }}
+      >
+        <input className="search" style={{ width: 160 }} value={libraryId} onChange={(e) => setLibraryId(e.target.value)} aria-label="Library id" />
+        <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Library name" />
+        <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="critical">critical</option>
+        </select>
+        <button className="btn btn-primary" type="submit" disabled={create.isPending}>
+          Add org library item
+        </button>
+      </form>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>ID</th>
+            <th>Scope</th>
+            <th>Severity</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(libraries.data ?? []).map((row) => (
+            <tr key={String(row.id ?? row.library_id)}>
+              <td>{String(row.name)}</td>
+              <td className="mono">{String(row.library_id)}</td>
+              <td>{String(row.scope ?? "global")}</td>
+              <td>{String(row.severity ?? "—")}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
 function TaxonomyPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
   const taxonomy = useQuery({ queryKey: ["taxonomy"], queryFn: () => client.taxonomy() });
   const [scheme, setScheme] = useState("");
+  const [key, setKey] = useState("");
+  const [name, setName] = useState("");
+  const create = useMutation({
+    mutationFn: () => client.createTaxonomy({ key, name }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["taxonomy"] });
+      setKey("");
+      setName("");
+      toast("Custom taxonomy item created");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const rows = (taxonomy.data ?? []).filter((item) => {
     if (!scheme) return true;
     return String(item.scheme) === scheme;
@@ -459,9 +771,39 @@ function TaxonomyPanel() {
         Taxonomy catalog
       </h2>
       <p className="kicker">
-        Built-in STRIDE, CWE, CAPEC, and OWASP references used when mapping library threats and formal
-        threats.
+        Built-in STRIDE, CWE, CAPEC, OWASP, NIST, and ISO references. Add Custom entries for org-specific
+        mappings. ATT&amp;CK remains reserved.
       </p>
+      <form
+        className="row"
+        style={{ marginBottom: 10 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          create.mutate();
+        }}
+      >
+        <input
+          className="search"
+          style={{ width: 160 }}
+          value={key}
+          onChange={(e) => setKey(e.target.value)}
+          placeholder="custom-key"
+          aria-label="Custom taxonomy key"
+          required
+        />
+        <input
+          className="search"
+          style={{ width: 220 }}
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          placeholder="Display name"
+          aria-label="Custom taxonomy name"
+          required
+        />
+        <button className="btn btn-primary" type="submit" disabled={create.isPending}>
+          Add Custom
+        </button>
+      </form>
       <div className="row" style={{ marginBottom: 10 }}>
         <select
           aria-label="Filter taxonomy scheme"
@@ -508,6 +850,192 @@ function TaxonomyPanel() {
           )}
         </tbody>
       </table>
+    </section>
+  );
+}
+
+function ReportTemplatesPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const templates = useQuery({
+    queryKey: ["report-templates"],
+    queryFn: client.reportTemplates,
+  });
+  const [kind, setKind] = useState("technical");
+  const [format, setFormat] = useState("markdown");
+  const selected =
+    (templates.data ?? []).find(
+      (row) => String(row.kind) === kind && String(row.format) === format,
+    ) ?? null;
+  const [name, setName] = useState("");
+  const [body, setBody] = useState("");
+  useEffect(() => {
+    if (!selected) return;
+    setName(String(selected.name ?? ""));
+    setBody(String(selected.body ?? ""));
+  }, [selected?.kind, selected?.format, selected?.updated_at, selected?.source]);
+
+  const save = useMutation({
+    mutationFn: () => client.upsertReportTemplate(kind, format, { name, body }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["report-templates"] });
+      toast("Report template saved");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const reset = useMutation({
+    mutationFn: () => client.deleteReportTemplate(kind, format),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["report-templates"] });
+      toast("Reverted to built-in template");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Report templates
+      </h2>
+      <p className="kicker">
+        Organization overrides for technical/executive Markdown and HTML. Invalid MiniJinja is
+        rejected. Delete restores the built-in template.
+      </p>
+      {templates.isError && (
+        <QueryError
+          message={(templates.error as Error).message}
+          onRetry={() => void templates.refetch()}
+        />
+      )}
+      <div className="row" style={{ marginBottom: 10 }}>
+        <select aria-label="Report template kind" value={kind} onChange={(e) => setKind(e.target.value)}>
+          <option value="technical">technical</option>
+          <option value="executive">executive</option>
+        </select>
+        <select
+          aria-label="Report template format"
+          value={format}
+          onChange={(e) => setFormat(e.target.value)}
+        >
+          <option value="markdown">markdown</option>
+          <option value="html">html</option>
+        </select>
+        <span className="chip">{String(selected?.source ?? "…")}</span>
+      </div>
+      <label className="field">
+        <span>Name</span>
+        <input className="search" value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="field">
+        <span>Body</span>
+        <textarea
+          rows={12}
+          value={body}
+          onChange={(e) => setBody(e.target.value)}
+          className="mono"
+          style={{ width: "100%", fontSize: 12 }}
+        />
+      </label>
+      <div className="row">
+        <button className="btn btn-primary" type="button" disabled={save.isPending} onClick={() => save.mutate()}>
+          Save override
+        </button>
+        <button
+          className="btn"
+          type="button"
+          disabled={reset.isPending || selected?.source !== "organization"}
+          onClick={() => reset.mutate()}
+        >
+          Revert to built-in
+        </button>
+      </div>
+    </section>
+  );
+}
+
+function RetentionPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const policy = useQuery({ queryKey: ["retention-policy"], queryFn: client.retentionPolicy });
+  const [auditDays, setAuditDays] = useState("365");
+  const [reportDays, setReportDays] = useState("365");
+  const [jobDays, setJobDays] = useState("90");
+  const [analysisDays, setAnalysisDays] = useState("365");
+  useEffect(() => {
+    if (!policy.data) return;
+    setAuditDays(String(policy.data.audit_routine_days ?? 365));
+    setReportDays(String(policy.data.reports_days ?? 365));
+    setJobDays(String(policy.data.jobs_days ?? 90));
+    setAnalysisDays(String(policy.data.analysis_runs_days ?? 365));
+  }, [policy.data?.updated_at, policy.data?.audit_routine_days]);
+
+  const save = useMutation({
+    mutationFn: () =>
+      client.updateRetentionPolicy({
+        audit_routine_days: Number(auditDays),
+        reports_days: Number(reportDays),
+        jobs_days: Number(jobDays),
+        analysis_runs_days: Number(analysisDays),
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["retention-policy"] });
+      toast("Retention policy saved");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const purge = useMutation({
+    mutationFn: () => client.purgeRetention(),
+    onSuccess: (result) => {
+      toast(
+        `Purged audit=${result.deleted_audit_events} reports=${result.deleted_reports} jobs=${result.deleted_jobs} runs=${result.deleted_analysis_runs}`,
+      );
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+
+  return (
+    <section className="admin-block">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Retention policy
+      </h2>
+      <p className="kicker">
+        Routine audit/events age out by policy. Critical security actions and sensitive resource types
+        are retained. Purge runs immediately for this organization.
+      </p>
+      {policy.isError && (
+        <QueryError message={(policy.error as Error).message} onRetry={() => void policy.refetch()} />
+      )}
+      <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+        <label className="field">
+          <span>Routine audit days</span>
+          <input className="search" style={{ width: 100 }} value={auditDays} onChange={(e) => setAuditDays(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Reports days</span>
+          <input className="search" style={{ width: 100 }} value={reportDays} onChange={(e) => setReportDays(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Jobs days</span>
+          <input className="search" style={{ width: 100 }} value={jobDays} onChange={(e) => setJobDays(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Analysis runs days</span>
+          <input
+            className="search"
+            style={{ width: 100 }}
+            value={analysisDays}
+            onChange={(e) => setAnalysisDays(e.target.value)}
+          />
+        </label>
+      </div>
+      <div className="row">
+        <button className="btn btn-primary" type="button" disabled={save.isPending} onClick={() => save.mutate()}>
+          Save policy
+        </button>
+        <button className="btn" type="button" disabled={purge.isPending} onClick={() => purge.mutate()}>
+          Run purge now
+        </button>
+      </div>
     </section>
   );
 }

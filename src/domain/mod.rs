@@ -23,6 +23,17 @@ pub struct Organization {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct OrganizationSettings {
+    pub organization_id: String,
+    pub audit_routine_days: i64,
+    pub reports_days: i64,
+    pub jobs_days: i64,
+    pub analysis_runs_days: i64,
+    pub updated_by: Option<String>,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct TenantCtx {
     pub organization_id: String,
@@ -58,6 +69,7 @@ pub struct User {
     pub display_name: String,
     pub role_id: String,
     pub status: String,
+    pub email_verified_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -70,6 +82,7 @@ pub struct AuthUser {
     pub display_name: String,
     pub role: String,
     pub permissions: Vec<String>,
+    pub email_verified: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -386,6 +399,32 @@ pub struct Report {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ReportTemplate {
+    pub id: String,
+    pub organization_id: String,
+    pub kind: String,
+    pub format: String,
+    pub name: String,
+    pub body: String,
+    pub updated_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelComment {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub author_id: String,
+    pub body: String,
+    pub related_type: Option<String>,
+    pub related_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct RulePack {
     pub id: String,
     pub organization_id: Option<String>,
@@ -393,6 +432,31 @@ pub struct RulePack {
     pub name: String,
     pub version: String,
     pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ControlPack {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub pack_id: String,
+    pub version: String,
+    pub name: String,
+    pub status: String,
+    pub immutable: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RuleVersion {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub pack_id: Option<String>,
+    pub rule_id: String,
+    pub version: String,
+    pub name: String,
+    pub status: String,
+    pub yaml_text: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -556,6 +620,7 @@ pub enum Permission {
     ThreatReview,
     RiskOverride,
     ControlVerify,
+    RulePublish,
     ReportGenerate,
     AnalysisRun,
     AuditRead,
@@ -573,6 +638,7 @@ impl Permission {
             Self::ThreatReview => "threat.review",
             Self::RiskOverride => "risk.override",
             Self::ControlVerify => "control.verify",
+            Self::RulePublish => "rule.publish",
             Self::ReportGenerate => "report.generate",
             Self::AnalysisRun => "analysis.run",
             Self::AuditRead => "audit.read",
@@ -590,6 +656,7 @@ impl Permission {
             ("threat.review", "Review threat candidates"),
             ("risk.override", "Override calculated risk"),
             ("control.verify", "Verify control implementations"),
+            ("rule.publish", "Publish immutable rule versions"),
             ("report.generate", "Generate reports"),
             ("analysis.run", "Run analysis"),
             ("audit.read", "Read audit events"),

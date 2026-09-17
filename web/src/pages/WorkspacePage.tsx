@@ -63,6 +63,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "evidence", label: "Evidence" },
   { id: "libraries", label: "Libraries" },
   { id: "reports", label: "Reports" },
+  { id: "activity", label: "Activity" },
   { id: "audit", label: "Audit" },
 ];
 
@@ -319,6 +320,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="reports">
             <Reports modelId={modelId} />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="activity">
+            <Activity modelId={modelId} user={user} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="audit">
             <Audit />
@@ -1652,6 +1656,107 @@ function Reports({ modelId }: { modelId: string }) {
       {!previewBody && (listed.data ?? []).length === 0 && (
         <div className="empty">Reports bind to the current model revision and latest analysis run.</div>
       )}
+    </div>
+  );
+}
+
+function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [body, setBody] = useState("");
+  const activity = useQuery({
+    queryKey: ["activity", modelId],
+    queryFn: () => client.activity(modelId),
+  });
+  const post = useMutation({
+    mutationFn: () => client.createComment(modelId, { body }),
+    onSuccess: () => {
+      setBody("");
+      void qc.invalidateQueries({ queryKey: ["activity", modelId] });
+      void qc.invalidateQueries({ queryKey: ["comments", modelId] });
+      toast("Comment posted");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => client.deleteComment(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["activity", modelId] });
+      toast("Comment deleted");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <div className="page">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Activity
+      </h2>
+      <p className="kicker">
+        Async comments and model-scoped audit events. This is not real-time collaborative editing.
+      </p>
+      <form
+        className="stack"
+        style={{ gap: 8, maxWidth: 640 }}
+        onSubmit={(e) => {
+          e.preventDefault();
+          post.mutate();
+        }}
+      >
+        <label className="field">
+          <span>New comment</span>
+          <textarea
+            rows={3}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="Leave a note for reviewers…"
+            required
+          />
+        </label>
+        <button className="btn btn-primary" type="submit" disabled={post.isPending || !body.trim()}>
+          Post comment
+        </button>
+      </form>
+      {activity.isError && (
+        <QueryError
+          message={(activity.error as Error).message}
+          onRetry={() => void activity.refetch()}
+        />
+      )}
+      {activity.isLoading && <div className="busy">Loading activity…</div>}
+      {!activity.isLoading && (activity.data ?? []).length === 0 && (
+        <div className="empty">No comments or model activity yet.</div>
+      )}
+      <div className="stack" style={{ gap: 10, marginTop: 12 }}>
+        {(activity.data ?? []).map((item) => {
+          const kind = String(item.kind);
+          const id = String(item.id);
+          const canDelete =
+            kind === "comment" &&
+            (String(item.author_id ?? "") === user.id ||
+              user.role === "owner" ||
+              user.role === "admin");
+          return (
+            <article key={`${kind}-${id}`} className="admin-block" style={{ padding: 12 }}>
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <div>
+                  <span className="chip">{kind}</span>{" "}
+                  <strong>{String(item.summary)}</strong>
+                  <div className="kicker">
+                    {String(item.at)}
+                    {item.actor ? ` · ${String(item.actor)}` : ""}
+                  </div>
+                </div>
+                {canDelete && (
+                  <button className="btn" type="button" onClick={() => remove.mutate(id)}>
+                    Delete
+                  </button>
+                )}
+              </div>
+              {item.body ? <p style={{ margin: "8px 0 0" }}>{String(item.body)}</p> : null}
+            </article>
+          );
+        })}
+      </div>
     </div>
   );
 }

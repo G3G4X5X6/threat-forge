@@ -271,14 +271,15 @@ pub async fn setup(state: &AppState, req: SetupRequest) -> AppResult<LoginRespon
     .execute(&state.pool)
     .await?;
     sqlx::query(
-        "INSERT INTO users (id, organization_id, email, display_name, password_hash, role_id, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, 'role-owner', 'active', ?, ?)",
+        "INSERT INTO users (id, organization_id, email, display_name, password_hash, role_id, status, email_verified_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'role-owner', 'active', ?, ?, ?)",
     )
     .bind(&user_id)
     .bind(&org_id)
     .bind(req.email.trim().to_ascii_lowercase())
     .bind(req.display_name.trim())
     .bind(password_hash)
+    .bind(&ts)
     .bind(&ts)
     .bind(&ts)
     .execute(&state.pool)
@@ -388,6 +389,353 @@ pub async fn logout(pool: &SqlitePool, token: &str) -> AppResult<()> {
     Ok(())
 }
 
+pub async fn logout_all(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<()> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND organization_id = ?")
+        .bind(&ctx.user_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "session",
+        Some(&ctx.user_id),
+        "logout_all",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ChangePassword {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+pub async fn change_password(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    body: ChangePassword,
+    current_session_token: &str,
+) -> AppResult<()> {
+    let hash: String = sqlx::query_scalar(
+        "SELECT password_hash FROM users WHERE id=? AND organization_id=?",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+    if !verify_password(&body.current_password, &hash)? {
+        return Err(AppError::Unauthorized);
+    }
+    let new_hash = hash_password(&body.new_password)?;
+    let ts = now();
+    sqlx::query(
+        "UPDATE users SET password_hash=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&new_hash)
+    .bind(&ts)
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    // Drop other sessions; keep the current one.
+    sqlx::query(
+        "DELETE FROM sessions WHERE user_id=? AND organization_id=? AND token_hash <> ?",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .bind(hash_token(current_session_token))
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "user",
+        Some(&ctx.user_id),
+        "password_change",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasswordResetRequest {
+    pub email: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PasswordResetIssued {
+    pub ok: bool,
+    /// Present when an account matched. Local single-binary v1 returns the token instead of email delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PasswordResetConfirm {
+    pub token: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EmailVerifyIssued {
+    pub token: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct EmailVerifyConfirm {
+    pub token: String,
+}
+
+async fn issue_auth_token(
+    pool: &SqlitePool,
+    organization_id: &str,
+    user_id: &str,
+    purpose: &str,
+    ttl_hours: i64,
+) -> AppResult<(String, String)> {
+    sqlx::query(
+        "DELETE FROM auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(purpose)
+    .execute(pool)
+    .await?;
+    let raw = generate_session_token();
+    let id = new_id();
+    let ts = now();
+    let expires = (chrono::Utc::now() + chrono::Duration::hours(ttl_hours)).to_rfc3339();
+    sqlx::query(
+        "INSERT INTO auth_tokens (id, organization_id, user_id, purpose, token_hash, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(organization_id)
+    .bind(user_id)
+    .bind(purpose)
+    .bind(hash_token(&raw))
+    .bind(&expires)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    Ok((raw, expires))
+}
+
+pub async fn request_password_reset(
+    state: &AppState,
+    body: PasswordResetRequest,
+) -> AppResult<PasswordResetIssued> {
+    let email = body.email.trim().to_ascii_lowercase();
+    state.limiter.check(&format!("reset:{email}"))?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, organization_id FROM users WHERE email=? AND status='active'",
+    )
+    .bind(&email)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((user_id, org_id)) = row else {
+        return Ok(PasswordResetIssued {
+            ok: true,
+            token: None,
+            expires_at: None,
+        });
+    };
+    let (token, expires_at) =
+        issue_auth_token(&state.pool, &org_id, &user_id, "password_reset", 1).await?;
+    audit(
+        &state.pool,
+        Some(&org_id),
+        Some(&user_id),
+        "user",
+        Some(&user_id),
+        "password_reset_request",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(PasswordResetIssued {
+        ok: true,
+        token: Some(token),
+        expires_at: Some(expires_at),
+    })
+}
+
+pub async fn confirm_password_reset(
+    pool: &SqlitePool,
+    body: PasswordResetConfirm,
+) -> AppResult<()> {
+    let token_hash = hash_token(body.token.trim());
+    let row: Option<(String, String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, organization_id, user_id, expires_at, used_at FROM auth_tokens
+         WHERE token_hash=? AND purpose='password_reset'",
+    )
+    .bind(&token_hash)
+    .fetch_optional(pool)
+    .await?;
+    let Some((id, org_id, user_id, expires_at, used_at)) = row else {
+        return Err(AppError::Unauthorized);
+    };
+    if used_at.is_some() || expires_at < now() {
+        return Err(AppError::Unauthorized);
+    }
+    let new_hash = hash_password(&body.new_password)?;
+    let ts = now();
+    sqlx::query("UPDATE users SET password_hash=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(&new_hash)
+        .bind(&ts)
+        .bind(&user_id)
+        .bind(&org_id)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE auth_tokens SET used_at=? WHERE id=?")
+        .bind(&ts)
+        .bind(&id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=? AND organization_id=?")
+        .bind(&user_id)
+        .bind(&org_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&org_id),
+        Some(&user_id),
+        "user",
+        Some(&user_id),
+        "password_reset_confirm",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn request_email_verification(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<EmailVerifyIssued> {
+    let row: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT email_verified_at FROM users WHERE id=? AND organization_id=?",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(verified) = row else {
+        return Err(AppError::NotFound("user".into()));
+    };
+    if verified.is_some() {
+        return Err(AppError::Validation("email is already verified".into()));
+    }
+    let (token, expires_at) =
+        issue_auth_token(pool, &ctx.organization_id, &ctx.user_id, "email_verify", 24).await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "user",
+        Some(&ctx.user_id),
+        "email_verify_request",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(EmailVerifyIssued { token, expires_at })
+}
+
+pub async fn confirm_email_verification(
+    pool: &SqlitePool,
+    body: EmailVerifyConfirm,
+) -> AppResult<()> {
+    let token_hash = hash_token(body.token.trim());
+    let row: Option<(String, String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, organization_id, user_id, expires_at, used_at FROM auth_tokens
+         WHERE token_hash=? AND purpose='email_verify'",
+    )
+    .bind(&token_hash)
+    .fetch_optional(pool)
+    .await?;
+    let Some((id, org_id, user_id, expires_at, used_at)) = row else {
+        return Err(AppError::Unauthorized);
+    };
+    if used_at.is_some() || expires_at < now() {
+        return Err(AppError::Unauthorized);
+    }
+    let ts = now();
+    sqlx::query(
+        "UPDATE users SET email_verified_at=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&ts)
+    .bind(&ts)
+    .bind(&user_id)
+    .bind(&org_id)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE auth_tokens SET used_at=? WHERE id=?")
+        .bind(&ts)
+        .bind(&id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&org_id),
+        Some(&user_id),
+        "user",
+        Some(&user_id),
+        "email_verify_confirm",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn load_auth_user(pool: &SqlitePool, user_id: &str) -> AppResult<AuthUser> {
+    let (id, org, email, display, role_name, email_verified_at): (
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = sqlx::query_as(
+        "SELECT u.id, u.organization_id, u.email, u.display_name, r.name, u.email_verified_at
+         FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("user".into()))?;
+    let permissions: Vec<String> = sqlx::query_scalar(
+        "SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
+         JOIN users u ON u.role_id = rp.role_id WHERE u.id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(AuthUser {
+        id,
+        organization_id: org,
+        email,
+        display_name: display,
+        role: role_name,
+        permissions,
+        email_verified: email_verified_at.is_some(),
+    })
+}
+
 pub async fn ctx_from_token(pool: &SqlitePool, token: &str) -> AppResult<TenantCtx> {
     let token_hash = hash_token(token);
     let row = sqlx::query_as::<_, (String, String, String)>(
@@ -420,33 +768,6 @@ pub async fn ctx_from_token(pool: &SqlitePool, token: &str) -> AppResult<TenantC
         role: user.role,
         permissions: user.permissions.into_iter().collect(),
         request_id: new_id(),
-    })
-}
-
-pub async fn load_auth_user(pool: &SqlitePool, user_id: &str) -> AppResult<AuthUser> {
-    let (id, org, email, display, role_name): (String, String, String, String, String) =
-        sqlx::query_as(
-            "SELECT u.id, u.organization_id, u.email, u.display_name, r.name
-         FROM users u JOIN roles r ON r.id = u.role_id WHERE u.id = ?",
-        )
-        .bind(user_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("user".into()))?;
-    let permissions: Vec<String> = sqlx::query_scalar(
-        "SELECT p.key FROM role_permissions rp JOIN permissions p ON p.id = rp.permission_id
-         JOIN users u ON u.role_id = rp.role_id WHERE u.id = ?",
-    )
-    .bind(user_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(AuthUser {
-        id,
-        organization_id: org,
-        email,
-        display_name: display,
-        role: role_name,
-        permissions,
     })
 }
 
@@ -1268,7 +1589,13 @@ pub async fn run_analysis_job(
     let canonical = canonical_for_model(&state.pool, &ctx, model_id).await?;
     let model = get_model(&state.pool, &ctx, model_id).await?;
     let profile = model.profile.as_deref();
-    let pack_version = crate::engines::rule::rule_pack_version_for_profile(profile);
+    let mut rules = crate::engines::rule::rules_for_profile(profile);
+    let org_rules = load_published_org_rules(&state.pool, org_id).await?;
+    let mut pack_version = crate::engines::rule::rule_pack_version_for_profile(profile);
+    if !org_rules.is_empty() {
+        pack_version = format!("{pack_version}+org@published");
+        rules.extend(org_rules);
+    }
     let issues = engines::validate(&canonical);
     if engines::validation::has_errors(&issues) {
         sqlx::query(
@@ -1281,7 +1608,7 @@ pub async fn run_analysis_job(
         .await?;
         return Err(AppError::Validation("model has validation errors".into()));
     }
-    let hits = engines::analyze(&canonical, profile).map_err(AppError::Internal)?;
+    let hits = engines::analyze_with_rules(&canonical, &rules).map_err(AppError::Internal)?;
     let ts = now();
     for hit in &hits {
         sqlx::query(
@@ -2902,6 +3229,8 @@ pub async fn generate_report(
         .as_ref()
         .and_then(|a| a.rule_pack_version.as_deref())
         .unwrap_or("n/a");
+    let override_body =
+        v1::load_report_template_body(&state.pool, &ctx.organization_id, kind, format).await?;
     let body = match kind {
         "executive" => report_engine::render_executive(
             &canonical,
@@ -2913,6 +3242,7 @@ pub async fn generate_report(
             analysis_id,
             rule_pack_version,
             format,
+            override_body.as_deref(),
         )?,
         "technical" => report_engine::render_technical(
             &canonical,
@@ -2925,6 +3255,7 @@ pub async fn generate_report(
             analysis_id,
             rule_pack_version,
             format,
+            override_body.as_deref(),
         )?,
         other => {
             return Err(AppError::Validation(format!(
@@ -3062,6 +3393,279 @@ pub async fn list_audit(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Aud
     .await?)
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateComment {
+    pub body: String,
+    pub related_type: Option<String>,
+    pub related_id: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ModelCommentView {
+    pub id: String,
+    pub model_id: String,
+    pub author_id: String,
+    pub author_email: String,
+    pub author_name: String,
+    pub body: String,
+    pub related_type: Option<String>,
+    pub related_id: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ActivityItem {
+    pub kind: String,
+    pub id: String,
+    pub at: String,
+    pub actor: Option<String>,
+    pub author_id: Option<String>,
+    pub summary: String,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
+    pub body: Option<String>,
+}
+
+pub async fn list_comments(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<ModelCommentView>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        String,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+    )> = sqlx::query_as(
+        "SELECT c.id, c.model_id, c.author_id, u.email, u.display_name, c.body,
+                c.related_type, c.related_id, c.created_at, c.updated_at
+         FROM model_comments c
+         JOIN users u ON u.id = c.author_id
+         WHERE c.model_id=? AND c.organization_id=?
+         ORDER BY c.created_at DESC
+         LIMIT 200",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                model_id,
+                author_id,
+                author_email,
+                author_name,
+                body,
+                related_type,
+                related_id,
+                created_at,
+                updated_at,
+            )| ModelCommentView {
+                id,
+                model_id,
+                author_id,
+                author_email,
+                author_name,
+                body,
+                related_type,
+                related_id,
+                created_at,
+                updated_at,
+            },
+        )
+        .collect())
+}
+
+pub async fn create_comment(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateComment,
+) -> AppResult<ModelCommentView> {
+    ctx.require(Permission::ModelWrite)?;
+    let _ = get_model(pool, ctx, model_id).await?;
+    let text = body.body.trim();
+    if text.is_empty() {
+        return Err(AppError::Validation("comment body is required".into()));
+    }
+    if text.len() > 8000 {
+        return Err(AppError::Validation(
+            "comment body must be at most 8000 characters".into(),
+        ));
+    }
+    let related_type = body
+        .related_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase);
+    let related_id = body
+        .related_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if related_type.is_some() != related_id.is_some() {
+        return Err(AppError::Validation(
+            "related_type and related_id must be provided together".into(),
+        ));
+    }
+    let id = new_id();
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO model_comments (id, organization_id, model_id, author_id, body, related_type, related_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&ctx.user_id)
+    .bind(text)
+    .bind(&related_type)
+    .bind(&related_id)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "model_comment",
+        Some(&id),
+        "create",
+        None,
+        json!({"model_id": model_id}),
+    )
+    .await?;
+    list_comments(pool, ctx, model_id)
+        .await?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| AppError::Internal("comment missing after insert".into()))
+}
+
+pub async fn delete_comment(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let row: Option<(String, String, String)> = sqlx::query_as(
+        "SELECT model_id, author_id, organization_id FROM model_comments WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((model_id, author_id, org_id)) = row else {
+        return Err(AppError::NotFound("comment".into()));
+    };
+    let _ = get_model(pool, ctx, &model_id).await?;
+    if author_id != ctx.user_id && !ctx.has(Permission::Admin) {
+        return Err(AppError::Forbidden);
+    }
+    sqlx::query("DELETE FROM model_comments WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&org_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&org_id),
+        Some(&ctx.user_id),
+        "model_comment",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": model_id}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn list_model_activity(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<ActivityItem>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    let comments = list_comments(pool, ctx, model_id).await?;
+    let mut items: Vec<ActivityItem> = comments
+        .into_iter()
+        .map(|c| ActivityItem {
+            kind: "comment".into(),
+            id: c.id,
+            at: c.created_at,
+            actor: Some(format!("{} <{}>", c.author_name, c.author_email)),
+            author_id: Some(c.author_id),
+            summary: if let (Some(rt), Some(rid)) = (c.related_type.as_ref(), c.related_id.as_ref())
+            {
+                format!("Comment on {rt} {rid}")
+            } else {
+                "Comment".into()
+            },
+            resource_type: c.related_type,
+            resource_id: c.related_id,
+            body: Some(c.body),
+        })
+        .collect();
+
+    // Model-scoped audits: direct resource or metadata carrying model_id.
+    let like = format!("%\"model_id\":\"{model_id}\"%");
+    #[allow(clippy::type_complexity)]
+    let audits: Vec<(
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+        String,
+        String,
+    )> = sqlx::query_as(
+        "SELECT a.id, u.display_name, a.resource_type, a.resource_id, a.action, a.created_at, a.metadata_json
+         FROM audit_events a
+         LEFT JOIN users u ON u.id = a.actor_id
+         WHERE a.organization_id=?
+           AND (
+             (a.resource_type IN ('threat_model','model') AND a.resource_id=?)
+             OR a.metadata_json LIKE ?
+             OR (a.resource_type='model_comment' AND a.metadata_json LIKE ?)
+           )
+         ORDER BY a.created_at DESC
+         LIMIT 100",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&like)
+    .bind(&like)
+    .fetch_all(pool)
+    .await?;
+    for (id, actor, resource_type, resource_id, action, created_at, _meta) in audits {
+        items.push(ActivityItem {
+            kind: "audit".into(),
+            id,
+            at: created_at,
+            actor,
+            author_id: None,
+            summary: format!("{action} {resource_type}"),
+            resource_type: Some(resource_type),
+            resource_id,
+            body: None,
+        });
+    }
+    items.sort_by(|a, b| b.at.cmp(&a.at));
+    items.truncate(200);
+    Ok(items)
+}
+
 pub async fn list_rule_packs(pool: &SqlitePool) -> AppResult<Vec<crate::domain::RulePack>> {
     Ok(sqlx::query_as::<_, crate::domain::RulePack>(
         "SELECT id, organization_id, pack_id, name, version, status FROM rule_packs ORDER BY name",
@@ -3097,6 +3701,30 @@ pub(crate) async fn audit(
     .execute(pool)
     .await?;
     Ok(())
+}
+
+async fn load_published_org_rules(
+    pool: &SqlitePool,
+    organization_id: &str,
+) -> AppResult<Vec<crate::engines::rule::RuleDef>> {
+    let rows: Vec<(String,)> = sqlx::query_as(
+        "SELECT yaml_text FROM rule_versions
+         WHERE organization_id=? AND status='published'
+         ORDER BY pack_id, rule_id, version",
+    )
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    let mut rules = Vec::new();
+    for (yaml,) in rows {
+        match crate::engines::rule::parse_rule(&yaml) {
+            Ok(rule) => rules.push(rule),
+            Err(err) => {
+                tracing::warn!(error = %err, "skipping unparsable published org rule");
+            }
+        }
+    }
+    Ok(rules)
 }
 
 pub fn spawn_workers(state: AppState) {

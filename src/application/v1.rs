@@ -6,8 +6,8 @@ use utoipa::ToSchema;
 use crate::auth::{generate_session_token, hash_password, hash_token};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate, Permission,
-    RemediationTask, RiskModel, Role, Team, TenantCtx, User,
+    ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate, OrganizationSettings,
+    Permission, RemediationTask, ReportTemplate, RiskModel, Role, Team, TenantCtx, User,
 };
 use crate::engines::risk::RiskModelDef;
 use crate::error::{AppError, AppResult};
@@ -171,7 +171,7 @@ pub async fn list_remediation_inbox(
 pub async fn list_users(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<User>> {
     ctx.require(Permission::Admin)?;
     Ok(sqlx::query_as::<_, User>(
-        "SELECT id, organization_id, email, display_name, role_id, status, created_at, updated_at
+        "SELECT id, organization_id, email, display_name, role_id, status, email_verified_at, created_at, updated_at
          FROM users WHERE organization_id=? ORDER BY created_at",
     )
     .bind(&ctx.organization_id)
@@ -218,7 +218,7 @@ pub async fn invite_user(pool: &SqlitePool, ctx: &TenantCtx, req: InviteUser) ->
     )
     .await?;
     sqlx::query_as::<_, User>(
-        "SELECT id, organization_id, email, display_name, role_id, status, created_at, updated_at FROM users WHERE id=? AND organization_id=?",
+        "SELECT id, organization_id, email, display_name, role_id, status, email_verified_at, created_at, updated_at FROM users WHERE id=? AND organization_id=?",
     )
     .bind(id)
     .bind(&ctx.organization_id)
@@ -677,31 +677,6 @@ pub async fn patch_remediation(
     .map_err(AppError::from)
 }
 
-pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
-    ctx.require(Permission::ModelRead)?;
-    let rows: Vec<(String, String, String, String, String)> = sqlx::query_as(
-        "SELECT library_id, name, severity, stride, taxonomy_json FROM threat_library_items
-         WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(library_id, name, severity, stride, taxonomy_json)| {
-            let taxonomy: Value =
-                serde_json::from_str(&taxonomy_json).unwrap_or_else(|_| json!([]));
-            json!({
-                "library_id": library_id,
-                "name": name,
-                "severity": severity,
-                "stride": stride,
-                "taxonomy": taxonomy,
-            })
-        })
-        .collect())
-}
-
 pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     ctx.require(Permission::ModelRead)?;
     let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
@@ -751,6 +726,449 @@ pub async fn list_taxonomy(
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateTaxonomyItem {
+    pub key: String,
+    pub name: String,
+    pub description: Option<String>,
+}
+
+/// Organization-scoped Custom taxonomy entries (global schemes are seeded read-only).
+pub async fn create_taxonomy_item(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: CreateTaxonomyItem,
+) -> AppResult<crate::domain::TaxonomyItem> {
+    ctx.require(Permission::Admin)?;
+    let key = req.key.trim().to_string();
+    let name = req.name.trim().to_string();
+    if key.is_empty() || name.is_empty() {
+        return Err(AppError::Validation(
+            "Custom taxonomy requires key and name".into(),
+        ));
+    }
+    if key.contains('/') || key.contains(':') {
+        return Err(AppError::Validation(
+            "Custom taxonomy key must not contain '/' or ':'".into(),
+        ));
+    }
+    let id = format!(
+        "tax-custom-{}-{}",
+        &ctx.organization_id[..8.min(ctx.organization_id.len())],
+        key.to_ascii_lowercase().replace([' ', '_'], "-")
+    );
+    let result = sqlx::query(
+        "INSERT INTO taxonomy_items (id, organization_id, scheme, key, name, description)
+         VALUES (?, ?, 'Custom', ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(&key)
+    .bind(&name)
+    .bind(&req.description)
+    .execute(pool)
+    .await;
+    if let Err(sqlx::Error::Database(db)) = &result {
+        if db.message().contains("UNIQUE") {
+            return Err(AppError::Validation(format!(
+                "taxonomy key Custom/{key} already exists"
+            )));
+        }
+    }
+    result?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "taxonomy",
+        Some(&id),
+        "create",
+        None,
+        json!({"scheme": "Custom", "key": key, "name": name}),
+    )
+    .await?;
+    sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+        "SELECT * FROM taxonomy_items WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
+}
+
+pub async fn list_control_packs(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::ControlPack>> {
+    ctx.require(Permission::ModelRead)?;
+    Ok(sqlx::query_as::<_, crate::domain::ControlPack>(
+        "SELECT id, organization_id, pack_id, version, name, status, immutable, created_at
+         FROM control_packs
+         WHERE organization_id IS NULL OR organization_id=?
+         ORDER BY name, version",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateLibraryItem {
+    pub library_id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub severity: Option<String>,
+    pub stride: Option<String>,
+    pub taxonomy: Option<Vec<crate::domain::TaxonomyMapping>>,
+    /// When set, item is project-scoped; otherwise organization-scoped.
+    pub project_id: Option<String>,
+}
+
+pub async fn create_library_item(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: CreateLibraryItem,
+) -> AppResult<Value> {
+    ctx.require(Permission::Admin)?;
+    let library_id = req.library_id.trim().to_string();
+    let name = req.name.trim().to_string();
+    if library_id.is_empty() || name.is_empty() {
+        return Err(AppError::Validation(
+            "library_id and name are required".into(),
+        ));
+    }
+    if let Some(project_id) = req.project_id.as_deref() {
+        let exists: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM projects WHERE id=? AND organization_id=?",
+        )
+        .bind(project_id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?;
+        if exists.is_none() {
+            return Err(AppError::NotFound("project".into()));
+        }
+    }
+    let mappings = req.taxonomy.unwrap_or_default();
+    super::validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
+    let taxonomy_json = serde_json::to_string(&mappings)?;
+    let id = new_id();
+    sqlx::query(
+        "INSERT INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(&req.project_id)
+    .bind(&library_id)
+    .bind(&name)
+    .bind(&req.description)
+    .bind(&req.severity)
+    .bind(&req.stride)
+    .bind(&taxonomy_json)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(db) = &e {
+            if db.message().contains("UNIQUE") {
+                return AppError::Validation(format!(
+                    "library item {library_id} already exists in this scope"
+                ));
+            }
+        }
+        AppError::from(e)
+    })?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "library",
+        Some(&id),
+        "create",
+        None,
+        json!({
+            "library_id": library_id,
+            "project_id": req.project_id,
+            "name": name
+        }),
+    )
+    .await?;
+    Ok(json!({
+        "id": id,
+        "library_id": library_id,
+        "name": name,
+        "description": req.description,
+        "severity": req.severity,
+        "stride": req.stride,
+        "taxonomy": mappings,
+        "project_id": req.project_id,
+        "organization_id": ctx.organization_id,
+        "scope": if req.project_id.is_some() {
+            "project"
+        } else {
+            "organization"
+        },
+    }))
+}
+
+pub async fn list_libraries(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
+    ctx.require(Permission::ModelRead)?;
+    #[allow(clippy::type_complexity)]
+    let rows: Vec<(
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
+         FROM threat_library_items
+         WHERE organization_id IS NULL OR organization_id=?
+         ORDER BY CASE WHEN organization_id IS NULL THEN 0 ELSE 1 END, name",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(
+                id,
+                organization_id,
+                project_id,
+                library_id,
+                name,
+                severity,
+                stride,
+                taxonomy_json,
+            )| {
+                let taxonomy: Value =
+                    serde_json::from_str(&taxonomy_json).unwrap_or_else(|_| json!([]));
+                let scope = if organization_id.is_none() {
+                    "global"
+                } else if project_id.is_some() {
+                    "project"
+                } else {
+                    "organization"
+                };
+                json!({
+                    "id": id,
+                    "library_id": library_id,
+                    "name": name,
+                    "severity": severity,
+                    "stride": stride,
+                    "taxonomy": taxonomy,
+                    "scope": scope,
+                    "organization_id": organization_id,
+                    "project_id": project_id,
+                })
+            },
+        )
+        .collect())
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateRuleVersion {
+    pub pack_id: String,
+    pub rule_id: String,
+    pub version: String,
+    pub name: String,
+    pub yaml_text: String,
+}
+
+pub async fn create_rule_version(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: CreateRuleVersion,
+) -> AppResult<crate::domain::RuleVersion> {
+    ctx.require(Permission::Admin)?;
+    let pack_id = req.pack_id.trim().to_string();
+    let rule_id = req.rule_id.trim().to_string();
+    let version = req.version.trim().to_string();
+    let name = req.name.trim().to_string();
+    if pack_id.is_empty() || rule_id.is_empty() || version.is_empty() || name.is_empty() {
+        return Err(AppError::Validation(
+            "pack_id, rule_id, version and name are required".into(),
+        ));
+    }
+    if req.yaml_text.trim().is_empty() {
+        return Err(AppError::Validation("yaml_text is required".into()));
+    }
+    // Validate YAML parses as a rule definition.
+    let _ = crate::engines::rule::parse_rule(&req.yaml_text)?;
+    let id = new_id();
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO rule_versions (id, organization_id, pack_id, rule_id, version, name, status, yaml_text, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(&pack_id)
+    .bind(&rule_id)
+    .bind(&version)
+    .bind(&name)
+    .bind(&req.yaml_text)
+    .bind(&ts)
+    .execute(pool)
+    .await
+    .map_err(|e| {
+        if let sqlx::Error::Database(db) = &e {
+            if db.message().contains("UNIQUE") {
+                return AppError::Validation(format!(
+                    "rule {pack_id}/{rule_id}@{version} already exists"
+                ));
+            }
+        }
+        AppError::from(e)
+    })?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "rule_version",
+        Some(&id),
+        "create",
+        None,
+        json!({"pack_id": pack_id, "rule_id": rule_id, "version": version, "status": "draft"}),
+    )
+    .await?;
+    sqlx::query_as::<_, crate::domain::RuleVersion>(
+        "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
+}
+
+pub async fn publish_rule_version(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<crate::domain::RuleVersion> {
+    ctx.require(Permission::RulePublish)?;
+    let current = sqlx::query_as::<_, crate::domain::RuleVersion>(
+        "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("rule_version".into()))?;
+    if current.status == "published" {
+        return Ok(current);
+    }
+    if current.status != "draft" {
+        return Err(AppError::Validation(format!(
+            "cannot publish rule version in status {}",
+            current.status
+        )));
+    }
+    sqlx::query(
+        "UPDATE rule_versions SET status='published' WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "rule_version",
+        Some(id),
+        "publish",
+        None,
+        json!({
+            "pack_id": current.pack_id,
+            "rule_id": current.rule_id,
+            "version": current.version
+        }),
+    )
+    .await?;
+    sqlx::query_as::<_, crate::domain::RuleVersion>(
+        "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
+}
+
+pub async fn list_rule_versions(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    pack_id: Option<&str>,
+) -> AppResult<Vec<crate::domain::RuleVersion>> {
+    ctx.require(Permission::ModelRead)?;
+    if let Some(pack_id) = pack_id.filter(|s| !s.trim().is_empty()) {
+        return Ok(sqlx::query_as::<_, crate::domain::RuleVersion>(
+            "SELECT * FROM rule_versions
+             WHERE pack_id=? AND (organization_id IS NULL OR organization_id=?)
+             ORDER BY rule_id, version",
+        )
+        .bind(pack_id.trim())
+        .bind(&ctx.organization_id)
+        .fetch_all(pool)
+        .await?);
+    }
+    Ok(sqlx::query_as::<_, crate::domain::RuleVersion>(
+        "SELECT * FROM rule_versions
+         WHERE organization_id IS NULL OR organization_id=?
+         ORDER BY pack_id, rule_id, version",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RenameOrganization {
+    pub name: String,
+}
+
+pub async fn rename_organization(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: RenameOrganization,
+) -> AppResult<crate::domain::Organization> {
+    ctx.require(Permission::Admin)?;
+    let name = req.name.trim().to_string();
+    if name.is_empty() {
+        return Err(AppError::Validation("organization name is required".into()));
+    }
+    let ts = now();
+    sqlx::query("UPDATE organizations SET name=?, updated_at=? WHERE id=?")
+        .bind(&name)
+        .bind(&ts)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "organization",
+        Some(&ctx.organization_id),
+        "rename",
+        None,
+        json!({"name": name}),
+    )
+    .await?;
+    sqlx::query_as::<_, crate::domain::Organization>("SELECT * FROM organizations WHERE id=?")
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -912,8 +1330,499 @@ pub async fn list_templates(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec
     .await?)
 }
 
-pub fn list_plugins() -> Vec<crate::plugin::PluginManifest> {
-    crate::plugin::installed()
+fn validate_report_kind_format(kind: &str, format: &str) -> AppResult<(String, String)> {
+    let kind = kind.trim().to_ascii_lowercase();
+    let format = format.trim().to_ascii_lowercase();
+    match kind.as_str() {
+        "technical" | "executive" => {}
+        _ => {
+            return Err(AppError::Validation(
+                "report template kind must be technical or executive".into(),
+            ))
+        }
+    }
+    let parsed = crate::engines::report::ReportFormat::parse(Some(&format))?;
+    Ok((kind, parsed.as_str().to_string()))
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ReportTemplateView {
+    pub kind: String,
+    pub format: String,
+    pub name: String,
+    pub body: String,
+    pub source: String,
+    pub updated_at: Option<String>,
+    pub updated_by: Option<String>,
+}
+
+pub async fn list_report_templates(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<ReportTemplateView>> {
+    ctx.require(Permission::ReportGenerate)?;
+    let overrides: Vec<ReportTemplate> = sqlx::query_as(
+        "SELECT * FROM report_templates WHERE organization_id=? ORDER BY kind, format",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let mut out = Vec::new();
+    for kind in ["technical", "executive"] {
+        for format in [
+            crate::engines::report::ReportFormat::Markdown,
+            crate::engines::report::ReportFormat::Html,
+        ] {
+            let builtin = crate::engines::report::builtin_template(kind, format)?;
+            if let Some(row) = overrides
+                .iter()
+                .find(|r| r.kind == kind && r.format == format.as_str())
+            {
+                out.push(ReportTemplateView {
+                    kind: kind.into(),
+                    format: format.as_str().into(),
+                    name: row.name.clone(),
+                    body: row.body.clone(),
+                    source: "organization".into(),
+                    updated_at: Some(row.updated_at.clone()),
+                    updated_by: row.updated_by.clone(),
+                });
+            } else {
+                out.push(ReportTemplateView {
+                    kind: kind.into(),
+                    format: format.as_str().into(),
+                    name: format!("Built-in {kind} ({})", format.as_str()),
+                    body: builtin.to_string(),
+                    source: "builtin".into(),
+                    updated_at: None,
+                    updated_by: None,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertReportTemplate {
+    pub name: Option<String>,
+    pub body: String,
+}
+
+pub async fn upsert_report_template(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    kind: &str,
+    format: &str,
+    req: UpsertReportTemplate,
+) -> AppResult<ReportTemplate> {
+    ctx.require(Permission::Admin)?;
+    let (kind, format) = validate_report_kind_format(kind, format)?;
+    let body = req.body;
+    if body.trim().is_empty() {
+        return Err(AppError::Validation(
+            "report template body is required".into(),
+        ));
+    }
+    // Reject templates that cannot compile with empty context keys present as strings.
+    let mut env = minijinja::Environment::new();
+    env.add_template("preview", &body)
+        .map_err(|e| AppError::Validation(format!("invalid template: {e}")))?;
+    let name = req
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("Organization {kind} ({format})"));
+    let ts = now();
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&kind)
+    .bind(&format)
+    .fetch_optional(pool)
+    .await?;
+    let id = if let Some(id) = existing {
+        sqlx::query(
+            "UPDATE report_templates SET name=?, body=?, updated_by=?, updated_at=?
+             WHERE id=? AND organization_id=?",
+        )
+        .bind(&name)
+        .bind(&body)
+        .bind(&ctx.user_id)
+        .bind(&ts)
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+        id
+    } else {
+        let id = new_id();
+        sqlx::query(
+            "INSERT INTO report_templates (id, organization_id, kind, format, name, body, updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .bind(&kind)
+        .bind(&format)
+        .bind(&name)
+        .bind(&body)
+        .bind(&ctx.user_id)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+        id
+    };
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "report_template",
+        Some(&id),
+        "upsert",
+        None,
+        json!({"kind": kind, "format": format}),
+    )
+    .await?;
+    sqlx::query_as::<_, ReportTemplate>(
+        "SELECT * FROM report_templates WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
+}
+
+pub async fn delete_report_template(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    kind: &str,
+    format: &str,
+) -> AppResult<()> {
+    ctx.require(Permission::Admin)?;
+    let (kind, format) = validate_report_kind_format(kind, format)?;
+    let result = sqlx::query(
+        "DELETE FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&kind)
+    .bind(&format)
+    .execute(pool)
+    .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("report template".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "report_template",
+        None,
+        "delete",
+        None,
+        json!({"kind": kind, "format": format}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn load_report_template_body(
+    pool: &SqlitePool,
+    organization_id: &str,
+    kind: &str,
+    format: crate::engines::report::ReportFormat,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT body FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
+    )
+    .bind(organization_id)
+    .bind(kind)
+    .bind(format.as_str())
+    .fetch_optional(pool)
+    .await?)
+}
+
+const DEFAULT_AUDIT_ROUTINE_DAYS: i64 = 365;
+const DEFAULT_REPORTS_DAYS: i64 = 365;
+const DEFAULT_JOBS_DAYS: i64 = 90;
+const DEFAULT_ANALYSIS_RUNS_DAYS: i64 = 365;
+
+/// Audit actions that must never be purged by routine retention.
+pub fn critical_audit_actions() -> &'static [&'static str] {
+    &[
+        "setup",
+        "invite",
+        "login",
+        "logout_all",
+        "password_change",
+        "password_reset_request",
+        "password_reset_confirm",
+        "email_verify_request",
+        "email_verify_confirm",
+        "override",
+        "treat",
+        "verify",
+        "lock",
+        "unlock",
+        "transition",
+        "retention_update",
+        "retention_purge",
+    ]
+}
+
+/// Resource types whose audit trail is always retained (security-sensitive).
+pub fn critical_audit_resource_types() -> &'static [&'static str] {
+    &[
+        "api_token",
+        "organization_settings",
+        "role",
+        "project_member",
+        "user",
+    ]
+}
+
+async fn ensure_org_settings(
+    pool: &SqlitePool,
+    organization_id: &str,
+) -> AppResult<OrganizationSettings> {
+    if let Some(row) = sqlx::query_as::<_, OrganizationSettings>(
+        "SELECT * FROM organization_settings WHERE organization_id=?",
+    )
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?
+    {
+        return Ok(row);
+    }
+    let ts = now();
+    sqlx::query(
+        "INSERT OR IGNORE INTO organization_settings
+         (organization_id, audit_routine_days, reports_days, jobs_days, analysis_runs_days, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(organization_id)
+    .bind(DEFAULT_AUDIT_ROUTINE_DAYS)
+    .bind(DEFAULT_REPORTS_DAYS)
+    .bind(DEFAULT_JOBS_DAYS)
+    .bind(DEFAULT_ANALYSIS_RUNS_DAYS)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    sqlx::query_as::<_, OrganizationSettings>(
+        "SELECT * FROM organization_settings WHERE organization_id=?",
+    )
+    .bind(organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
+}
+
+pub async fn get_retention_policy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<OrganizationSettings> {
+    ctx.require(Permission::Admin)?;
+    ensure_org_settings(pool, &ctx.organization_id).await
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpsertRetentionPolicy {
+    pub audit_routine_days: Option<i64>,
+    pub reports_days: Option<i64>,
+    pub jobs_days: Option<i64>,
+    pub analysis_runs_days: Option<i64>,
+}
+
+fn validate_retention_days(label: &str, days: i64) -> AppResult<i64> {
+    if !(1..=3650).contains(&days) {
+        return Err(AppError::Validation(format!(
+            "{label} must be between 1 and 3650 days"
+        )));
+    }
+    Ok(days)
+}
+
+pub async fn update_retention_policy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    req: UpsertRetentionPolicy,
+) -> AppResult<OrganizationSettings> {
+    ctx.require(Permission::Admin)?;
+    let current = ensure_org_settings(pool, &ctx.organization_id).await?;
+    let audit_routine_days = match req.audit_routine_days {
+        Some(v) => validate_retention_days("audit_routine_days", v)?,
+        None => current.audit_routine_days,
+    };
+    let reports_days = match req.reports_days {
+        Some(v) => validate_retention_days("reports_days", v)?,
+        None => current.reports_days,
+    };
+    let jobs_days = match req.jobs_days {
+        Some(v) => validate_retention_days("jobs_days", v)?,
+        None => current.jobs_days,
+    };
+    let analysis_runs_days = match req.analysis_runs_days {
+        Some(v) => validate_retention_days("analysis_runs_days", v)?,
+        None => current.analysis_runs_days,
+    };
+    let ts = now();
+    sqlx::query(
+        "UPDATE organization_settings
+         SET audit_routine_days=?, reports_days=?, jobs_days=?, analysis_runs_days=?, updated_by=?, updated_at=?
+         WHERE organization_id=?",
+    )
+    .bind(audit_routine_days)
+    .bind(reports_days)
+    .bind(jobs_days)
+    .bind(analysis_runs_days)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "organization_settings",
+        Some(&ctx.organization_id),
+        "retention_update",
+        None,
+        json!({
+            "audit_routine_days": audit_routine_days,
+            "reports_days": reports_days,
+            "jobs_days": jobs_days,
+            "analysis_runs_days": analysis_runs_days,
+        }),
+    )
+    .await?;
+    ensure_org_settings(pool, &ctx.organization_id).await
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RetentionPurgeResult {
+    pub deleted_audit_events: u64,
+    pub deleted_reports: u64,
+    pub deleted_jobs: u64,
+    pub deleted_analysis_runs: u64,
+}
+
+fn cutoff_rfc3339(days: i64) -> String {
+    (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()
+}
+
+pub async fn purge_retention(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<RetentionPurgeResult> {
+    ctx.require(Permission::Admin)?;
+    let settings = ensure_org_settings(pool, &ctx.organization_id).await?;
+    let audit_cutoff = cutoff_rfc3339(settings.audit_routine_days);
+    let reports_cutoff = cutoff_rfc3339(settings.reports_days);
+    let jobs_cutoff = cutoff_rfc3339(settings.jobs_days);
+    let analysis_cutoff = cutoff_rfc3339(settings.analysis_runs_days);
+
+    let critical_actions = critical_audit_actions();
+    let critical_types = critical_audit_resource_types();
+    let action_ph = critical_actions
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let type_ph = critical_types
+        .iter()
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "DELETE FROM audit_events
+         WHERE organization_id=?
+           AND created_at < ?
+           AND action NOT IN ({action_ph})
+           AND resource_type NOT IN ({type_ph})"
+    );
+    let mut query = sqlx::query(&sql)
+        .bind(&ctx.organization_id)
+        .bind(&audit_cutoff);
+    for action in critical_actions {
+        query = query.bind(*action);
+    }
+    for resource_type in critical_types {
+        query = query.bind(*resource_type);
+    }
+    let deleted_audit_events = query.execute(pool).await?.rows_affected();
+
+    let deleted_reports = sqlx::query(
+        "DELETE FROM reports WHERE organization_id=? AND created_at < ?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&reports_cutoff)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    let deleted_jobs = sqlx::query("DELETE FROM jobs WHERE organization_id=? AND created_at < ?")
+        .bind(&ctx.organization_id)
+        .bind(&jobs_cutoff)
+        .execute(pool)
+        .await?
+        .rows_affected();
+
+    // analysis_results cascade via FK if present; otherwise delete children first.
+    let old_runs: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM analysis_runs WHERE organization_id=? AND created_at < ?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&analysis_cutoff)
+    .fetch_all(pool)
+    .await?;
+    for run_id in &old_runs {
+        sqlx::query("DELETE FROM analysis_results WHERE analysis_run_id=?")
+            .bind(run_id)
+            .execute(pool)
+            .await?;
+    }
+    let deleted_analysis_runs = sqlx::query(
+        "DELETE FROM analysis_runs WHERE organization_id=? AND created_at < ?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(&analysis_cutoff)
+    .execute(pool)
+    .await?
+    .rows_affected();
+
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "organization_settings",
+        Some(&ctx.organization_id),
+        "retention_purge",
+        None,
+        json!({
+            "deleted_audit_events": deleted_audit_events,
+            "deleted_reports": deleted_reports,
+            "deleted_jobs": deleted_jobs,
+            "deleted_analysis_runs": deleted_analysis_runs,
+        }),
+    )
+    .await?;
+
+    Ok(RetentionPurgeResult {
+        deleted_audit_events,
+        deleted_reports,
+        deleted_jobs,
+        deleted_analysis_runs,
+    })
+}
+
+pub fn list_plugins(plugins_dir: &std::path::Path) -> Vec<crate::plugin::PluginManifest> {
+    crate::plugin::installed(plugins_dir)
 }
 
 pub async fn ctx_from_api_token(pool: &SqlitePool, token: &str) -> AppResult<TenantCtx> {

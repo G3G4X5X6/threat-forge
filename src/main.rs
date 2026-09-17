@@ -183,6 +183,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     None,
                     "n/a",
                     threat_modeling::engines::report::ReportFormat::Markdown,
+                    None,
                 )?
             } else {
                 threat_modeling::engines::report::render_technical(
@@ -196,6 +197,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     None,
                     "n/a",
                     threat_modeling::engines::report::ReportFormat::Markdown,
+                    None,
                 )?
             };
             println!("{body}");
@@ -229,18 +231,24 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let config = AppConfig::load(None, data_dir, false);
             let src = config.data_dir.join("data").join("threat-model.db");
             db::sqlite_backup(&src, &out).await?;
-            println!("backup written to {}", out.display());
+            println!(
+                "backup written to {} (checksum {}.sha256)",
+                out.display(),
+                out.display()
+            );
         }
         Commands::Restore { file, data_dir } => {
             let config = AppConfig::load(None, data_dir, false);
             config.ensure_dirs()?;
             let dest = config.data_dir.join("data").join("threat-model.db");
-            db::sqlite_backup(&file, &dest).await?;
+            db::sqlite_restore_verified(&file, &dest).await?;
             println!("restored to {}", dest.display());
         }
         Commands::Plugin { action } => {
-            let plugins = threat_modeling::plugin::installed();
-            println!("plugin runtime is deny-by-default ({action})");
+            let config = AppConfig::load(None, None, false);
+            let plugins =
+                threat_modeling::plugin::installed(&config.data_dir.join("plugins"));
+            println!("plugin runtime is deny-by-default ({action}); WASM execution deferred");
             for plugin in plugins {
                 println!(
                     "{} {} {} caps={:?}",

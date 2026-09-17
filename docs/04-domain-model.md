@@ -17,7 +17,7 @@ Domain object plus Canvas container. Supports parent-child nesting and many-to-m
 DataFlow is a dedicated first-class object. Other semantic relationships are domain-specific rather than collapsing everything into a generic graph edge.
 
 ## Threat
-Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, …). Library instantiation and candidate acceptance copy library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy.
+Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, NIST, ISO, Custom; ATT&CK reserved). Library instantiation and candidate acceptance copy library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy. Org admins may `POST /taxonomy` to add Custom entries and `POST /libraries` for organization- or project-scoped library items.
 
 ## ThreatScenario
 A Threat may have many scenarios. Each scenario can create multiple Risks.
@@ -27,6 +27,9 @@ Stores calculated likelihood/impact/score and optional input/final overrides, ea
 
 ## Finding
 Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects.
+
+## ModelComment
+Async collaboration notes on a threat model (optional `related_type`/`related_id`). Not real-time co-editing. Activity feed merges comments with model-scoped audit events.
 
 ## Evidence
 Text, URL, JSON, screenshot, PDF, log or file; stored metadata plus object-storage reference where applicable.

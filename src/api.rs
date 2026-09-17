@@ -16,10 +16,12 @@ use tower_http::trace::TraceLayer;
 use utoipa::OpenApi;
 
 use crate::application::{
-    self, ArchitectureWrite, CreateAsset, CreateControl, CreateDataObject, CreateEvidence,
-    CreateModel, CreateProject, CreateReport, CreateThreatFromLibrary, LoginRequest, PatchAsset,
-    PatchDataObject, PatchFinding, PatchModel, PatchProject, PatchScenario, PatchThreat,
-    ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
+    self, ArchitectureWrite, ChangePassword, CreateAsset, CreateComment, CreateControl,
+    CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReport,
+    CreateThreatFromLibrary, EmailVerifyConfirm, LoginRequest, PatchAsset, PatchDataObject,
+    PatchFinding, PatchModel, PatchProject, PatchScenario, PatchThreat, PasswordResetConfirm,
+    PasswordResetRequest, ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta,
+    VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -69,7 +71,19 @@ pub fn router(state: AppState) -> Router {
         .route("/setup", post(setup))
         .route("/auth/login", post(login))
         .route("/auth/logout", post(logout))
+        .route("/auth/logout-all", post(logout_all))
         .route("/auth/me", get(me))
+        .route("/auth/change-password", post(change_password))
+        .route("/auth/password-reset/request", post(password_reset_request))
+        .route("/auth/password-reset/confirm", post(password_reset_confirm))
+        .route(
+            "/auth/email-verification/request",
+            post(email_verification_request),
+        )
+        .route(
+            "/auth/email-verification/confirm",
+            post(email_verification_confirm),
+        )
         .route("/projects", get(list_projects).post(create_project))
         .route(
             "/projects/{id}",
@@ -127,6 +141,12 @@ pub fn router(state: AppState) -> Router {
             get(list_data_objects).post(create_data_object),
         )
         .route("/audit-events", get(list_audit))
+        .route(
+            "/threat-models/{id}/comments",
+            get(list_comments).post(create_comment),
+        )
+        .route("/comments/{id}", delete(delete_comment))
+        .route("/threat-models/{id}/activity", get(list_model_activity))
         .route("/rule-packs", get(list_rule_packs))
         .route("/dashboard", get(dashboard))
         .route("/users", get(list_users).post(invite_user))
@@ -148,12 +168,29 @@ pub fn router(state: AppState) -> Router {
         .route("/teams/{id}/members", post(add_team_member))
         .route("/api-tokens", get(list_tokens).post(create_token))
         .route("/api-tokens/{id}", delete(revoke_token))
-        .route("/libraries", get(list_libraries))
+        .route("/libraries", get(list_libraries).post(create_library_item))
         .route("/control-catalog", get(list_control_catalog))
-        .route("/taxonomy", get(list_taxonomy))
+        .route("/control-packs", get(list_control_packs))
+        .route("/taxonomy", get(list_taxonomy).post(create_taxonomy_item))
         .route("/search", get(search))
         .route("/templates", get(list_templates))
+        .route("/report-templates", get(list_report_templates))
+        .route(
+            "/report-templates/{kind}/{format}",
+            axum::routing::put(upsert_report_template).delete(delete_report_template),
+        )
+        .route(
+            "/retention-policy",
+            get(get_retention_policy).put(update_retention_policy),
+        )
+        .route("/retention-policy/purge", post(purge_retention))
         .route("/plugins", get(list_plugins))
+        .route(
+            "/rule-versions",
+            get(list_rule_versions).post(create_rule_version),
+        )
+        .route("/rule-versions/{id}/publish", post(publish_rule_version))
+        .route("/organization", axum::routing::patch(rename_organization))
         .route("/threat-models/{id}/revisions", get(list_revisions))
         .route(
             "/threat-models/{id}/snapshots",
@@ -207,6 +244,16 @@ pub fn router(state: AppState) -> Router {
         .layer(SetResponseHeaderLayer::if_not_present(
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
+            ),
         ));
 
     if state.config.dev {
@@ -350,16 +397,63 @@ async fn logout(State(state): State<AppState>, Token(token): Token) -> AppResult
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn logout_all(State(state): State<AppState>, Auth(ctx): Auth) -> AppResult<StatusCode> {
+    application::logout_all(&state.pool, &ctx).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_password(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Token(token): Token,
+    Json(body): Json<ChangePassword>,
+) -> AppResult<StatusCode> {
+    application::change_password(&state.pool, &ctx, body, &token).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn password_reset_request(
+    State(state): State<AppState>,
+    Json(body): Json<PasswordResetRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::request_password_reset(&state, body).await?,
+    )?))
+}
+
+async fn password_reset_confirm(
+    State(state): State<AppState>,
+    Json(body): Json<PasswordResetConfirm>,
+) -> AppResult<StatusCode> {
+    application::confirm_password_reset(&state.pool, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn email_verification_request(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::request_email_verification(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn email_verification_confirm(
+    State(state): State<AppState>,
+    Json(body): Json<EmailVerifyConfirm>,
+) -> AppResult<StatusCode> {
+    application::confirm_email_verification(&state.pool, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[utoipa::path(get, path = "/api/v1/auth/me")]
-async fn me(Auth(ctx): Auth) -> Json<AuthUser> {
-    Json(AuthUser {
-        id: ctx.user_id,
-        organization_id: ctx.organization_id,
-        email: ctx.email,
-        display_name: ctx.display_name,
-        role: ctx.role,
-        permissions: ctx.permissions.into_iter().collect(),
-    })
+async fn me(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<AuthUser>> {
+    Ok(Json(
+        application::load_auth_user(&state.pool, &ctx.user_id).await?,
+    ))
 }
 
 #[utoipa::path(get, path = "/api/v1/projects")]
@@ -1112,6 +1206,49 @@ async fn list_audit(
     )?))
 }
 
+async fn list_comments(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_comments(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_comment(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateComment>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_comment(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn delete_comment(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_comment(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_model_activity(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_model_activity(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
 async fn list_rule_packs(
     State(state): State<AppState>,
     Auth(_ctx): Auth,
@@ -1227,12 +1364,32 @@ async fn list_libraries(
     )?))
 }
 
+async fn create_library_item(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateLibraryItem>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(application::v1::create_library_item(&state.pool, &ctx, body).await?),
+    ))
+}
+
 async fn list_control_catalog(
     State(state): State<AppState>,
     Auth(ctx): Auth,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v1::list_control_catalog(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn list_control_packs(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_control_packs(&state.pool, &ctx).await?,
     )?))
 }
 
@@ -1248,6 +1405,67 @@ async fn list_taxonomy(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v1::list_taxonomy(&state.pool, &ctx, query.scheme.as_deref()).await?,
+    )?))
+}
+
+async fn create_taxonomy_item(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateTaxonomyItem>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_taxonomy_item(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct RuleVersionsQuery {
+    pack_id: Option<String>,
+}
+
+async fn list_rule_versions(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Query(query): Query<RuleVersionsQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_rule_versions(&state.pool, &ctx, query.pack_id.as_deref()).await?,
+    )?))
+}
+
+async fn create_rule_version(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::CreateRuleVersion>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::create_rule_version(&state.pool, &ctx, body).await?,
+        )?),
+    ))
+}
+
+async fn publish_rule_version(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::publish_rule_version(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn rename_organization(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::RenameOrganization>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::rename_organization(&state.pool, &ctx, body).await?,
     )?))
 }
 
@@ -1276,9 +1494,71 @@ async fn list_templates(
     )?))
 }
 
+async fn list_report_templates(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_report_templates(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn upsert_report_template(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((kind, format)): Path<(String, String)>,
+    Json(body): Json<application::v1::UpsertReportTemplate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::upsert_report_template(&state.pool, &ctx, &kind, &format, body).await?,
+    )?))
+}
+
+async fn delete_report_template(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((kind, format)): Path<(String, String)>,
+) -> AppResult<StatusCode> {
+    application::v1::delete_report_template(&state.pool, &ctx, &kind, &format).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn get_retention_policy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::get_retention_policy(&state.pool, &ctx).await?,
+    )?))
+}
+
+async fn update_retention_policy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v1::UpsertRetentionPolicy>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::update_retention_policy(&state.pool, &ctx, body).await?,
+    )?))
+}
+
+async fn purge_retention(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::purge_retention(&state.pool, &ctx).await?,
+    )?))
+}
+
 #[utoipa::path(get, path = "/api/v1/plugins")]
-async fn list_plugins(Auth(_ctx): Auth) -> AppResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::to_value(application::v1::list_plugins())?))
+async fn list_plugins(
+    State(state): State<AppState>,
+    Auth(_ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(application::v1::list_plugins(
+        &state.config.data_dir.join("plugins"),
+    ))?))
 }
 
 #[utoipa::path(get, path = "/api/v1/threat-models/{id}/revisions")]

@@ -49,6 +49,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         "threat.review",
         "risk.override",
         "control.verify",
+        "rule.publish",
         "report.generate",
         "analysis.run",
         "audit.read",
@@ -199,6 +200,54 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ("CAPEC", "CAPEC-151", "Identity Spoofing", None),
         ("CAPEC", "CAPEC-62", "Cross Site Request Forgery", None),
         ("CAPEC", "CAPEC-233", "Privilege Escalation", None),
+        (
+            "NIST",
+            "AC-2",
+            "Account Management",
+            Some("NIST SP 800-53 Rev. 5"),
+        ),
+        (
+            "NIST",
+            "AC-3",
+            "Access Enforcement",
+            Some("NIST SP 800-53 Rev. 5"),
+        ),
+        (
+            "NIST",
+            "SC-8",
+            "Transmission Confidentiality and Integrity",
+            Some("NIST SP 800-53 Rev. 5"),
+        ),
+        (
+            "NIST",
+            "AU-2",
+            "Event Logging",
+            Some("NIST SP 800-53 Rev. 5"),
+        ),
+        (
+            "ISO",
+            "A.5.15",
+            "Access control",
+            Some("ISO/IEC 27001:2022 Annex A"),
+        ),
+        (
+            "ISO",
+            "A.8.24",
+            "Use of cryptography",
+            Some("ISO/IEC 27001:2022 Annex A"),
+        ),
+        (
+            "ISO",
+            "A.8.15",
+            "Logging",
+            Some("ISO/IEC 27001:2022 Annex A"),
+        ),
+        (
+            "ISO",
+            "A.8.9",
+            "Configuration management",
+            Some("ISO/IEC 27001:2022 Annex A"),
+        ),
     ];
     for (scheme, key, name, description) in taxonomy {
         let id = format!(
@@ -313,6 +362,14 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .execute(pool)
         .await?;
     }
+
+    sqlx::query(
+        "INSERT OR IGNORE INTO control_packs (id, organization_id, pack_id, version, name, status, immutable, created_at)
+         VALUES ('cpack-core', NULL, 'core', '1.0.0', 'Core control pack', 'published', 1, ?)",
+    )
+    .bind(&ts)
+    .execute(pool)
+    .await?;
 
     let controls = [
         (

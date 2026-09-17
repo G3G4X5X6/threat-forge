@@ -49,8 +49,10 @@ Analyze selects embedded rule packs from the threat model `profile` (modeling ki
 
 `stride.spoofing-unauthenticated-mesh` belongs to the microservice pack even though its id starts with `stride.`. Analysis runs and candidates record the selected packs as `rule_pack_version` (for example `core@1.0.0+stride@1.0.0`).
 
+Organization-published rule versions (`POST /rule-versions` then `POST /rule-versions/{id}/publish`) are merged into Analyze in addition to the profile packs; the pack version string gains `+org@published`.
+
 ## Lifecycle
-Draft → Testing → Review → Published → Deprecated → Archived. Published versions are immutable.
+Draft → Published (v1). Published versions are immutable. `rule.publish` permission is required to publish.
 
 ## Tests
 Positive, negative and regression tests. Simulation is read-only.

@@ -5,6 +5,7 @@ export type AuthUser = {
   display_name: string;
   role: string;
   permissions: string[];
+  email_verified: boolean;
 };
 
 export class ApiError extends Error {
@@ -84,7 +85,26 @@ export const client = {
   setup: (body: object) => api<{ token: string; user: AuthUser }>("/setup", { method: "POST", body: JSON.stringify(body) }),
   login: (body: object) => api<{ token: string; user: AuthUser }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
   logout: () => api<void>("/auth/logout", { method: "POST" }),
+  logoutAll: () => api<void>("/auth/logout-all", { method: "POST" }),
   me: () => api<AuthUser>("/auth/me"),
+  changePassword: (body: { current_password: string; new_password: string }) =>
+    api<void>("/auth/change-password", { method: "POST", body: JSON.stringify(body) }),
+  requestPasswordReset: (email: string) =>
+    api<{ ok: boolean; token?: string; expires_at?: string }>("/auth/password-reset/request", {
+      method: "POST",
+      body: JSON.stringify({ email }),
+    }),
+  confirmPasswordReset: (body: { token: string; new_password: string }) =>
+    api<void>("/auth/password-reset/confirm", { method: "POST", body: JSON.stringify(body) }),
+  requestEmailVerification: () =>
+    api<{ token: string; expires_at: string }>("/auth/email-verification/request", {
+      method: "POST",
+    }),
+  confirmEmailVerification: (token: string) =>
+    api<void>("/auth/email-verification/confirm", {
+      method: "POST",
+      body: JSON.stringify({ token }),
+    }),
   projects: () => api<Array<Record<string, unknown>>>("/projects"),
   createProject: (body: object) => api<Record<string, string>>("/projects", { method: "POST", body: JSON.stringify(body) }),
   patchProject: (id: string, body: { name?: string; description?: string }) =>
@@ -246,6 +266,34 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ kind, format }),
     }),
+  reportTemplates: () => api<Array<Record<string, unknown>>>("/report-templates"),
+  upsertReportTemplate: (
+    kind: string,
+    format: string,
+    body: { name?: string; body: string },
+  ) =>
+    api<Record<string, unknown>>(`/report-templates/${encodeURIComponent(kind)}/${encodeURIComponent(format)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  deleteReportTemplate: (kind: string, format: string) =>
+    api<void>(
+      `/report-templates/${encodeURIComponent(kind)}/${encodeURIComponent(format)}`,
+      { method: "DELETE" },
+    ),
+  retentionPolicy: () => api<Record<string, unknown>>("/retention-policy"),
+  updateRetentionPolicy: (body: {
+    audit_routine_days?: number;
+    reports_days?: number;
+    jobs_days?: number;
+    analysis_runs_days?: number;
+  }) =>
+    api<Record<string, unknown>>("/retention-policy", {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  purgeRetention: () =>
+    api<Record<string, unknown>>("/retention-policy/purge", { method: "POST" }),
   importModel: (id: string, content: string) =>
     api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
   exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
@@ -253,6 +301,19 @@ export const client = {
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
+  comments: (modelId: string) =>
+    api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/comments`),
+  createComment: (
+    modelId: string,
+    body: { body: string; related_type?: string; related_id?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/comments`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteComment: (id: string) => api<void>(`/comments/${id}`, { method: "DELETE" }),
+  activity: (modelId: string) =>
+    api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/activity`),
   dashboard: () =>
     api<{
       projects: number;
@@ -300,11 +361,30 @@ export const client = {
       body: JSON.stringify(body),
     }),
   libraries: () => api<Array<Record<string, unknown>>>("/libraries"),
+  createLibrary: (body: {
+    library_id: string;
+    name: string;
+    description?: string;
+    severity?: string;
+    stride?: string;
+    taxonomy?: Array<{ scheme: string; key: string }>;
+    project_id?: string;
+  }) =>
+    api<Record<string, unknown>>("/libraries", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   controlCatalog: () => api<Array<Record<string, unknown>>>("/control-catalog"),
+  controlPacks: () => api<Array<Record<string, unknown>>>("/control-packs"),
   taxonomy: (scheme?: string) =>
     api<Array<Record<string, unknown>>>(
       `/taxonomy${scheme ? `?scheme=${encodeURIComponent(scheme)}` : ""}`,
     ),
+  createTaxonomy: (body: { key: string; name: string; description?: string }) =>
+    api<Record<string, unknown>>("/taxonomy", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   search: (q: string) =>
     api<{ query: string; hits: Array<Record<string, unknown>> }>(
       `/search?q=${encodeURIComponent(q)}`,
@@ -330,6 +410,22 @@ export const client = {
     api<Record<string, unknown>>("/roles", { method: "POST", body: JSON.stringify(body) }),
   plugins: () => api<Array<Record<string, unknown>>>("/plugins"),
   rulePacks: () => api<Array<Record<string, unknown>>>("/rule-packs"),
+  ruleVersions: (packId?: string) =>
+    api<Array<Record<string, unknown>>>(
+      `/rule-versions${packId ? `?pack_id=${encodeURIComponent(packId)}` : ""}`,
+    ),
+  createRuleVersion: (body: object) =>
+    api<Record<string, unknown>>("/rule-versions", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  publishRuleVersion: (id: string) =>
+    api<Record<string, unknown>>(`/rule-versions/${id}/publish`, { method: "POST" }),
+  renameOrganization: (name: string) =>
+    api<Record<string, unknown>>("/organization", {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
   riskModels: () => api<Array<Record<string, unknown>>>("/risk-models"),
   createRiskModel: (body: object) =>
     api<Record<string, unknown>>("/risk-models", { method: "POST", body: JSON.stringify(body) }),

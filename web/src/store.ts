@@ -16,6 +16,7 @@ export type WorkspaceTab =
   | "evidence"
   | "libraries"
   | "reports"
+  | "activity"
   | "audit";
 
 export type PaletteCommand = { id: string; label: string; hint?: string; run: () => void };

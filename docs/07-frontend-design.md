@@ -17,10 +17,10 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Libraries
 - Rule Packs
 - Analysis Runs
-- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, print CSS for PDF). Organization template editing and native PDF remain deferred.
-- Administration includes a Rule Packs catalog (filterable published versions), a Taxonomy catalog (STRIDE/CWE/CAPEC/OWASP), and plugin capability listing.
+- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, print CSS for PDF). Administration can override organization report templates; native PDF remains deferred.
+- Administration includes a Rule Packs catalog (filterable published versions), Rule Versions (draft + publish), a Taxonomy catalog (STRIDE/CWE/CAPEC/OWASP/NIST/ISO + Custom), Control Packs, report template overrides, and plugin capability listing.
 - Audit
-- Command Palette (`Ctrl/Cmd+K`) jumps to views and searches projects, models, threats, findings, and library items via `GET /search?q=`.
+- Activity (`/models/:id` Activity tab) posts and lists model comments and merges model-scoped audit events for collaboration without real-time co-editing.
 
 ## Canvas
 - Node/edge model is projected from domain state.
@@ -69,4 +69,4 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical server domain data in local stores.
 
 ## UX
-Security-engineer-first, dense tables, keyboard navigation, filter/search everywhere, explainability panels and evidence-first detail views.
+Security-engineer-first, dense tables, keyboard navigation, filter/search everywhere, explainability panels and evidence-first detail views. Account menu supports change password, local email verification, and sign-out-all; the login page includes password reset (local one-time token).

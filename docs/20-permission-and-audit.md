@@ -2,7 +2,9 @@
 
 ## RBAC
 Fixed built-in roles plus custom roles. Fine-grained permissions such as:
-project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, rule.publish, report.generate, admin.*
+project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
+
+`rule.publish` gates `POST /rule-versions/{id}/publish` (draft → published). Draft rule versions are created with `POST /rule-versions` (admin). Published versions are treated as immutable.
 
 ## Scope
 Organization roles can be overridden at Project membership level.
@@ -14,6 +16,9 @@ Authorization checks (`on_project`) accept either the caller’s organization pe
 Immutable AuditEvent includes actor, organization, resource type/id, action, timestamp, IP, user agent, before/after, request ID and metadata.
 
 ## Retention
-Critical security events retained long-term; routine events follow organization policy.
+Critical security events retained long-term; routine events follow organization policy configured at `GET/PUT /api/v1/retention-policy` (admin). `POST /api/v1/retention-policy/purge` deletes aged routine audit events, reports, jobs, and analysis runs for the organization.
 
-Critical examples: permission changes, risk overrides/acceptance, model publish/lock, rule publish, control verification, token lifecycle.
+Critical examples: permission/token/user lifecycle, risk overrides/acceptance, model lock/transition, control verification, password/email auth events, retention changes.
+Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical.
+
+Defaults: routine audit 365d, reports 365d, jobs 90d, analysis runs 365d (1–3650 allowed).
