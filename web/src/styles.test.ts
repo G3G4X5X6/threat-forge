@@ -86,4 +86,8 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.menu-sep/);
     expect(css).toMatch(/\.canvas-context-menu[\s\S]*?\.menu-sep/);
   });
+
+  it("pins the context-menu anchor at fixed screen coordinates", () => {
+    expect(css).toMatch(/\.canvas-context-menu-anchor\s*\{[^}]*position:\s*fixed/);
+  });
 });

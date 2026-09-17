@@ -1157,6 +1157,16 @@ select:disabled {
   background: rgba(29, 88, 92, 0.08);
   outline: none;
 }
+.canvas-context-menu-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  pointer-events: none;
+  opacity: 0;
+}
 .canvas-desk .menu-sep,
 .canvas-context-menu .menu-sep {
   height: 1px;

@@ -16,7 +16,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
@@ -128,11 +128,18 @@ function CanvasInner({
   archRef.current = arch.data;
   const dragStart = useRef<{ id: string; x: number; y: number; members: Node[] } | null>(null);
   const panePointRef = useRef<{ x: number; y: number } | null>(null);
-  const allowPaneMenuRef = useRef(false);
   const [paneMenuOpen, setPaneMenuOpen] = useState(false);
+  /** Screen-space anchor so controlled ContextMenu opens at the pointer. */
+  const [paneMenuAnchor, setPaneMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+  const paneMenuPendingRef = useRef(false);
   useEffect(() => {
     setKitId(kitFromProfile(profile));
   }, [profile]);
+  useLayoutEffect(() => {
+    if (!paneMenuAnchor || !paneMenuPendingRef.current) return;
+    paneMenuPendingRef.current = false;
+    setPaneMenuOpen(true);
+  }, [paneMenuAnchor]);
   const selectKit = (id: ModelingKitId) => {
     setKitId(id);
     onKitChange?.(id);
@@ -582,126 +589,125 @@ function CanvasInner({
           <ContextMenu.Root
             open={paneMenuOpen}
             onOpenChange={(open) => {
-              if (open) {
-                if (!allowPaneMenuRef.current) return;
-                allowPaneMenuRef.current = false;
-                setPaneMenuOpen(true);
-                return;
-              }
-              setPaneMenuOpen(false);
+              setPaneMenuOpen(open);
+              if (!open) setPaneMenuAnchor(null);
             }}
           >
-            <ContextMenu.Trigger asChild>
-              <div className="canvas-wrap" data-tool={tool}>
-            <ReactFlow
-            nodes={nodes}
-            edges={edges}
-            onNodesChange={(changes) => {
-              onNodesChange(changes);
-              if (changes.some((change) => change.type === "dimensions" && change.resizing === false)) {
-                persistView();
-              }
-            }}
-            onEdgesChange={onEdgesChange}
-            onConnect={onConnect}
-            onNodeClick={onNodeClick}
-            isValidConnection={(conn) => {
-              const current = getNodes();
-              const source = current.find((n) => n.id === conn.source);
-              const target = current.find((n) => n.id === conn.target);
-              return isElementPair(source?.type, target?.type) && conn.source !== conn.target;
-            }}
-            nodeTypes={nodeTypes}
-            edgeTypes={edgeTypes}
-            connectionMode={ConnectionMode.Loose}
-            snapToGrid
-            snapGrid={[GRID_SIZE, GRID_SIZE]}
-            onNodeDragStart={(_, node) => {
-              dragStart.current = { id: node.id, x: node.position.x, y: node.position.y, members: getNodes() };
-            }}
-            onNodeDrag={(_, node) => {
-              const start = dragStart.current;
-              if (!start || start.id !== node.id || node.type !== "boundary") return;
-              const dx = node.position.x - start.x;
-              const dy = node.position.y - start.y;
-              const memberships = membershipsFromGeometry(
-                start.members.filter((n) => n.type === "element").map(graphNodeRect),
-                start.members.filter((n) => n.type === "boundary").map(graphNodeRect),
-              );
-              const moved = applyBoundaryDelta(
-                start.members.filter((n) => n.type === "element").map((n) => ({ id: n.id, x: n.position.x, y: n.position.y })),
-                memberships,
-                node.id,
-                dx,
-                dy,
-              );
-              const byId = new Map(moved.map((el) => [el.id, el]));
-              setNodes((nds) =>
-                nds.map((n) => {
-                  const next = byId.get(n.id);
-                  return next ? { ...n, position: { x: next.x, y: next.y } } : n;
-                }),
-              );
-            }}
-            onNodeDragStop={() => persistView()}
-            onSelectionChange={onSelectionChange}
-            onPaneClick={() => {
-              setSelected(null);
-              setFocusIds([]);
-              setConnectFrom(null);
-              setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
-              setEdges((eds) => eds.map((e) => ({ ...e, selected: false })));
-            }}
-            onPaneContextMenu={(event) => {
-              event.preventDefault();
-              const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
-              panePointRef.current = snapFlowPoint(p.x, p.y);
-              allowPaneMenuRef.current = true;
-              setPaneMenuOpen(true);
-            }}
-            onNodeContextMenu={(event) => {
-              event.stopPropagation();
-            }}
-            onEdgeContextMenu={(event) => {
-              event.stopPropagation();
-            }}
-            onNodesDelete={(deleted) => {
-              const ids = new Set(deleted.map((n) => n.id));
-              persist(
-                getNodes().filter((n) => !ids.has(n.id)),
-                getEdges().filter((e) => !ids.has(e.source) && !ids.has(e.target)),
-              );
-              setSelected(null);
-            }}
-            onEdgesDelete={(deleted) => {
-              const ids = new Set(deleted.map((e) => e.id));
-              persist(
-                getNodes(),
-                getEdges().filter((e) => !ids.has(e.id)),
-              );
-              setSelected(null);
-            }}
-            deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
-            selectionOnDrag={tool === "select"}
-            panOnDrag={tool === "pan" ? [0, 1] : [1]}
-            multiSelectionKeyCode="Shift"
-            nodesDraggable={!locked && tool !== "connect"}
-            nodesConnectable={!locked && tool === "connect"}
-            elementsSelectable
-            fitView
-            proOptions={{ hideAttribution: true }}
-          >
-            <Controls />
-            <MiniMap
-              pannable
-              zoomable
-              nodeColor={(node) => (node.type === "boundary" ? "#1d585c" : "#141c2b")}
-              maskColor="rgba(247, 243, 234, 0.72)"
-            />
-            <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
-          </ReactFlow>
-              </div>
-            </ContextMenu.Trigger>
+            {paneMenuAnchor ? (
+              <ContextMenu.Trigger asChild>
+                <span
+                  aria-hidden
+                  className="canvas-context-menu-anchor"
+                  style={{ left: paneMenuAnchor.x, top: paneMenuAnchor.y }}
+                />
+              </ContextMenu.Trigger>
+            ) : null}
+            <div className="canvas-wrap" data-tool={tool}>
+              <ReactFlow
+                nodes={nodes}
+                edges={edges}
+                onNodesChange={(changes) => {
+                  onNodesChange(changes);
+                  if (changes.some((change) => change.type === "dimensions" && change.resizing === false)) {
+                    persistView();
+                  }
+                }}
+                onEdgesChange={onEdgesChange}
+                onConnect={onConnect}
+                onNodeClick={onNodeClick}
+                isValidConnection={(conn) => {
+                  const current = getNodes();
+                  const source = current.find((n) => n.id === conn.source);
+                  const target = current.find((n) => n.id === conn.target);
+                  return isElementPair(source?.type, target?.type) && conn.source !== conn.target;
+                }}
+                nodeTypes={nodeTypes}
+                edgeTypes={edgeTypes}
+                connectionMode={ConnectionMode.Loose}
+                snapToGrid
+                snapGrid={[GRID_SIZE, GRID_SIZE]}
+                onNodeDragStart={(_, node) => {
+                  dragStart.current = { id: node.id, x: node.position.x, y: node.position.y, members: getNodes() };
+                }}
+                onNodeDrag={(_, node) => {
+                  const start = dragStart.current;
+                  if (!start || start.id !== node.id || node.type !== "boundary") return;
+                  const dx = node.position.x - start.x;
+                  const dy = node.position.y - start.y;
+                  const memberships = membershipsFromGeometry(
+                    start.members.filter((n) => n.type === "element").map(graphNodeRect),
+                    start.members.filter((n) => n.type === "boundary").map(graphNodeRect),
+                  );
+                  const moved = applyBoundaryDelta(
+                    start.members
+                      .filter((n) => n.type === "element")
+                      .map((n) => ({ id: n.id, x: n.position.x, y: n.position.y })),
+                    memberships,
+                    node.id,
+                    dx,
+                    dy,
+                  );
+                  const byId = new Map(moved.map((el) => [el.id, el]));
+                  setNodes((nds) =>
+                    nds.map((n) => {
+                      const next = byId.get(n.id);
+                      return next ? { ...n, position: { x: next.x, y: next.y } } : n;
+                    }),
+                  );
+                }}
+                onNodeDragStop={() => persistView()}
+                onSelectionChange={onSelectionChange}
+                onPaneClick={() => {
+                  setSelected(null);
+                  setFocusIds([]);
+                  setConnectFrom(null);
+                  setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
+                  setEdges((eds) => eds.map((e) => ({ ...e, selected: false })));
+                }}
+                onPaneContextMenu={(event) => {
+                  event.preventDefault();
+                  const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+                  panePointRef.current = snapFlowPoint(p.x, p.y);
+                  paneMenuPendingRef.current = true;
+                  setPaneMenuOpen(false);
+                  setPaneMenuAnchor({ x: event.clientX, y: event.clientY });
+                }}
+                onNodesDelete={(deleted) => {
+                  const ids = new Set(deleted.map((n) => n.id));
+                  persist(
+                    getNodes().filter((n) => !ids.has(n.id)),
+                    getEdges().filter((e) => !ids.has(e.source) && !ids.has(e.target)),
+                  );
+                  setSelected(null);
+                }}
+                onEdgesDelete={(deleted) => {
+                  const ids = new Set(deleted.map((e) => e.id));
+                  persist(
+                    getNodes(),
+                    getEdges().filter((e) => !ids.has(e.id)),
+                  );
+                  setSelected(null);
+                }}
+                deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
+                selectionOnDrag={tool === "select"}
+                panOnDrag={tool === "pan" ? true : [1, 2]}
+                multiSelectionKeyCode="Shift"
+                nodesDraggable={!locked && tool !== "connect"}
+                nodesConnectable={!locked && tool === "connect"}
+                elementsSelectable
+                fitView
+                proOptions={{ hideAttribution: true }}
+              >
+                <Controls />
+                <MiniMap
+                  pannable
+                  zoomable
+                  nodeColor={(node) => (node.type === "boundary" ? "#1d585c" : "#141c2b")}
+                  maskColor="rgba(247, 243, 234, 0.72)"
+                />
+                <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
+              </ReactFlow>
+            </div>
             <ContextMenu.Portal>
               <ContextMenu.Content className="menu canvas-context-menu">
                 <ContextMenu.Label className="menu-meta">Add</ContextMenu.Label>
