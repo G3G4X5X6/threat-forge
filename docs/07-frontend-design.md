@@ -45,7 +45,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Validation issues paint onto the subject in the issue path.
 - Select, connect, and pan tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
 - Cloud Cluster stamps nest inside the smallest VPC that can hold them; selected-zone stamps land inside that trust boundary; later stamps offset so they do not share the same origin.
-- Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services. The selected kit is stored as the threat model profile and restored when the canvas opens.
+- Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services. The selected kit is stored as the threat model profile and restored when the canvas opens. SDL also stamps a line-shaped Trust boundary — a dashed divider that stretches with the node and bends with the same smooth cubic as data flows (double-click or drag a ghost handle to add a point; drag a bend onto an endpoint or double-click it to remove). The name is off the sheet by default; the inspector can show it on the line. Line boundaries do not wrap members; a flow is marked crossing when its path intersects the polyline.
 - The palette lists the rule packs the current kit will run on Analyze (same mapping as the backend profile selector).
 - Each kit states its modeling method on the palette (SDL walks STRIDE per process; Cloud flags public data and privileged pods).
 - Review shows candidate evidence plus an explanation of evaluated rule conditions and the recorded rule pack version.

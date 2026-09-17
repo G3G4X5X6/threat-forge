@@ -9,6 +9,7 @@ export type Rect = {
   y: number;
   width: number;
   height: number;
+  shape?: "box" | "line";
 };
 
 export type Membership = { boundary_id: string; element_id: string };
@@ -24,6 +25,103 @@ const SEVERITY_RANK: Record<string, number> = {
   low: 1,
   info: 0,
 };
+
+export function defaultLineBoundaryPoints(): FlowWaypoint[] {
+  return [
+    { x: 0, y: 0.5 },
+    { x: 1, y: 0.5 },
+  ];
+}
+
+export function clampUnit(n: number): number {
+  if (!Number.isFinite(n)) return 0.5;
+  return Math.max(0, Math.min(1, n));
+}
+
+export function normalizeLinePoints(value: unknown): FlowWaypoint[] {
+  if (!Array.isArray(value)) return defaultLineBoundaryPoints();
+  const points: FlowWaypoint[] = [];
+  for (const row of value) {
+    if (!row || typeof row !== "object") continue;
+    const x = Number((row as { x?: unknown }).x);
+    const y = Number((row as { y?: unknown }).y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    points.push({ x: clampUnit(x), y: clampUnit(y) });
+  }
+  return points.length >= 2 ? points : defaultLineBoundaryPoints();
+}
+
+export function linePointsToSheet(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  points: FlowWaypoint[],
+): FlowWaypoint[] {
+  return points.map((point) => ({
+    x: rect.x + point.x * rect.width,
+    y: rect.y + point.y * rect.height,
+  }));
+}
+
+export function sheetPointToLine(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  point: FlowWaypoint,
+): FlowWaypoint {
+  return {
+    x: rect.width === 0 ? 0.5 : clampUnit((point.x - rect.x) / rect.width),
+    y: rect.height === 0 ? 0.5 : clampUnit((point.y - rect.y) / rect.height),
+  };
+}
+
+function segmentsIntersect(a: FlowWaypoint, b: FlowWaypoint, c: FlowWaypoint, d: FlowWaypoint): boolean {
+  const orient = (p: FlowWaypoint, q: FlowWaypoint, r: FlowWaypoint) =>
+    (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y);
+  const onSeg = (p: FlowWaypoint, q: FlowWaypoint, r: FlowWaypoint) =>
+    Math.min(p.x, q.x) <= r.x &&
+    r.x <= Math.max(p.x, q.x) &&
+    Math.min(p.y, q.y) <= r.y &&
+    r.y <= Math.max(p.y, q.y);
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  if (o1 === 0 && onSeg(a, b, c)) return true;
+  if (o2 === 0 && onSeg(a, b, d)) return true;
+  if (o3 === 0 && onSeg(c, d, a)) return true;
+  if (o4 === 0 && onSeg(c, d, b)) return true;
+  return (o1 > 0) !== (o2 > 0) && (o3 > 0) !== (o4 > 0);
+}
+
+export function polylineIntersectsSegment(
+  points: FlowWaypoint[],
+  from: FlowWaypoint,
+  to: FlowWaypoint,
+): boolean {
+  for (let i = 0; i < points.length - 1; i++) {
+    if (segmentsIntersect(points[i]!, points[i + 1]!, from, to)) return true;
+  }
+  return false;
+}
+
+export function pointOnBoundaryPolyline(
+  points: FlowWaypoint[],
+  x: number,
+  y: number,
+  thickness = 12,
+): boolean {
+  if (points.length < 2) return false;
+  const r2 = thickness * thickness;
+  const p = { x, y };
+  for (let i = 0; i < points.length - 1; i++) {
+    if (distToSegment(p, points[i]!, points[i + 1]!) <= r2) return true;
+  }
+  return false;
+}
+
+export function isLineBoundary(value: { shape?: string; properties_json?: string } | null | undefined): boolean {
+  if (!value) return false;
+  if (value.shape === "line") return true;
+  if (!value.properties_json) return false;
+  return parseJsonObject(value.properties_json).shape === "line";
+}
 
 export function containsPoint(rect: Rect, x: number, y: number): boolean {
   return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
@@ -117,6 +215,20 @@ export function smoothFlowPath(points: FlowWaypoint[]): { path: string; label: F
   return { path, label: polylineLabelPoint(points) };
 }
 
+/** Map unit-space line-boundary points into the node box and draw the same cubic as data flows. */
+export function lineBoundaryPath(
+  unitPoints: FlowWaypoint[],
+  size: { width: number; height: number },
+): string {
+  const width = size.width > 0 ? size.width : 1;
+  const height = size.height > 0 ? size.height : 1;
+  const local = normalizeLinePoints(unitPoints).map((point) => ({
+    x: point.x * width,
+    y: point.y * height,
+  }));
+  return smoothFlowPath(local).path;
+}
+
 function dist2(a: FlowWaypoint, b: FlowWaypoint): number {
   const dx = a.x - b.x;
   const dy = a.y - b.y;
@@ -159,6 +271,29 @@ export function shouldRemoveWaypoint(
   return dist2(point, source) <= r2 || dist2(point, target) <= r2;
 }
 
+export function removeLineBoundaryVertex(points: FlowWaypoint[], index: number): FlowWaypoint[] {
+  const chain = normalizeLinePoints(points);
+  if (index <= 0 || index >= chain.length - 1 || chain.length <= 2) return chain;
+  return normalizeLinePoints(chain.filter((_, i) => i !== index));
+}
+
+export function dropLineBoundaryPoint(
+  points: FlowWaypoint[],
+  index: number,
+  dropped: FlowWaypoint,
+  size: { width: number; height: number },
+): FlowWaypoint[] {
+  const chain = normalizeLinePoints(points);
+  if (index < 0 || index >= chain.length) return chain;
+  const next = chain.map((point, i) => (i === index ? { x: clampUnit(dropped.x), y: clampUnit(dropped.y) } : point));
+  if (index === 0 || index === next.length - 1 || next.length <= 2) return normalizeLinePoints(next);
+  const local = { x: 0, y: 0, width: size.width > 0 ? size.width : 1, height: size.height > 0 ? size.height : 1 };
+  const sheet = linePointsToSheet(local, next);
+  const droppedSheet = sheet[index]!;
+  const nearOther = sheet.some((point, i) => i !== index && shouldRemoveWaypoint(droppedSheet, point, point));
+  return nearOther ? removeLineBoundaryVertex(next, index) : normalizeLinePoints(next);
+}
+
 /** True when (x, y) sits on the hollow ring of a trust boundary (for hit-testing). */
 export function pointOnBoundaryRing(
   rect: Pick<Rect, "x" | "y" | "width" | "height">,
@@ -184,6 +319,7 @@ export function membershipsFromGeometry(elements: Rect[], boundaries: Rect[]): M
   for (const el of elements) {
     const { x, y } = centerOf(el);
     for (const boundary of boundaries) {
+      if (boundary.shape === "line") continue;
       if (containsPoint(boundary, x, y)) {
         memberships.push({ boundary_id: boundary.id, element_id: el.id });
       }
@@ -226,10 +362,22 @@ export type ProjectedBoundary = {
   position_y: number;
   width: number;
   height: number;
+  properties_json: string;
 };
 
 export function projectBoundaries(
-  graph: Array<{ id: string; name: string; x: number; y: number; width: number; height: number }>,
+  graph: Array<{
+    id: string;
+    name: string;
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    shape?: "box" | "line";
+    points?: FlowWaypoint[];
+    show_label?: boolean;
+    properties_json?: string;
+  }>,
   current: Array<{
     id: string;
     name: string;
@@ -240,6 +388,7 @@ export function projectBoundaries(
     height?: number;
     x?: number;
     y?: number;
+    properties_json?: string;
   }>,
   options?: { allowEmpty?: boolean },
 ): ProjectedBoundary[] {
@@ -253,6 +402,7 @@ export function projectBoundaries(
       position_y: boundary.position_y ?? boundary.y ?? 0,
       width: boundary.width ?? 480,
       height: boundary.height ?? 280,
+      properties_json: boundary.properties_json ?? "{}",
     }));
   }
   const rects = graph.map((zone) => ({
@@ -261,18 +411,35 @@ export function projectBoundaries(
     y: zone.y,
     width: zone.width,
     height: zone.height,
+    shape: zone.shape,
   }));
+  const parentPool = rects.filter((rect) => rect.shape !== "line");
   return graph.map((zone) => {
     const prev = current.find((boundary) => boundary.id === zone.id);
-    const rect = { id: zone.id, x: zone.x, y: zone.y, width: zone.width, height: zone.height };
+    const rect = { id: zone.id, x: zone.x, y: zone.y, width: zone.width, height: zone.height, shape: zone.shape };
+    const prevProps = parseJsonObject(prev?.properties_json ?? zone.properties_json ?? "{}");
+    const line = zone.shape === "line" || prevProps.shape === "line";
+    const properties = line
+      ? {
+          ...prevProps,
+          shape: "line",
+          points: normalizeLinePoints(zone.points ?? prevProps.points),
+        }
+      : prevProps;
+    if (line) {
+      const showLabel = zone.show_label ?? prevProps.show_label === true;
+      if (showLabel) properties.show_label = true;
+      else delete properties.show_label;
+    }
     return {
       id: zone.id,
       name: zone.name || prev?.name || "Trust boundary",
-      parent_id: nestedParentId(rect, rects),
+      parent_id: nestedParentId(rect, parentPool),
       position_x: zone.x,
       position_y: zone.y,
       width: zone.width,
       height: zone.height,
+      properties_json: JSON.stringify(properties),
     };
   });
 }
@@ -990,7 +1157,7 @@ function protocolFor(sourceType?: string, targetType?: string): string {
 export type ModelingKitId = "sdl" | "web-api" | "cloud" | "microservice";
 
 export type Stamp = { type: string; label: string };
-export type ZoneStamp = { label: string; width: number; height: number };
+export type ZoneStamp = { label: string; width: number; height: number; shape?: "box" | "line" };
 
 export type ModelingKit = {
   id: ModelingKitId;
@@ -1012,7 +1179,10 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
       { type: "process", label: "Process" },
       { type: "data_store", label: "Store" },
     ],
-    zones: [{ label: "Trust boundary", width: 480, height: 280 }],
+    zones: [
+      { label: "Trust boundary", width: 480, height: 280 },
+      { label: "Trust boundary", width: 520, height: 120, shape: "line" },
+    ],
   },
   "web-api": {
     id: "web-api",
@@ -1115,6 +1285,7 @@ export function applyLayout<
       position_y: number;
       width: number;
       height: number;
+      properties_json?: string;
     }>;
     memberships: Membership[];
   },
@@ -1134,9 +1305,8 @@ export function applyLayout<
     }),
     boundaries: arch.boundaries.map((boundary) => {
       const next = bPos.get(boundary.id);
-      return next
-        ? { ...boundary, position_x: next.x, position_y: next.y, width: next.width, height: next.height }
-        : boundary;
+      if (!next || isLineBoundary(boundary)) return boundary;
+      return { ...boundary, position_x: next.x, position_y: next.y, width: next.width, height: next.height };
     }),
   };
 }
@@ -1165,7 +1335,13 @@ export type GraphNode = {
   id: string;
   type?: string;
   position: { x: number; y: number };
-  data?: { label?: string; type?: string };
+  data?: {
+    label?: string;
+    type?: string;
+    shape?: "box" | "line";
+    points?: FlowWaypoint[];
+    show_label?: boolean;
+  };
   style?: { width?: number | string; height?: number | string };
   measured?: { width?: number; height?: number };
 };
@@ -1278,6 +1454,8 @@ export function architectureFromGraph(
     .map((n) => {
       const rect = graphNodeRect(n);
       const snapped = snapPoint(n.position.x, n.position.y);
+      const prev = current.boundaries.find((b) => b.id === n.id);
+      const shape = n.data?.shape ?? (isLineBoundary(prev) ? "line" : undefined);
       return {
         id: n.id,
         name: String(n.data?.label ?? ""),
@@ -1285,6 +1463,10 @@ export function architectureFromGraph(
         y: snapped.y,
         width: rect.width,
         height: rect.height,
+        shape,
+        points: n.data?.points,
+        show_label: n.data?.show_label,
+        properties_json: prev?.properties_json,
       };
     });
   const boundaries =
@@ -1297,14 +1479,33 @@ export function architectureFromGraph(
     y: b.position_y,
     width: b.width,
     height: b.height,
+    shape: isLineBoundary(b) ? ("line" as const) : undefined,
   }));
   const memberships = membershipsFromGeometry(
     elements.map((el) => ({ id: el.id, x: el.position_x, y: el.position_y, width: el.width, height: el.height })),
     boundaryRects,
   );
+  const linePolylines = boundaries
+    .filter((b) => isLineBoundary(b))
+    .map((b) =>
+      linePointsToSheet(
+        { x: b.position_x, y: b.position_y, width: b.width, height: b.height },
+        normalizeLinePoints(parseJsonObject(b.properties_json ?? "{}").points),
+      ),
+    );
+  const elementCenter = (id: string) => {
+    const el = elements.find((item) => item.id === id);
+    if (!el) return null;
+    return { x: el.position_x + el.width / 2, y: el.position_y + el.height / 2 };
+  };
   const markCrossing = (flow: Architecture["flows"][number]) => {
     const properties = parseJsonObject(flow.properties_json);
-    properties.crosses_trust_boundary = flowCrossesTrustBoundary(flow.source_id, flow.target_id, memberships);
+    const source = elementCenter(flow.source_id);
+    const target = elementCenter(flow.target_id);
+    const crossesLine =
+      Boolean(source && target) && linePolylines.some((points) => polylineIntersectsSegment(points, source!, target!));
+    properties.crosses_trust_boundary =
+      flowCrossesTrustBoundary(flow.source_id, flow.target_id, memberships) || crossesLine;
     return { ...flow, properties_json: JSON.stringify(properties) };
   };
   const flows = (

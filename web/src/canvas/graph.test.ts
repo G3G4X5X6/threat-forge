@@ -46,7 +46,14 @@ import {
   polylineLabelPoint,
   insertWaypoint,
   shouldRemoveWaypoint,
+  removeLineBoundaryVertex,
+  dropLineBoundaryPoint,
   smoothFlowPath,
+  defaultLineBoundaryPoints,
+  lineBoundaryPath,
+  linePointsToSheet,
+  polylineIntersectsSegment,
+  pointOnBoundaryPolyline,
 } from "./graph";
 
 const production = { id: "prod", x: 220, y: 48, width: 520, height: 280 };
@@ -137,6 +144,130 @@ describe("canvas architecture projection", () => {
     const write = toWrite(arch);
     expect(write.elements[0]?.boundary_ids).toEqual(["prod"]);
     expect(write.boundaries[0]?.member_ids).toEqual(["api"]);
+  });
+
+  it("persists a line trust boundary polyline and marks flows that cross it", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "actor",
+          type: "element",
+          position: { x: 40, y: 40 },
+          data: { label: "Actor", type: "external_entity" },
+        },
+        {
+          id: "process",
+          type: "element",
+          position: { x: 40, y: 280 },
+          data: { label: "Process", type: "process" },
+        },
+        {
+          id: "tb",
+          type: "boundary",
+          position: { x: 20, y: 140 },
+          data: {
+            label: "Trust boundary",
+            shape: "line",
+            points: [
+              { x: 0, y: 0.5 },
+              { x: 1, y: 0.5 },
+            ],
+          },
+          style: { width: 520, height: 120 },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "actor",
+          target: "process",
+          label: "HTTPS",
+          data: { authentication_json: '{"required":false}', encryption_json: '{"enabled":true}' },
+        },
+      ],
+      current,
+    );
+    expect(next.memberships).toEqual([]);
+    expect(JSON.parse(next.boundaries[0]!.properties_json)).toMatchObject({
+      shape: "line",
+      points: [
+        { x: 0, y: 0.5 },
+        { x: 1, y: 0.5 },
+      ],
+    });
+    expect(JSON.parse(next.flows[0]!.properties_json).crosses_trust_boundary).toBe(true);
+    const write = toWrite(next);
+    expect(write.boundaries[0]?.properties).toMatchObject({ shape: "line" });
+  });
+
+  it("persists an optional on-line name for a line trust boundary", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const hidden = architectureFromGraph(
+      [
+        {
+          id: "tb",
+          type: "boundary",
+          position: { x: 20, y: 140 },
+          data: {
+            label: "Corp",
+            shape: "line",
+            points: [
+              { x: 0, y: 0.5 },
+              { x: 1, y: 0.5 },
+            ],
+          },
+          style: { width: 520, height: 120 },
+        },
+      ],
+      [],
+      current,
+    );
+    expect(JSON.parse(hidden.boundaries[0]!.properties_json).show_label).toBeUndefined();
+    const shown = architectureFromGraph(
+      [
+        {
+          id: "tb",
+          type: "boundary",
+          position: { x: 20, y: 140 },
+          data: {
+            label: "Corp",
+            shape: "line",
+            show_label: true,
+            points: [
+              { x: 0, y: 0.5 },
+              { x: 1, y: 0.5 },
+            ],
+          },
+          style: { width: 520, height: 120 },
+        },
+      ],
+      [],
+      hidden,
+    );
+    expect(JSON.parse(shown.boundaries[0]!.properties_json).show_label).toBe(true);
+    const cleared = architectureFromGraph(
+      [
+        {
+          id: "tb",
+          type: "boundary",
+          position: { x: 20, y: 140 },
+          data: {
+            label: "Corp",
+            shape: "line",
+            show_label: false,
+            points: [
+              { x: 0, y: 0.5 },
+              { x: 1, y: 0.5 },
+            ],
+          },
+          style: { width: 520, height: 120 },
+        },
+      ],
+      [],
+      shown,
+    );
+    expect(JSON.parse(cleared.boundaries[0]!.properties_json).show_label).toBeUndefined();
   });
 
   it("keeps canonical trust zones when the graph projection has not mounted them yet", () => {
@@ -305,6 +436,11 @@ describe("canvas architecture projection", () => {
 
   it("exposes SDL, Web/API, Cloud, and Services stamp kits", () => {
     expect(kitOf("sdl").stamps.map((stamp) => stamp.type)).toEqual(["external_entity", "process", "data_store"]);
+    expect(kitOf("sdl").zones).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "Trust boundary", shape: "line", width: 520, height: 120 }),
+      ]),
+    );
     expect(kitOf("sdl").method).toMatch(/STRIDE/i);
     expect(kitOf("sdl").packs).toEqual(["core", "stride"]);
     expect(kitOf("web-api").stamps.map((stamp) => stamp.type)).toContain("api_endpoint");
@@ -660,6 +796,27 @@ describe("canvas architecture projection", () => {
     ]);
   });
 
+  it("removes an inner line-boundary vertex and drops one dragged onto an endpoint", () => {
+    const bent = [
+      { x: 0, y: 0.5 },
+      { x: 0.5, y: 0 },
+      { x: 1, y: 0.5 },
+    ];
+    const size = { width: 520, height: 120 };
+    expect(removeLineBoundaryVertex(bent, 1)).toEqual([
+      { x: 0, y: 0.5 },
+      { x: 1, y: 0.5 },
+    ]);
+    expect(removeLineBoundaryVertex(bent, 0)).toEqual(bent);
+    expect(removeLineBoundaryVertex(defaultLineBoundaryPoints(), 1)).toEqual(defaultLineBoundaryPoints());
+    expect(dropLineBoundaryPoint(bent, 1, { x: 0.02, y: 0.5 }, size)).toEqual([
+      { x: 0, y: 0.5 },
+      { x: 1, y: 0.5 },
+    ]);
+    expect(dropLineBoundaryPoint(bent, 1, { x: 0.5, y: 0 }, size)).toEqual(bent);
+    expect(dropLineBoundaryPoint(bent, 0, { x: 1, y: 0.5 }, size)).toHaveLength(3);
+  });
+
   it("places stamps and nested zones on the 20px grid", () => {
     const zone = { id: "mesh", x: 40, y: 40, width: 560, height: 320 };
     const stamp = placeStampInZone([zone], "mesh", { width: 180, height: 72 });
@@ -681,6 +838,56 @@ describe("canvas architecture projection", () => {
     expect(pointOnBoundaryRing(zone, 498, 200, 12)).toBe(true);
     expect(pointOnBoundaryRing(zone, 300, 200, 12)).toBe(false);
     expect(pointOnBoundaryRing(zone, 50, 50, 12)).toBe(false);
+  });
+
+  it("treats a line trust boundary as a stretchable divider, not a containing zone", () => {
+    const band = { id: "tb", x: 200, y: 80, width: 520, height: 120, shape: "line" as const };
+    expect(defaultLineBoundaryPoints()).toEqual([
+      { x: 0, y: 0.5 },
+      { x: 1, y: 0.5 },
+    ]);
+    expect(membershipsFromGeometry([api], [band])).toEqual([]);
+    const sheet = linePointsToSheet(band, [
+      { x: 0, y: 0.5 },
+      { x: 1, y: 0.5 },
+    ]);
+    expect(sheet).toEqual([
+      { x: 200, y: 140 },
+      { x: 720, y: 140 },
+    ]);
+    expect(pointOnBoundaryPolyline(sheet, 460, 140, 12)).toBe(true);
+    expect(pointOnBoundaryPolyline(sheet, 460, 200, 12)).toBe(false);
+    expect(polylineIntersectsSegment(sheet, { x: 460, y: 40 }, { x: 460, y: 240 })).toBe(true);
+    expect(polylineIntersectsSegment(sheet, { x: 460, y: 40 }, { x: 480, y: 60 })).toBe(false);
+  });
+
+  it("draws a line trust boundary with the same smooth cubic as a data flow", () => {
+    const size = { width: 520, height: 120 };
+    const bent = lineBoundaryPath(
+      [
+        { x: 0, y: 0.5 },
+        { x: 0.5, y: 0 },
+        { x: 1, y: 0.5 },
+      ],
+      size,
+    );
+    const expected = smoothFlowPath([
+      { x: 0, y: 60 },
+      { x: 260, y: 0 },
+      { x: 520, y: 60 },
+    ]).path;
+    expect(bent).toBe(expected);
+    expect(bent).toContain(" C ");
+    expect(bent).not.toMatch(/ L /);
+    expect(
+      lineBoundaryPath(
+        [
+          { x: 0, y: 0.5 },
+          { x: 1, y: 0.5 },
+        ],
+        size,
+      ),
+    ).toBe(smoothFlowPath([{ x: 0, y: 60 }, { x: 520, y: 60 }]).path);
   });
 
   it("projects graph nodes and edges back into domain architecture with memberships and crossing flows", () => {

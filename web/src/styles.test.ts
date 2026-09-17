@@ -77,6 +77,13 @@ describe("canvas element chrome", () => {
     );
   });
 
+  it("styles a line trust-boundary stroke and vertex handles under the canvas desk", () => {
+    expect(css).toMatch(/\.canvas-desk \.boundary-line-hit[\s\S]*?pointer-events:\s*stroke/);
+    expect(css).toMatch(/\.canvas-desk \.boundary-vertex/);
+    expect(css).not.toMatch(/\.boundary-line-label/);
+    expect(css).toMatch(/\.canvas-desk \.boundary-line-name/);
+  });
+
   it("styles selected flow waypoint handles under the canvas desk", () => {
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint/);
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint-ghost/);

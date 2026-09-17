@@ -421,37 +421,32 @@ pub async fn change_password(
     body: ChangePassword,
     current_session_token: &str,
 ) -> AppResult<()> {
-    let hash: String = sqlx::query_scalar(
-        "SELECT password_hash FROM users WHERE id=? AND organization_id=?",
-    )
-    .bind(&ctx.user_id)
-    .bind(&ctx.organization_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or(AppError::Unauthorized)?;
+    let hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id=? AND organization_id=?")
+            .bind(&ctx.user_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
     if !verify_password(&body.current_password, &hash)? {
         return Err(AppError::Unauthorized);
     }
     let new_hash = hash_password(&body.new_password)?;
     let ts = now();
-    sqlx::query(
-        "UPDATE users SET password_hash=?, updated_at=? WHERE id=? AND organization_id=?",
-    )
-    .bind(&new_hash)
-    .bind(&ts)
-    .bind(&ctx.user_id)
-    .bind(&ctx.organization_id)
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE users SET password_hash=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(&new_hash)
+        .bind(&ts)
+        .bind(&ctx.user_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
     // Drop other sessions; keep the current one.
-    sqlx::query(
-        "DELETE FROM sessions WHERE user_id=? AND organization_id=? AND token_hash <> ?",
-    )
-    .bind(&ctx.user_id)
-    .bind(&ctx.organization_id)
-    .bind(hash_token(current_session_token))
-    .execute(pool)
-    .await?;
+    sqlx::query("DELETE FROM sessions WHERE user_id=? AND organization_id=? AND token_hash <> ?")
+        .bind(&ctx.user_id)
+        .bind(&ctx.organization_id)
+        .bind(hash_token(current_session_token))
+        .execute(pool)
+        .await?;
     audit(
         pool,
         Some(&ctx.organization_id),
@@ -505,13 +500,11 @@ async fn issue_auth_token(
     purpose: &str,
     ttl_hours: i64,
 ) -> AppResult<(String, String)> {
-    sqlx::query(
-        "DELETE FROM auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL",
-    )
-    .bind(user_id)
-    .bind(purpose)
-    .execute(pool)
-    .await?;
+    sqlx::query("DELETE FROM auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL")
+        .bind(user_id)
+        .bind(purpose)
+        .execute(pool)
+        .await?;
     let raw = generate_session_token();
     let id = new_id();
     let ts = now();
@@ -538,12 +531,11 @@ pub async fn request_password_reset(
 ) -> AppResult<PasswordResetIssued> {
     let email = body.email.trim().to_ascii_lowercase();
     state.limiter.check(&format!("reset:{email}"))?;
-    let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT id, organization_id FROM users WHERE email=? AND status='active'",
-    )
-    .bind(&email)
-    .fetch_optional(&state.pool)
-    .await?;
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT id, organization_id FROM users WHERE email=? AND status='active'")
+            .bind(&email)
+            .fetch_optional(&state.pool)
+            .await?;
     let Some((user_id, org_id)) = row else {
         return Ok(PasswordResetIssued {
             ok: true,
@@ -626,13 +618,12 @@ pub async fn request_email_verification(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<EmailVerifyIssued> {
-    let row: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT email_verified_at FROM users WHERE id=? AND organization_id=?",
-    )
-    .bind(&ctx.user_id)
-    .bind(&ctx.organization_id)
-    .fetch_optional(pool)
-    .await?;
+    let row: Option<Option<String>> =
+        sqlx::query_scalar("SELECT email_verified_at FROM users WHERE id=? AND organization_id=?")
+            .bind(&ctx.user_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
     let Some(verified) = row else {
         return Err(AppError::NotFound("user".into()));
     };
@@ -915,13 +906,12 @@ pub async fn delete_project(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> App
     let project = get_project(pool, ctx, id).await?;
     on_project(pool, ctx, id, Permission::ProjectWrite).await?;
     // Break non-cascade FKs that can block nested threat_model deletion.
-    let model_ids: Vec<(String,)> = sqlx::query_as(
-        "SELECT id FROM threat_models WHERE project_id=? AND organization_id=?",
-    )
-    .bind(id)
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?;
+    let model_ids: Vec<(String,)> =
+        sqlx::query_as("SELECT id FROM threat_models WHERE project_id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_all(pool)
+            .await?;
     for (model_id,) in &model_ids {
         clear_model_fk_blockers(pool, &ctx.organization_id, model_id).await?;
     }
@@ -1078,13 +1068,11 @@ async fn clear_model_fk_blockers(
     .bind(organization_id)
     .execute(pool)
     .await?;
-    sqlx::query(
-        "UPDATE threats SET candidate_id=NULL WHERE model_id=? AND organization_id=?",
-    )
-    .bind(model_id)
-    .bind(organization_id)
-    .execute(pool)
-    .await?;
+    sqlx::query("UPDATE threats SET candidate_id=NULL WHERE model_id=? AND organization_id=?")
+        .bind(model_id)
+        .bind(organization_id)
+        .execute(pool)
+        .await?;
     Ok(())
 }
 
@@ -1323,9 +1311,10 @@ pub async fn put_architecture(
             height,
             boundary.member_ids.clone(),
             boundary.parent_id.clone(),
+            boundary.properties.get("shape").and_then(Value::as_str) == Some("line"),
         ));
     }
-    for (id, _, _, _, _, _, parent_id) in &placed_boundaries {
+    for (id, _, _, _, _, _, parent_id, _) in &placed_boundaries {
         let Some(parent_id) = parent_id else { continue };
         sqlx::query("UPDATE trust_boundaries SET parent_id=? WHERE id=? AND organization_id=? AND model_id=?")
             .bind(parent_id)
@@ -1340,7 +1329,10 @@ pub async fn put_architecture(
     for (eid, x, y, width, height, boundary_ids) in &placed_elements {
         let cx = x + width / 2.0;
         let cy = y + height / 2.0;
-        for (bid, bx, by, bw, bh, _, _) in &placed_boundaries {
+        for (bid, bx, by, bw, bh, _, _, is_line) in &placed_boundaries {
+            if *is_line {
+                continue;
+            }
             if crate::canonical::point_in_rect(cx, cy, *bx, *by, *bw, *bh) {
                 memberships.push((bid.clone(), eid.clone()));
             }
@@ -1349,7 +1341,7 @@ pub async fn put_architecture(
             memberships.push((bid.clone(), eid.clone()));
         }
     }
-    for (bid, _, _, _, _, member_ids, _) in &placed_boundaries {
+    for (bid, _, _, _, _, member_ids, _, _) in &placed_boundaries {
         for eid in member_ids {
             memberships.push((bid.clone(), eid.clone()));
         }
@@ -1516,13 +1508,15 @@ async fn attach_domain_summaries(
     .await?;
     snapshot.threats = threats
         .into_iter()
-        .map(|(id, title, status, severity)| crate::canonical::DomainObjectSummary {
-            id,
-            title,
-            status,
-            severity,
-            rule_id: None,
-        })
+        .map(
+            |(id, title, status, severity)| crate::canonical::DomainObjectSummary {
+                id,
+                title,
+                status,
+                severity,
+                rule_id: None,
+            },
+        )
         .collect();
 
     let risks: Vec<(String, String, String, i64)> = sqlx::query_as(
@@ -1535,13 +1529,15 @@ async fn attach_domain_summaries(
     .await?;
     snapshot.risks = risks
         .into_iter()
-        .map(|(id, title, status, score)| crate::canonical::DomainObjectSummary {
-            id,
-            title,
-            status,
-            severity: score.to_string(),
-            rule_id: None,
-        })
+        .map(
+            |(id, title, status, score)| crate::canonical::DomainObjectSummary {
+                id,
+                title,
+                status,
+                severity: score.to_string(),
+                rule_id: None,
+            },
+        )
         .collect();
 
     let candidates: Vec<(String, String, String, String, String)> = sqlx::query_as(
@@ -1554,13 +1550,15 @@ async fn attach_domain_summaries(
     .await?;
     snapshot.candidates = candidates
         .into_iter()
-        .map(|(id, title, status, severity, rule_id)| crate::canonical::DomainObjectSummary {
-            id,
-            title,
-            status,
-            severity,
-            rule_id: Some(rule_id),
-        })
+        .map(
+            |(id, title, status, severity, rule_id)| crate::canonical::DomainObjectSummary {
+                id,
+                title,
+                status,
+                severity,
+                rule_id: Some(rule_id),
+            },
+        )
         .collect();
     Ok(())
 }
@@ -2044,7 +2042,14 @@ pub async fn create_threat_from_library(
     if library_id.is_empty() {
         return Err(AppError::Validation("library_id is required".into()));
     }
-    type LibraryItemRow = (String, String, Option<String>, String, Option<String>, String);
+    type LibraryItemRow = (
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        String,
+    );
     let item: Option<LibraryItemRow> = sqlx::query_as(
         "SELECT library_id, name, description, severity, stride, taxonomy_json FROM threat_library_items
          WHERE library_id=?
@@ -2263,7 +2268,8 @@ pub async fn patch_threat(
             "open" | "in_progress" | "mitigated" | "accepted" | "closed" => status,
             _ => {
                 return Err(AppError::Validation(
-                    "threat status must be open, in_progress, mitigated, accepted, or closed".into(),
+                    "threat status must be open, in_progress, mitigated, accepted, or closed"
+                        .into(),
                 ))
             }
         }
@@ -2770,10 +2776,8 @@ pub async fn create_evidence(
             "evidence kind must be note, url, json, file, or log".into(),
         ));
     }
-    let (related_type, related_id) = normalize_evidence_relation(
-        body.related_type.as_deref(),
-        body.related_id.as_deref(),
-    )?;
+    let (related_type, related_id) =
+        normalize_evidence_relation(body.related_type.as_deref(), body.related_id.as_deref())?;
     let url = body
         .url
         .as_deref()
@@ -2809,7 +2813,11 @@ pub async fn create_evidence(
             "file evidence requires storage_ref or url".into(),
         ));
     }
-    let note_body = body.body.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let note_body = body
+        .body
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if matches!(kind.as_str(), "note" | "json" | "log") && note_body.is_none() && url.is_none() {
         return Err(AppError::Validation(
             "evidence body is required for this kind".into(),
@@ -2890,10 +2898,8 @@ pub async fn upload_evidence_file(
     if title.is_empty() {
         return Err(AppError::Validation("evidence title is required".into()));
     }
-    let (related_type, related_id) = normalize_evidence_relation(
-        meta.related_type.as_deref(),
-        meta.related_id.as_deref(),
-    )?;
+    let (related_type, related_id) =
+        normalize_evidence_relation(meta.related_type.as_deref(), meta.related_id.as_deref())?;
     let evidence_id = new_id();
     let object_id = new_id();
     let safe_name = sanitize_upload_name(filename);
@@ -2961,14 +2967,13 @@ pub async fn evidence_file_bytes(
     ctx: &TenantCtx,
     evidence_id: &str,
 ) -> AppResult<(String, String, Vec<u8>)> {
-    let row = sqlx::query_as::<_, Evidence>(
-        "SELECT * FROM evidence WHERE id=? AND organization_id=?",
-    )
-    .bind(evidence_id)
-    .bind(&ctx.organization_id)
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("evidence".into()))?;
+    let row =
+        sqlx::query_as::<_, Evidence>("SELECT * FROM evidence WHERE id=? AND organization_id=?")
+            .bind(evidence_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("evidence".into()))?;
     let _ = get_model(&state.pool, ctx, &row.model_id).await?;
     let storage_ref = row
         .storage_ref
@@ -3026,7 +3031,13 @@ fn normalize_evidence_relation(
         (Some(value), Some(id)) => {
             if !matches!(
                 value,
-                "threat" | "scenario" | "risk" | "control" | "finding" | "candidate" | "remediation"
+                "threat"
+                    | "scenario"
+                    | "risk"
+                    | "control"
+                    | "finding"
+                    | "candidate"
+                    | "remediation"
             ) {
                 return Err(AppError::Validation(
                     "related_type must be threat, scenario, risk, control, finding, candidate, or remediation"

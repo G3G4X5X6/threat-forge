@@ -31,6 +31,10 @@ import {
   draftFlow,
   ELEMENT_SIZE,
   GRID_SIZE,
+  defaultLineBoundaryPoints,
+  isLineBoundary,
+  normalizeLinePoints,
+  parseJsonObject,
   graphNodeRect,
   isElementPair,
   issuesBySubject,
@@ -466,7 +470,10 @@ function CanvasInner({
       type: "boundary",
       position,
       style: { width: zone.width, height: zone.height, zIndex: parents.length },
-      data: { label: zone.label },
+      data:
+        zone.shape === "line"
+          ? { label: zone.label, shape: "line", points: defaultLineBoundaryPoints() }
+          : { label: zone.label },
       zIndex: parents.length,
     };
     const next = [...getNodes(), node];
@@ -489,13 +496,22 @@ function CanvasInner({
           .filter((n) => n.type === "boundary")
           .map((n) => {
             const rect = graphNodeRect(n);
+            const data = n.data as {
+              label?: string;
+              shape?: "box" | "line";
+              points?: { x: number; y: number }[];
+              show_label?: boolean;
+            };
             return {
               id: n.id,
-              name: String((n.data as { label?: string }).label ?? ""),
+              name: String(data.label ?? ""),
               x: n.position.x,
               y: n.position.y,
               width: rect.width,
               height: rect.height,
+              shape: data.shape,
+              points: data.points,
+              show_label: data.show_label,
             };
           }),
         archRef.current?.boundaries ?? [],
@@ -565,8 +581,13 @@ function CanvasInner({
             </button>
           ))}
           {kit.zones.map((zone) => (
-            <button key={zone.label} className="btn stamp-btn" disabled={locked} onClick={() => addBoundary(zone)}>
-              <ZoneGlyph />
+            <button
+              key={`${zone.shape ?? "box"}:${zone.label}`}
+              className="btn stamp-btn"
+              disabled={locked}
+              onClick={() => addBoundary(zone)}
+            >
+              <ZoneGlyph shape={zone.shape} />
               {zone.label}
             </button>
           ))}
@@ -654,6 +675,7 @@ function CanvasInner({
                 onNodeDrag={(_, node) => {
                   const start = dragStart.current;
                   if (!start || start.id !== node.id || node.type !== "boundary") return;
+                  if (isLineBoundary(node.data as { shape?: string })) return;
                   const dx = node.position.x - start.x;
                   const dy = node.position.y - start.y;
                   const memberships = membershipsFromGeometry(
@@ -746,7 +768,7 @@ function CanvasInner({
                 ))}
                 {kit.zones.map((zone) => (
                   <DropdownMenu.Item
-                    key={zone.label}
+                    key={`${zone.shape ?? "box"}:${zone.label}`}
                     className="menu-item"
                     disabled={locked}
                     onSelect={() => {
@@ -755,7 +777,7 @@ function CanvasInner({
                       addBoundary(zone, at);
                     }}
                   >
-                    <ZoneGlyph /> {zone.label}
+                    <ZoneGlyph shape={zone.shape} /> {zone.label}
                   </DropdownMenu.Item>
                 ))}
                 <DropdownMenu.Separator className="menu-sep" />
@@ -827,8 +849,23 @@ function CanvasInner({
             setEdges(nextEdges);
             persist(getNodes(), nextEdges, { flows });
           }}
-          onBoundary={(id, name) => {
-            const nextNodes = getNodes().map((n) => (n.id === id ? { ...n, data: { ...n.data, label: name } } : n));
+          onBoundary={(id, patch) => {
+            const showLabel =
+              patch.properties_json !== undefined
+                ? parseJsonObject(patch.properties_json).show_label === true
+                : undefined;
+            const nextNodes = getNodes().map((n) =>
+              n.id === id
+                ? {
+                    ...n,
+                    data: {
+                      ...n.data,
+                      label: patch.name,
+                      ...(showLabel !== undefined ? { show_label: showLabel } : {}),
+                    },
+                  }
+                : n,
+            );
             setNodes(nextNodes);
             persist(nextNodes, getEdges());
           }}
@@ -860,12 +897,19 @@ function toNodes(
   const selected = new Set(selectedIds);
   const boundaries: Node[] = arch.boundaries.map((b) => {
     const depth = boundaryDepth(b.id, arch.boundaries);
+    const props = parseJsonObject(b.properties_json ?? "{}");
+    const line = props.shape === "line";
     return {
       id: b.id,
       type: "boundary",
       position: { x: b.position_x, y: b.position_y },
       style: { width: b.width, height: b.height, zIndex: depth },
-      data: { label: b.name },
+      data: {
+        label: b.name,
+        shape: line ? "line" : undefined,
+        points: line ? normalizeLinePoints(props.points) : undefined,
+        show_label: line ? props.show_label === true : undefined,
+      },
       selectable: true,
       selected: selected.has(b.id) || focused.has(b.id),
       zIndex: depth,

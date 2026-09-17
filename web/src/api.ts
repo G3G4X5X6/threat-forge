@@ -624,6 +624,7 @@ export type Architecture = {
     position_y: number;
     width: number;
     height: number;
+    properties_json?: string;
   }>;
   memberships: Array<{ boundary_id: string; element_id: string }>;
 };
@@ -657,6 +658,7 @@ export type ArchitectureWrite = {
     position?: { x: number; y: number };
     size?: { width: number; height: number };
     member_ids?: string[];
+    properties?: unknown;
   }>;
 };
 
@@ -690,6 +692,7 @@ export function toWrite(arch: Architecture): ArchitectureWrite {
       position: { x: b.position_x, y: b.position_y },
       size: { width: b.width, height: b.height },
       member_ids: arch.memberships.filter((m) => m.boundary_id === b.id).map((m) => m.element_id),
+      properties: JSON.parse(b.properties_json || "{}"),
     })),
   };
 }

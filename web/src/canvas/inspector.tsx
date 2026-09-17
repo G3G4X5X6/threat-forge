@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
 import type { Architecture } from "../api";
 import { prettyStatus } from "../lib/copy";
-import { readFlag, writeFlag, stridePrompt, ruleFlagsFor, unionRuleFlags, type LinkedRecord, type StrideBucket } from "./graph";
+import {
+  isLineBoundary,
+  readFlag,
+  writeFlag,
+  stridePrompt,
+  ruleFlagsFor,
+  unionRuleFlags,
+  type LinkedRecord,
+  type StrideBucket,
+} from "./graph";
 
 export type Selection =
   | { kind: "element"; id: string }
@@ -48,7 +57,7 @@ export function CanvasInspector({
   onDelete: () => void;
   onElement: (id: string, patch: { name: string; properties_json: string }) => void;
   onFlow: (id: string, patch: { name: string; protocol: string; authentication_json: string; encryption_json: string }) => void;
-  onBoundary: (id: string, name: string) => void;
+  onBoundary: (id: string, patch: { name: string; properties_json?: string }) => void;
   onJump: (record: LinkedRecord) => void;
   linked: LinkedRecord[];
   stride: StrideBucket[];
@@ -113,14 +122,32 @@ export function CanvasInspector({
         />
       )}
       {boundary && (
-        <label className="field">
-          <span>Name</span>
-          <input
-            disabled={locked}
-            defaultValue={boundary.name}
-            onBlur={(e) => onBoundary(boundary.id, e.target.value)}
-          />
-        </label>
+        <>
+          <label className="field">
+            <span>Name</span>
+            <input
+              disabled={locked}
+              defaultValue={boundary.name}
+              onBlur={(e) => onBoundary(boundary.id, { name: e.target.value })}
+            />
+          </label>
+          {isLineBoundary(boundary) && (
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={locked}
+                checked={readFlag(boundary.properties_json ?? "{}", ["show_label"])}
+                onChange={(e) =>
+                  onBoundary(boundary.id, {
+                    name: boundary.name,
+                    properties_json: writeFlag(boundary.properties_json ?? "{}", ["show_label"], e.target.checked),
+                  })
+                }
+              />
+              Show name on line
+            </label>
+          )}
+        </>
       )}
       {stride.length > 0 && <StrideBoard buckets={stride} onJump={onJump} />}
       {selection && (
