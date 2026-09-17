@@ -734,6 +734,83 @@ describe("canvas architecture projection", () => {
     });
   });
 
+  it("persists and projects flow waypoints beside handle sides", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          sourceHandle: "right",
+          targetHandle: "left",
+          label: "HTTPS",
+          data: {
+            authentication_json: '{"required":false}',
+            encryption_json: '{"enabled":true}',
+            waypoints: [{ x: 200, y: 80 }],
+          },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(next.flows[0]!.properties_json)).toMatchObject({
+      source_handle: "right",
+      target_handle: "left",
+      waypoints: [{ x: 200, y: 80 }],
+    });
+    const projected = projectFlows(next.flows, new Map(), new Map());
+    expect(projected[0]?.waypoints).toEqual([{ x: 200, y: 80 }]);
+
+    const cleared = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          sourceHandle: "right",
+          targetHandle: "left",
+          label: "HTTPS",
+          data: {
+            authentication_json: '{"required":false}',
+            encryption_json: '{"enabled":true}',
+            waypoints: [],
+          },
+        },
+      ],
+      next,
+    );
+    expect(JSON.parse(cleared.flows[0]!.properties_json).waypoints).toBeUndefined();
+  });
+
   it("resolves canvas subjects for scenarios, risks, and controls through the linked threat", () => {
     const catalog = {
       threats: [

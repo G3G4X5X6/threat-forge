@@ -1135,7 +1135,11 @@ export type GraphEdge = {
   sourceHandle?: string | null;
   targetHandle?: string | null;
   label?: unknown;
-  data?: { authentication_json?: string; encryption_json?: string };
+  data?: {
+    authentication_json?: string;
+    encryption_json?: string;
+    waypoints?: FlowWaypoint[];
+  };
 };
 
 export type ProjectedFlow = {
@@ -1150,6 +1154,7 @@ export type ProjectedFlow = {
   crosses: boolean;
   overlay?: OverlayMark;
   issue?: IssueMark;
+  waypoints?: FlowWaypoint[];
 };
 
 const FLOW_HANDLE_SIDES = new Set(["top", "right", "bottom", "left"]);
@@ -1193,6 +1198,7 @@ export function projectFlows(
       crosses: Boolean(properties.crosses_trust_boundary),
       overlay: overlayMarks.get(flow.id),
       issue: issueMarks.get(flow.id),
+      waypoints: normalizeWaypoints(properties.waypoints),
     };
   });
 }
@@ -1274,6 +1280,12 @@ export function architectureFromGraph(
       else delete properties.source_handle;
       if (targetHandle) properties.target_handle = targetHandle;
       else delete properties.target_handle;
+      const waypoints =
+        e.data?.waypoints !== undefined
+          ? normalizeWaypoints(e.data.waypoints)
+          : normalizeWaypoints(properties.waypoints);
+      if (waypoints) properties.waypoints = waypoints;
+      else delete properties.waypoints;
       return {
         id: e.id,
         source_id: e.source,
