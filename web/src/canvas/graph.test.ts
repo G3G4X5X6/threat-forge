@@ -33,6 +33,7 @@ import {
   removeByIds,
   riskHeatByElement,
   ruleFlagsFor,
+  resolveStampPosition,
   snapFlowPoint,
   snapPoint,
   stampDefaults,
@@ -584,6 +585,11 @@ describe("canvas architecture projection", () => {
 
   it("snaps pane placement points to the 20px grid", () => {
     expect(snapFlowPoint(48, 61)).toEqual({ x: 40, y: 60 });
+  });
+
+  it("uses an explicit pane point for stamp placement instead of auto layout", () => {
+    expect(resolveStampPosition({ x: 48, y: 61 }, { x: 0, y: 0 })).toEqual({ x: 40, y: 60 });
+    expect(resolveStampPosition(undefined, { x: 100, y: 120 })).toEqual({ x: 100, y: 120 });
   });
 
   it("normalizes waypoints by snapping and dropping invalid points", () => {

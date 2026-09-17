@@ -48,6 +48,13 @@ export function snapFlowPoint(x: number, y: number): { x: number; y: number } {
   return snapPoint(x, y);
 }
 
+export function resolveStampPosition(
+  at: { x: number; y: number } | undefined,
+  auto: { x: number; y: number },
+): { x: number; y: number } {
+  return at ? snapFlowPoint(at.x, at.y) : auto;
+}
+
 export type FlowWaypoint = { x: number; y: number };
 
 export const WAYPOINT_REMOVE_RADIUS = 24;

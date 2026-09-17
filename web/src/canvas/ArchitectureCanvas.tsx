@@ -41,6 +41,7 @@ import {
   overlayByElement,
   placeNestedZone,
   placeStampInZone,
+  resolveStampPosition,
   projectBoundaries,
   projectFlows,
   riskHeatByElement,
@@ -245,7 +246,7 @@ function CanvasInner({
 
   const arrangeGraph = useCallback(() => {
     const current = archRef.current;
-    if (locked || !current) return;
+    if (!current) return;
     const projected = architectureFromGraph(getNodes(), getEdges(), current);
     const laid = applyLayout(projected);
     const elById = new Map(laid.elements.map((el) => [el.id, el]));
@@ -270,7 +271,7 @@ function CanvasInner({
     window.requestAnimationFrame(() => {
       void fitView({ padding: 0.24, duration: reduce ? 0 : 180 });
     });
-  }, [fitView, getEdges, getNodes, locked, persist, setNodes]);
+  }, [fitView, getEdges, getNodes, persist, setNodes]);
 
   const walkStride = useCallback(() => {
     const current = archRef.current;
@@ -397,14 +398,15 @@ function CanvasInner({
     [commitDraft, getNodes, locked, tool],
   );
 
-  const addNode = (type: string, label: string) => {
+  const addNode = (type: string, label: string, at?: { x: number; y: number }) => {
     if (locked) return;
     const current = archRef.current;
     const id = crypto.randomUUID();
     const zones = getNodes().filter((n) => n.type === "boundary").map(graphNodeRect);
     const occupied = getNodes().filter((n) => n.type === "element").map(graphNodeRect);
     const preferred = selected?.kind === "boundary" ? selected.id : null;
-    const position = placeStampInZone(zones, preferred, ELEMENT_SIZE, occupied);
+    const auto = placeStampInZone(zones, preferred, ELEMENT_SIZE, occupied);
+    const position = resolveStampPosition(at, auto);
     const node: Node = {
       id,
       type: "element",
@@ -415,6 +417,7 @@ function CanvasInner({
     };
     const next = [...getNodes(), node];
     setNodes(next);
+    setSelected({ kind: "element", id });
     if (!current) return;
     const projected = architectureFromGraph(next, getEdges(), current);
     persist(next, getEdges(), {
@@ -424,10 +427,11 @@ function CanvasInner({
     });
   };
 
-  const addBoundary = (zone: ZoneStamp) => {
+  const addBoundary = (zone: ZoneStamp, at?: { x: number; y: number }) => {
     if (locked) return;
     const parents = getNodes().filter((n) => n.type === "boundary").map(graphNodeRect);
-    const position = placeNestedZone(parents, { width: zone.width, height: zone.height }, parents);
+    const auto = placeNestedZone(parents, { width: zone.width, height: zone.height }, parents);
+    const position = resolveStampPosition(at, auto);
     const id = crypto.randomUUID();
     const node: Node = {
       id,
@@ -439,6 +443,7 @@ function CanvasInner({
     };
     const next = [...getNodes(), node];
     setNodes(next);
+    setSelected({ kind: "boundary", id });
     persist(next, getEdges());
   };
 
@@ -544,7 +549,7 @@ function CanvasInner({
         <span className="palette-rule" />
         <div className="palette-group">
           <p className="palette-label">Sheet</p>
-          <button className="btn" disabled={locked} onClick={arrangeGraph}>
+          <button className="btn" onClick={arrangeGraph}>
             Arrange
           </button>
           <button className="btn" onClick={walkStride}>
