@@ -49,7 +49,7 @@ function formatTaxonomy(row: Record<string, unknown>): string {
   return mappings.map((m) => `${m.scheme}/${m.key}`).join(", ");
 }
 
-const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean }[] = [
+const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: boolean; overflow?: boolean }[] = [
   { id: "canvas", label: "Canvas", primary: true },
   { id: "candidates", label: "Review", primary: true },
   { id: "threats", label: "Threats", breakBefore: true },
@@ -58,15 +58,17 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "controls", label: "Controls" },
   { id: "findings", label: "Findings" },
   { id: "remediation", label: "Remediation" },
-  { id: "runs", label: "Runs", breakBefore: true },
-  { id: "revisions", label: "Revisions" },
-  { id: "assets", label: "Assets" },
-  { id: "evidence", label: "Evidence" },
-  { id: "libraries", label: "Libraries" },
-  { id: "reports", label: "Reports" },
-  { id: "activity", label: "Activity" },
-  { id: "audit", label: "Audit" },
+  { id: "runs", label: "Runs", overflow: true },
+  { id: "revisions", label: "Revisions", overflow: true },
+  { id: "assets", label: "Assets", overflow: true },
+  { id: "evidence", label: "Evidence", overflow: true },
+  { id: "libraries", label: "Libraries", overflow: true },
+  { id: "reports", label: "Reports", overflow: true },
+  { id: "activity", label: "Activity", overflow: true },
+  { id: "audit", label: "Audit", overflow: true },
 ];
+const PINNED_TABS = TABS.filter((item) => !item.overflow);
+const OVERFLOW_TABS = TABS.filter((item) => item.overflow);
 
 export default function WorkspacePage({ user }: { user: AuthUser }) {
   const { modelId = "" } = useParams();
@@ -74,6 +76,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const qc = useQueryClient();
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
+  const overflowTab = OVERFLOW_TABS.find((item) => item.id === tab);
   const toast = useUi((s) => s.toast);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
   const setIssues = useUi((s) => s.setIssues);
@@ -226,14 +229,40 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           onValueChange={(value) => setTab(value as WorkspaceTab)}
         >
           <div className="workspace-chrome">
-            <Tabs.List className="workspace-tabs" aria-label="Model views">
-              {TABS.flatMap((t) => [
-                t.breakBefore ? <span key={`${t.id}-break`} className="tab-break" aria-hidden="true" /> : null,
-                <Tabs.Trigger key={t.id} value={t.id} className={t.primary ? "tab-primary" : undefined}>
-                  {t.label}
-                </Tabs.Trigger>,
-              ])}
-            </Tabs.List>
+            <div className="workspace-tabs">
+              <Tabs.List className="workspace-tablist" aria-label="Model views">
+                {PINNED_TABS.flatMap((t) => [
+                  t.breakBefore ? <span key={`${t.id}-break`} className="tab-break" aria-hidden="true" /> : null,
+                  <Tabs.Trigger key={t.id} value={t.id} className={t.primary ? "tab-primary" : undefined}>
+                    {t.label}
+                  </Tabs.Trigger>,
+                ])}
+              </Tabs.List>
+              <span className="tab-break" aria-hidden="true" />
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger
+                  className="workspace-more"
+                  data-active={overflowTab ? "true" : undefined}
+                  aria-label={overflowTab?.label ?? "More views"}
+                >
+                  {overflowTab?.label ?? "More"}
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content className="menu workspace-more-menu" align="start" sideOffset={6}>
+                    {OVERFLOW_TABS.map((item) => (
+                      <DropdownMenu.Item
+                        key={item.id}
+                        className="menu-item"
+                        aria-current={item.id === tab ? "page" : undefined}
+                        onSelect={() => setTab(item.id)}
+                      >
+                        {item.label}
+                      </DropdownMenu.Item>
+                    ))}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
+            </div>
             <div className="toolstrip">
               <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
               {step && (

@@ -96,3 +96,10 @@ describe("canvas element chrome", () => {
     expect(css).not.toMatch(/\.palette-hint/);
   });
 });
+
+describe("workspace overflow tabs", () => {
+  it("scopes the more trigger caret and current overflow item to the workspace chrome", () => {
+    expect(css).toMatch(/\.workspace-tabs \.workspace-more::after/);
+    expect(css).toMatch(/\.workspace-more-menu \.menu-item\[aria-current="page"\]/);
+  });
+});

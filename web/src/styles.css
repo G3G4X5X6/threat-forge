@@ -450,10 +450,16 @@ select:disabled {
   display: flex;
   flex: 1 1 auto;
   flex-wrap: wrap;
+  align-items: stretch;
   gap: 0;
   padding: 0 8px;
   min-width: 0;
   overflow: visible;
+}
+.workspace-tablist {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 .workspace-chrome .toolstrip {
   padding: 4px 10px;
@@ -479,6 +485,24 @@ select:disabled {
 .workspace-tabs button[data-active="true"] {
   color: var(--ink);
   border-bottom-color: var(--patina);
+}
+.workspace-tabs .workspace-more {
+  flex: 0 0 auto;
+}
+.workspace-tabs .workspace-more::after {
+  content: "";
+  display: inline-block;
+  width: 0;
+  height: 0;
+  margin-left: 5px;
+  border-left: 3px solid transparent;
+  border-right: 3px solid transparent;
+  border-top: 4px solid currentColor;
+  vertical-align: middle;
+}
+.workspace-more-menu .menu-item[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
 }
 .tab-break {
   width: 1px;
