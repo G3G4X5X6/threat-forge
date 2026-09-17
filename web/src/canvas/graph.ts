@@ -43,6 +43,11 @@ export function snapPoint(x: number, y: number, grid = GRID_SIZE): { x: number; 
   };
 }
 
+/** Snap a flow-space point for pane placement (top-left of a new stamp). */
+export function snapFlowPoint(x: number, y: number): { x: number; y: number } {
+  return snapPoint(x, y);
+}
+
 export type FlowWaypoint = { x: number; y: number };
 
 export const WAYPOINT_REMOVE_RADIUS = 24;

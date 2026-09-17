@@ -33,6 +33,7 @@ import {
   removeByIds,
   riskHeatByElement,
   ruleFlagsFor,
+  snapFlowPoint,
   snapPoint,
   stampDefaults,
   strideCoverage,
@@ -579,6 +580,10 @@ describe("canvas architecture projection", () => {
     expect(snapPoint(47, 93, 20)).toEqual({ x: 40, y: 100 });
     expect(snapPoint(50, 10, 20)).toEqual({ x: 60, y: 20 });
     expect(snapPoint(0, 0, 20)).toEqual({ x: 0, y: 0 });
+  });
+
+  it("snaps pane placement points to the 20px grid", () => {
+    expect(snapFlowPoint(48, 61)).toEqual({ x: 40, y: 60 });
   });
 
   it("normalizes waypoints by snapping and dropping invalid points", () => {
