@@ -54,7 +54,12 @@ import {
   type StrideBucket,
   type ZoneStamp,
 } from "./graph";
-import { CanvasInspector, type Selection } from "./inspector";
+import {
+  CanvasInspector,
+  sameSelection,
+  selectionFromPicked,
+  type Selection,
+} from "./inspector";
 import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
 
 type OverlayMode = "threats" | "risks" | "off";
@@ -350,6 +355,24 @@ function CanvasInner({
     [commitDraft, getNodes, locked, tool],
   );
 
+  const onSelectionChange = useCallback(
+    ({ nodes: selectedNodes, edges: selectedEdges }: { nodes: Node[]; edges: Edge[] }) => {
+      const picked = [
+        ...selectedNodes.map((n) => ({
+          kind: (n.type === "boundary" ? "boundary" : "element") as "boundary" | "element",
+          id: n.id,
+        })),
+        ...selectedEdges.map((e) => ({ kind: "flow" as const, id: e.id })),
+      ];
+      // Ignore empty flashes from programmatic node rebuilds after inspector edits.
+      // Explicit clear happens via onPaneClick / delete handlers.
+      if (picked.length === 0) return;
+      const next = selectionFromPicked(picked);
+      setSelected((prev) => (sameSelection(prev, next) ? prev : next));
+    },
+    [],
+  );
+
   const onNodeClick = useCallback(
     (_: unknown, node: Node) => {
       if (locked || tool !== "connect" || node.type !== "element") return;
@@ -587,20 +610,7 @@ function CanvasInner({
               );
             }}
             onNodeDragStop={() => persistView()}
-            onSelectionChange={({ nodes: selectedNodes, edges: selectedEdges }) => {
-              const picked: Array<{ kind: "element" | "boundary" | "flow"; id: string }> = [
-                ...selectedNodes.map((n) => ({
-                  kind: (n.type === "boundary" ? "boundary" : "element") as "boundary" | "element",
-                  id: n.id,
-                })),
-                ...selectedEdges.map((e) => ({ kind: "flow" as const, id: e.id })),
-              ];
-              // Ignore empty flashes from programmatic node rebuilds after inspector edits.
-              // Explicit clear happens via onPaneClick / delete handlers.
-              if (picked.length === 0) return;
-              if (picked.length === 1) setSelected(picked[0]!);
-              else setSelected({ kind: "many", ids: picked.map((row) => row.id) });
-            }}
+            onSelectionChange={onSelectionChange}
             onPaneClick={() => {
               setSelected(null);
               setFocusIds([]);

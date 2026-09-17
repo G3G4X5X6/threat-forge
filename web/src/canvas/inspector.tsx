@@ -9,6 +9,24 @@ export type Selection =
   | { kind: "flow"; id: string }
   | { kind: "many"; ids: string[] };
 
+export type PickedCanvasItem = { kind: "element" | "boundary" | "flow"; id: string };
+
+export function selectionFromPicked(picked: PickedCanvasItem[]): Selection | null {
+  if (picked.length === 0) return null;
+  if (picked.length === 1) return picked[0]!;
+  return { kind: "many", ids: picked.map((row) => row.id) };
+}
+
+export function sameSelection(a: Selection | null, b: Selection | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === "many" && b.kind === "many") {
+    return a.ids.length === b.ids.length && a.ids.every((id, i) => id === b.ids[i]);
+  }
+  if (a.kind === "many" || b.kind === "many") return false;
+  return a.id === b.id;
+}
+
 export function CanvasInspector({
   arch,
   projection,
