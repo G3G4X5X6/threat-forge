@@ -579,7 +579,8 @@ select:disabled {
 .canvas-desk .stamp-btn {
   gap: 8px;
 }
-.canvas-desk .stamp-glyph {
+.canvas-desk .stamp-glyph,
+.canvas-context-menu .stamp-glyph {
   display: inline-block;
   flex: 0 0 auto;
   width: 14px;
@@ -587,26 +588,33 @@ select:disabled {
   border: 1.5px solid var(--ink);
   background: var(--sheet);
 }
-.canvas-desk .stamp-entity { border-style: dashed; }
-.canvas-desk .stamp-process { border-radius: 999px; }
-.canvas-desk .stamp-app { border-radius: 3px; }
-.canvas-desk .stamp-api {
+.canvas-desk .stamp-entity,
+.canvas-context-menu .stamp-entity { border-style: dashed; }
+.canvas-desk .stamp-process,
+.canvas-context-menu .stamp-process { border-radius: 999px; }
+.canvas-desk .stamp-app,
+.canvas-context-menu .stamp-app { border-radius: 3px; }
+.canvas-desk .stamp-api,
+.canvas-context-menu .stamp-api {
   border-radius: 0;
   border-left-width: 3px;
   border-left-color: var(--oxide);
 }
-.canvas-desk .stamp-store {
+.canvas-desk .stamp-store,
+.canvas-context-menu .stamp-store {
   border-left: 0;
   border-right: 0;
   border-top-width: 2px;
   border-bottom-width: 2px;
   height: 8px;
 }
-.canvas-desk .stamp-queue {
+.canvas-desk .stamp-queue,
+.canvas-context-menu .stamp-queue {
   border-radius: 6px / 3px;
   border-style: dotted;
 }
-.canvas-desk .stamp-zone {
+.canvas-desk .stamp-zone,
+.canvas-context-menu .stamp-zone {
   border-style: dashed;
   border-color: var(--patina);
   background: rgba(29, 88, 92, 0.08);
@@ -1148,6 +1156,24 @@ select:disabled {
 .menu-item:hover, .menu-item:focus {
   background: rgba(29, 88, 92, 0.08);
   outline: none;
+}
+.canvas-desk .menu-sep,
+.canvas-context-menu .menu-sep {
+  height: 1px;
+  background: var(--rule);
+  margin: 4px 0;
+}
+.canvas-context-menu .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.canvas-context-menu .menu-item[data-highlighted] {
+  background: rgba(29, 88, 92, 0.08);
+}
+.canvas-context-menu .menu-item[data-disabled] {
+  opacity: 0.45;
+  cursor: default;
 }
 .tip {
   background: var(--ink);

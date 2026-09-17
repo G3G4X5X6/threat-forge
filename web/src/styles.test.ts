@@ -81,4 +81,9 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint/);
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint-ghost/);
   });
+
+  it("styles the pane context menu separator under the canvas desk", () => {
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.menu-sep/);
+    expect(css).toMatch(/\.canvas-context-menu[\s\S]*?\.menu-sep/);
+  });
 });

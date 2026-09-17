@@ -1,3 +1,4 @@
+import * as ContextMenu from "@radix-ui/react-context-menu";
 import {
   addEdge,
   Background,
@@ -42,6 +43,7 @@ import {
   placeNestedZone,
   placeStampInZone,
   resolveStampPosition,
+  snapFlowPoint,
   projectBoundaries,
   projectFlows,
   riskHeatByElement,
@@ -103,7 +105,7 @@ function CanvasInner({
   const focusIds = useUi((s) => s.focusIds);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const issues = useUi((s) => s.issues);
-  const { fitView, getNodes, getEdges } = useReactFlow();
+  const { fitView, getNodes, getEdges, screenToFlowPosition } = useReactFlow();
   const arch = useQuery({ queryKey: ["architecture", modelId], queryFn: () => client.architecture(modelId) });
   const candidates = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
@@ -125,6 +127,9 @@ function CanvasInner({
   const archRef = useRef(arch.data);
   archRef.current = arch.data;
   const dragStart = useRef<{ id: string; x: number; y: number; members: Node[] } | null>(null);
+  const panePointRef = useRef<{ x: number; y: number } | null>(null);
+  const allowPaneMenuRef = useRef(false);
+  const [paneMenuOpen, setPaneMenuOpen] = useState(false);
   useEffect(() => {
     setKitId(kitFromProfile(profile));
   }, [profile]);
@@ -574,7 +579,20 @@ function CanvasInner({
           {!arch.isLoading && nodes.length === 0 && (
             <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
           )}
-          <div className="canvas-wrap" data-tool={tool}>
+          <ContextMenu.Root
+            open={paneMenuOpen}
+            onOpenChange={(open) => {
+              if (open) {
+                if (!allowPaneMenuRef.current) return;
+                allowPaneMenuRef.current = false;
+                setPaneMenuOpen(true);
+                return;
+              }
+              setPaneMenuOpen(false);
+            }}
+          >
+            <ContextMenu.Trigger asChild>
+              <div className="canvas-wrap" data-tool={tool}>
             <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -634,6 +652,13 @@ function CanvasInner({
               setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
               setEdges((eds) => eds.map((e) => ({ ...e, selected: false })));
             }}
+            onPaneContextMenu={(event) => {
+              event.preventDefault();
+              const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+              panePointRef.current = snapFlowPoint(p.x, p.y);
+              allowPaneMenuRef.current = true;
+              setPaneMenuOpen(true);
+            }}
             onNodesDelete={(deleted) => {
               const ids = new Set(deleted.map((n) => n.id));
               persist(
@@ -652,7 +677,7 @@ function CanvasInner({
             }}
             deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
             selectionOnDrag={tool === "select"}
-            panOnDrag={tool === "pan" ? true : [1, 2]}
+            panOnDrag={tool === "pan" ? true : [1]}
             multiSelectionKeyCode="Shift"
             nodesDraggable={!locked && tool !== "connect"}
             nodesConnectable={!locked && tool === "connect"}
@@ -669,7 +694,57 @@ function CanvasInner({
             />
             <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
           </ReactFlow>
-          </div>
+              </div>
+            </ContextMenu.Trigger>
+            <ContextMenu.Portal>
+              <ContextMenu.Content className="menu canvas-context-menu">
+                <ContextMenu.Label className="menu-meta">Add</ContextMenu.Label>
+                {kit.stamps.map((stamp) => (
+                  <ContextMenu.Item
+                    key={stamp.type}
+                    className="menu-item"
+                    disabled={locked}
+                    onSelect={() => {
+                      const at = panePointRef.current;
+                      if (!at) return;
+                      addNode(stamp.type, stamp.label, at);
+                    }}
+                  >
+                    <StampGlyph type={stamp.type} /> {stamp.label}
+                  </ContextMenu.Item>
+                ))}
+                {kit.zones.map((zone) => (
+                  <ContextMenu.Item
+                    key={zone.label}
+                    className="menu-item"
+                    disabled={locked}
+                    onSelect={() => {
+                      const at = panePointRef.current;
+                      if (!at) return;
+                      addBoundary(zone, at);
+                    }}
+                  >
+                    <ZoneGlyph /> {zone.label}
+                  </ContextMenu.Item>
+                ))}
+                <ContextMenu.Separator className="menu-sep" />
+                <ContextMenu.Label className="menu-meta">Actions</ContextMenu.Label>
+                <ContextMenu.Item
+                  className="menu-item"
+                  disabled={locked || !selected}
+                  onSelect={() => removeSelection()}
+                >
+                  Delete selection
+                </ContextMenu.Item>
+                <ContextMenu.Item className="menu-item" onSelect={() => arrangeGraph()}>
+                  Arrange
+                </ContextMenu.Item>
+                <ContextMenu.Item className="menu-item" onSelect={() => walkStride()}>
+                  Next STRIDE
+                </ContextMenu.Item>
+              </ContextMenu.Content>
+            </ContextMenu.Portal>
+          </ContextMenu.Root>
         </CanvasSheetProvider>
       </div>
       {model ? (

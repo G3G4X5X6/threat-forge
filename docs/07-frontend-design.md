@@ -58,6 +58,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
 - Minimap for orientation on larger diagrams.
 - Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete.
+- Right-click empty sheet opens a context menu: add current-kit stamps or zones at the snapped cursor (top-left), or Delete selection / Arrange / Next STRIDE. Add and Delete are disabled while locked; Arrange and Next STRIDE remain available.
 - Command Palette.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
 - Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
