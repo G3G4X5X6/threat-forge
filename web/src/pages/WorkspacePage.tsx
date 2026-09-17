@@ -1,3 +1,4 @@
+import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
@@ -167,14 +168,6 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     onError: (err: Error) => toast(err.message),
   });
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => client.templates() });
-  const [templateId, setTemplateId] = useState("");
-  useEffect(() => {
-    const list = templates.data ?? [];
-    if (list.length === 0) return;
-    const preferred = list.find((t) => String(t.id) === "tmpl-rest-api") ?? list[0];
-    if (!preferred) return;
-    setTemplateId((current) => current || String(preferred.id));
-  }, [templates.data]);
   const step = nextTransition(String(model.data?.status ?? "draft"));
   const transition = useMutation({
     mutationFn: (status: string) => client.transition(modelId, status),
@@ -191,21 +184,21 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const exampleRun = loadExample.mutate;
   const exportRun = exportYaml.mutate;
   const lockRun = lock.mutate;
-  const applySelectedTemplate = () => {
-    if (!templateId) {
-      toast("Select a template first");
-      return;
-    }
-    applyTemplate.mutate(templateId);
-  };
+  const templateList = templates.data ?? [];
+  const applyTemplateRun = applyTemplate.mutate;
   useEffect(() => {
+    const list = templates.data ?? [];
     setExtraCommands([
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
       { id: "validate", label: "Validate this model", run: () => validateRun() },
       { id: "export", label: "Export architecture as YAML", run: () => exportRun() },
       { id: "import", label: "Import architecture from file", run: pickImportFile },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
-      { id: "template", label: "Apply selected model template", run: applySelectedTemplate },
+      ...list.map((t) => ({
+        id: `template-${String(t.id)}`,
+        label: `Apply template: ${String(t.name ?? t.id)}`,
+        run: () => applyTemplateRun(String(t.id)),
+      })),
       {
         id: "lock",
         label: locked ? "Unlock architecture" : "Lock architecture",
@@ -213,7 +206,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templateId, validateRun]);
+  }, [analyzeRun, applyTemplateRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templates.data, validateRun]);
 
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
@@ -264,31 +257,34 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               <button className="btn" onClick={() => validate.mutate()} disabled={validate.isPending}>
                 Validate
               </button>
-              <select
-                aria-label="Model template"
-                value={templateId}
-                onChange={(e) => setTemplateId(e.target.value)}
-                disabled={locked || applyTemplate.isPending || (templates.data ?? []).length === 0}
-              >
-                {(templates.data ?? []).length === 0 ? (
-                  <option value="">No templates</option>
-                ) : (
-                  (templates.data ?? []).map((t) => (
-                    <option key={String(t.id)} value={String(t.id)}>
-                      {String(t.name ?? t.id)}
-                    </option>
-                  ))
-                )}
-              </select>
-              <button
-                className="btn"
-                type="button"
-                onClick={applySelectedTemplate}
-                disabled={!templateId || locked || applyTemplate.isPending}
-                title={locked ? "Unlock architecture to apply a template" : undefined}
-              >
-                Apply template
-              </button>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger
+                  className="btn"
+                  aria-label="Apply model template"
+                  disabled={locked || applyTemplate.isPending || templateList.length === 0}
+                  title={locked ? "Unlock architecture to apply a template" : "Apply a model template"}
+                >
+                  Template
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content className="menu" align="end" sideOffset={6}>
+                    {templateList.length === 0 ? (
+                      <div className="menu-meta">No templates available</div>
+                    ) : (
+                      templateList.map((t) => (
+                        <DropdownMenu.Item
+                          key={String(t.id)}
+                          className="menu-item"
+                          disabled={applyTemplate.isPending}
+                          onSelect={() => applyTemplate.mutate(String(t.id))}
+                        >
+                          {String(t.name ?? t.id)}
+                        </DropdownMenu.Item>
+                      ))
+                    )}
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
               <button className="btn btn-primary" onClick={() => analyze.mutate()} disabled={analyze.isPending}>
                 {analyze.isPending ? "Analyzing…" : "Analyze"}
               </button>
