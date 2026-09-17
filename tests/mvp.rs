@@ -128,6 +128,26 @@ async fn openapi_and_embedded_ui_are_served() {
 }
 
 #[tokio::test]
+async fn unknown_api_routes_return_json_not_html() {
+    let app = TestApp::spawn().await;
+    let req = Request::builder()
+        .method("GET")
+        .uri("/api/v1/definitely-missing")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let body = String::from_utf8_lossy(&bytes);
+    assert!(
+        !body.to_ascii_lowercase().contains("<!doctype"),
+        "api fallback must not return SPA HTML: {body}"
+    );
+    let json: Value = serde_json::from_str(&body).expect("json body");
+    assert_eq!(json["error"]["code"], "NOT_FOUND");
+}
+
+#[tokio::test]
 async fn mvp_closed_loop_and_tenant_isolation() {
     let mut app = TestApp::spawn().await;
 

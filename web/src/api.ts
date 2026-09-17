@@ -45,7 +45,21 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   });
   if (res.status === 204) return undefined as T;
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: { error?: { code?: string; message?: string } } = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      const looksHtml = /^\s*</.test(text);
+      throw new ApiError(
+        res.status,
+        "BAD_RESPONSE",
+        looksHtml
+          ? "API returned HTML instead of JSON — is the backend running the latest build?"
+          : `Invalid JSON response (${res.status})`,
+      );
+    }
+  }
   if (!res.ok) {
     throw new ApiError(
       res.status,

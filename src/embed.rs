@@ -8,7 +8,18 @@ pub async fn static_handler(uri: axum::http::Uri) -> axum::response::Response {
     use axum::http::{header, StatusCode};
     use axum::response::IntoResponse;
 
-    let path = uri.path().trim_start_matches('/');
+    let path = uri.path();
+    // Never SPA-fallback API routes — clients expect JSON, not index.html.
+    if path == "/api" || path.starts_with("/api/") {
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"error":{"code":"NOT_FOUND","message":"api route not found"}}"#,
+        )
+            .into_response();
+    }
+
+    let path = path.trim_start_matches('/');
     let file = if path.is_empty() {
         UiAssets::get("index.html")
     } else {

@@ -104,6 +104,8 @@ function CanvasInner({
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<Selection | null>(null);
+  const selectedRef = useRef<Selection | null>(null);
+  selectedRef.current = selected;
   const [overlayMode, setOverlayMode] = useState<OverlayMode>("threats");
   const [tool, setTool] = useState<CanvasTool>("select");
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
@@ -169,8 +171,9 @@ function CanvasInner({
     : "";
   useEffect(() => {
     if (!arch.data) return;
-    setNodes(toNodes(arch.data, marks, issueMarks, focusIds, strideById));
-    setEdges(toEdges(arch.data, marks, issueMarks));
+    const selectedIds = idsOfSelection(selectedRef.current);
+    setNodes(toNodes(arch.data, marks, issueMarks, focusIds, strideById, selectedIds));
+    setEdges(toEdges(arch.data, marks, issueMarks, selectedIds));
   }, [arch.data, focusIds, issueMarks, marks, setEdges, setNodes, strideById]);
   useEffect(() => {
     if (!graphKey) return;
@@ -560,14 +563,18 @@ function CanvasInner({
                 })),
                 ...selectedEdges.map((e) => ({ kind: "flow" as const, id: e.id })),
               ];
-              if (picked.length === 0) setSelected(null);
-              else if (picked.length === 1) setSelected(picked[0]!);
+              // Ignore empty flashes from programmatic node rebuilds after inspector edits.
+              // Explicit clear happens via onPaneClick / delete handlers.
+              if (picked.length === 0) return;
+              if (picked.length === 1) setSelected(picked[0]!);
               else setSelected({ kind: "many", ids: picked.map((row) => row.id) });
             }}
             onPaneClick={() => {
               setSelected(null);
               setFocusIds([]);
               setConnectFrom(null);
+              setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));
+              setEdges((eds) => eds.map((e) => ({ ...e, selected: false })));
             }}
             onNodesDelete={(deleted) => {
               const ids = new Set(deleted.map((n) => n.id));
@@ -670,14 +677,21 @@ function CanvasInner({
   );
 }
 
+function idsOfSelection(selection: Selection | null): string[] {
+  if (!selection) return [];
+  return selection.kind === "many" ? selection.ids : [selection.id];
+}
+
 function toNodes(
   arch: Architecture,
   marks: Map<string, OverlayMark>,
   issueMarks: Map<string, IssueMark>,
   focusIds: string[],
   strideById: Map<string, StrideBucket[]>,
+  selectedIds: string[] = [],
 ): Node[] {
   const focused = new Set(focusIds);
+  const selected = new Set(selectedIds);
   const boundaries: Node[] = arch.boundaries.map((b) => {
     const depth = boundaryDepth(b.id, arch.boundaries);
     return {
@@ -687,7 +701,7 @@ function toNodes(
       style: { width: b.width, height: b.height, zIndex: depth, pointerEvents: "none" },
       data: { label: b.name },
       selectable: true,
-      selected: focused.has(b.id),
+      selected: selected.has(b.id) || focused.has(b.id),
       zIndex: depth,
     };
   });
@@ -704,7 +718,7 @@ function toNodes(
       stride: strideById.get(el.id),
     },
     zIndex: 10,
-    selected: focused.has(el.id),
+    selected: selected.has(el.id) || focused.has(el.id),
   }));
   return [...boundaries, ...elements];
 }
@@ -713,7 +727,9 @@ function toEdges(
   arch: Architecture,
   overlayMarks: Map<string, OverlayMark>,
   issueMarks: Map<string, IssueMark>,
+  selectedIds: string[] = [],
 ): Edge[] {
+  const selected = new Set(selectedIds);
   return projectFlows(arch.flows, overlayMarks, issueMarks).map((flow) => {
     const color =
       flow.issue?.level === "error"
@@ -728,6 +744,7 @@ function toEdges(
       source: flow.source,
       target: flow.target,
       label: flow.protocol,
+      selected: selected.has(flow.id),
       className:
         [
           flow.crosses ? "flow-crossing" : "",
