@@ -949,6 +949,25 @@ select:disabled {
 .canvas-desk .flow-edge-selected {
   outline: 1px solid var(--patina);
 }
+.canvas-desk .flow-waypoint {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+  background: var(--sheet);
+  pointer-events: all;
+  cursor: grab;
+  z-index: 6;
+}
+.canvas-desk .flow-waypoint-ghost {
+  opacity: 0.45;
+}
+.canvas-desk .flow-waypoint:active {
+  cursor: grabbing;
+}
 .canvas-desk .react-flow__edge.flow-crossing .react-flow__edge-text {
   fill: var(--oxide);
 }

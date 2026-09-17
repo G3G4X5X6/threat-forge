@@ -76,4 +76,9 @@ describe("canvas element chrome", () => {
       /\.canvas-desk \.react-flow__node-boundary\s*\{[^}]*pointer-events:\s*none\s*!important/,
     );
   });
+
+  it("styles selected flow waypoint handles under the canvas desk", () => {
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint/);
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint-ghost/);
+  });
 });

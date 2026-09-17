@@ -822,6 +822,7 @@ function toEdges(
         overlay: flow.overlay,
         issue: flow.issue,
         crosses: flow.crosses,
+        waypoints: flow.waypoints,
       },
     };
   });
