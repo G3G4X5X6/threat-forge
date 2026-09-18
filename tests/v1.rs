@@ -852,7 +852,10 @@ async fn analyze_uses_threat_model_profile_to_select_rule_packs() {
         web_ids.contains(&"api.missing-authentication"),
         "{web_ids:?}"
     );
-    assert!(!web_ids.contains(&"cloud.public-data-store"), "{web_ids:?}");
+    assert!(
+        !web_ids.contains(&"stride.disclosure-public-data-store"),
+        "{web_ids:?}"
+    );
     assert!(
         web_cands.as_array().unwrap().iter().any(|c| {
             c["rule_id"] == "api.missing-authentication"
@@ -860,6 +863,101 @@ async fn analyze_uses_threat_model_profile_to_select_rule_packs() {
         }),
         "{web_cands}"
     );
+}
+
+#[tokio::test]
+async fn sdl_analyze_emits_stride_tie_candidates() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "SDL TIE", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "SDL flags", "environment": "production", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let yaml = r#"
+schema_version: "1.0"
+id: tm-sdl-tie
+name: SDL flags
+environment: production
+elements:
+  - id: actor
+    type: external_entity
+    name: User
+    position: { x: 40, y: 80 }
+  - id: proc
+    type: process
+    name: App
+    position: { x: 240, y: 80 }
+    properties: { internet_exposed: true, mass_assignment: true, privileged: true }
+  - id: store
+    type: data_store
+    name: Records
+    position: { x: 440, y: 80 }
+    properties: { public: true }
+flows:
+  - id: f1
+    source_id: actor
+    target_id: proc
+    protocol: HTTPS
+    encryption: { enabled: true }
+  - id: f2
+    source_id: proc
+    target_id: store
+    protocol: SQL
+    encryption: { enabled: true }
+boundaries: []
+"#;
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"content": yaml})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["status"], "succeeded", "{run}");
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let ids: Vec<&str> = cands
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["status"] == "candidate")
+        .map(|c| c["rule_id"].as_str().unwrap())
+        .collect();
+    assert!(ids.contains(&"stride.tampering-mass-assignment"), "{ids:?}");
+    assert!(ids.contains(&"stride.disclosure-public-data-store"), "{ids:?}");
+    assert!(ids.contains(&"stride.elevation-privileged-workload"), "{ids:?}");
 }
 
 #[tokio::test]
@@ -1203,7 +1301,7 @@ boundaries:
         "Cloud model",
         "cloud",
         cloud_yaml,
-        "cloud.public-data-store",
+        "stride.disclosure-public-data-store",
         &[
             "web.missing-csrf-protection",
             "stride.spoofing-unauthenticated-mesh",
@@ -1263,7 +1361,7 @@ boundaries:
         "microservice",
         mesh_yaml,
         "stride.spoofing-unauthenticated-mesh",
-        &["web.missing-csrf-protection", "cloud.public-data-store"],
+        &["web.missing-csrf-protection", "stride.disclosure-public-data-store"],
     )
     .await;
 }
