@@ -4,7 +4,7 @@
 `/api/v1`
 
 ## Resource groups
-Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates, Risks, Controls, Evidence, Findings, Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Diagram (`GET /threat-models/{id}/diagram`), Audit, API Tokens.
+Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates (`GET /candidates` org inbox of `status=candidate` rows; per-model `GET /threat-models/{id}/candidates` unchanged), Risks, Controls, Evidence, Findings, Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Diagram (`GET /threat-models/{id}/diagram`), Audit, API Tokens.
 
 ## Patterns
 GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.

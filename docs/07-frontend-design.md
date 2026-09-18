@@ -12,7 +12,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat Management
 - Risk Management
 - Control Management
-- Findings Center (`/findings`) lists organization-wide findings and open remediation with filters, status updates, and deep links into the model workspace (`?tab=findings` / `?tab=remediation`).
+- Findings Center (`/findings`) lists pending Threat Candidates (deep link to the model Review tab via `?tab=candidates&selected=`), organization-wide findings, and open remediation. Candidate accept/reject/suppress stays on the model. Projects count hints link to `/findings#candidates`, `#findings`, and `#remediation`; open risks stay on the model.
 - Remediation
 - Libraries
 - Rule Packs
