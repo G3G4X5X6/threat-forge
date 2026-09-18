@@ -1,0 +1,19 @@
+id: cloud.component-outside-zone
+version: 1.0.0
+name: Workload or Store Outside Trust Zone
+scope:
+  primary: data_store
+match:
+  element_types: [data_store, microservice, service, process, queue]
+conditions:
+  all:
+    - expr: element.in_trust_boundary == false
+threat:
+  library_id: component-outside-trust-zone
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is not inside a VPC, cluster, or other trust zone."
+recommendations:
+  - control_id: place-in-trust-zone
+tags: [cloud, disclosure]

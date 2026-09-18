@@ -10,11 +10,11 @@ conditions:
     - expr: element.internet_exposed == true
     - expr: element.csrf_protection == false
 threat:
-  library_id: missing-authentication
+  library_id: missing-csrf-protection
   severity: medium
-  stride: spoofing
+  stride: tampering
 evidence:
   template: "{{element.name}} is internet exposed without CSRF protection."
 recommendations:
-  - control_id: authentication-required
+  - control_id: csrf-protection
 tags: [web, csrf]

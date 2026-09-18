@@ -57,7 +57,7 @@ Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
 ## v1 exclusions
-AI Agent, code-to-threat-model generation, real-time collaborative editing, full ATT&CK analysis, automatic attack-path reasoning, real Jira/GitLab integrations, mandatory MFA, cloud discovery and automated exploit validation.
+AI Agent, code-to-threat-model generation, real-time collaborative editing, automatic attack-path reasoning, real Jira/GitLab integrations, mandatory MFA, cloud discovery and automated exploit validation.
 
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.
@@ -146,7 +146,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Finding-backed remediation tasks.
 - Threat/Control libraries at Global, Organization and Project levels.
 - Rule packs and control packs with immutable versions.
-- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK reserved, NIST, ISO, Custom.
+- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK Enterprise catalog, NIST, ISO, Custom.
 - Deterministic Threat Engine with Built-in + YAML/CEL + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.
@@ -197,7 +197,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 # Threat Modeling Methodology
 
 ## v1 methods
-STRIDE is the default method and is represented through the generic taxonomy/library/rule system. Additional packs cover Core, Web, API, Cloud and Container security.
+STRIDE is the default method and is represented through the generic taxonomy/library/rule system. Additional packs cover Core, Web, API, Cloud, Container and Microservice security. Cloud Analyze adds encryption-at-rest, exposed queues, and zone membership; Container Analyze adds host-network workloads. Web Analyze adds CSRF and insecure cookies; API Analyze adds missing authorization after authentication; Microservice Analyze adds missing mTLS in addition to unauthenticated mesh spoofing. Public stores and privileged processes remain STRIDE rules so every kit that loads stride can flag them once.
 
 ## STRIDE
 - Spoofing
@@ -248,7 +248,7 @@ A Threat may have many scenarios. Each scenario can create multiple Risks.
 Stores calculated likelihood/impact/score and optional input/final overrides, each with reason, actor and timestamp. Manual risks are allowed.
 
 ## Finding
-Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects.
+Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects. SARIF import creates Findings (`source=sarif`) and Evidence; it does not create Threats.
 
 ## Evidence
 Text, URL, JSON, screenshot, PDF, log or file; stored metadata plus object-storage reference where applicable.
@@ -471,7 +471,7 @@ Candidates are not blindly merged. A deterministic fingerprint identifies equiva
 For every candidate expose rule, scope, evaluated conditions, actual values, traversal, evidence and recommendation.
 
 ## Review
-Accept, reject, suppress, edit, assign, severity/status change and bulk operations. Suppression requires reason and optional expiry.
+Accept, reject, suppress, **severity and assignee edits** (`PATCH /candidates/{id}`), and **bulk review** (`POST /candidates/bulk`, max 100 ids). Suppression and rejection still require a reason. Bulk validates every id in the tenant first, then applies. Severity is `info|low|medium|high|critical`; accept materializes the patched severity onto the Threat. Assignee is a free-text owner/team label, not a user-id foreign key.
 
 ## Threat library
 Global System Library + Organization Library + Project Custom Library.
@@ -504,7 +504,7 @@ overridden_at
 Original calculated values are immutable history.
 
 ## Treatment
-Mitigate, Accept, Avoid, Transfer, Reject; lifecycle includes Open, In Review, Treatment Planned, Mitigated, Verified, Accepted, False Positive, Rejected and Deferred.
+Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are advanced with `PATCH /risks/{id}/status`; `GET /risks/{id}/treatments` is the history. Statuses: Open, In Review, Treatment Planned, Mitigated, Verified, Accepted, False Positive, Rejected, Deferred.
 
 ## Matrix
 Interactive 5×5 UI with live calculated/final score.
@@ -547,10 +547,12 @@ Controlled context includes element, source, target, incoming/outgoing flows, bo
 Configurable maximum depth; default 3. No arbitrary database access from CEL. Complex graph queries use approved query functions.
 
 ## Execution
-Manual, save, publish, scheduled, API and CLI triggers are configurable by Analysis Policy.
+Manual, API and CLI Analyze are always available. Per-model Analysis Policy (`PUT /threat-models/{id}/analysis-policy`) can also enqueue the same job on architecture save, on publish, or every `schedule_hours` (1–168). Policy-triggered runs use `wait=false` and skip if a claimable analysis is already queued or running. Default policy is all off.
 
 ## Rule packs
-Core, Web, API, Cloud, Container and STRIDE. Packs support inheritance/override; rule execution uses priority/order rather than complex dependency graphs.
+Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, denial of service when rate limiting is missing on internet-facing processes, tampering when an internet-facing process allows mass assignment, information disclosure when a data store is public, and elevation of privilege when a process or workload is privileged.
+
+Builtin `cloud` and `container` packs add independent evidence-bound rules: unencrypted data stores, internet-exposed unauthenticated queues, workloads/stores/queues outside a trust zone, and host-network workloads. They do not reintroduce `cloud.public-data-store` or `container.privileged-workload`.
 
 ## Lifecycle
 Draft → Testing → Review → Published → Deprecated → Archived. Published versions are immutable.
@@ -569,13 +571,13 @@ Positive, negative and regression tests. Simulation is read-only.
 Objective, description, implementation guidance, verification procedure, evidence requirements, owner, status, automation metadata, taxonomy mappings and references.
 
 ## Mapping
-Threat ↔ Control is many-to-many.
+Threat ↔ Control is many-to-many (`GET`/`POST /controls/{id}/threats`).
 
 ## Implementation
 A library Control is instantiated in project/model context as ControlImplementation.
 
 Statuses:
-Not Implemented, Partially Implemented, Implemented, Verified, Not Applicable.
+Not Implemented, Partially Implemented, Implemented, Verified, Not Applicable (`PATCH /controls/{id}`). Verification records pass/partial/fail.
 
 Verification stores procedure/result/evidence/actor/time.
 
@@ -649,10 +651,10 @@ File/Text/URL → Format Detection → Parser → Normalized Intermediate Model 
 Parsers never directly mutate the formal model.
 
 ## Formats
-v1: canonical JSON/YAML; Markdown/HTML/PDF import through draft parsers where practical; adapters are extensible for external tools.
+v1: canonical JSON/YAML. Markdown/HTML import extract a fenced or `<pre>`/`<code>` canonical payload into the same draft pipeline; PDF import is deferred. External adapters remain reserved.
 
 ## Security formats
-Generic security finding import, SARIF support and SBOM boundary/reserved adapters. Imported scanner data becomes Evidence/Finding/Component context and does not automatically assert a Threat without analysis/review.
+Generic security finding import: HTTP `POST /api/v1/threat-models/{id}/findings/import` parses SARIF 2.1 into Finding + Evidence (`source=sarif`) without asserting a Threat. SBOM adapters remain reserved.
 
 ## Export
 JSON, YAML, Markdown, HTML, SVG/PNG diagram. Native PDF remains deferred. `GET /threat-models/{id}/diagram` renders from canonical Architecture.
@@ -671,7 +673,7 @@ Adapter interface reserved for Threat Dragon, Microsoft Threat Modeling Tool, Ir
 `/api/v1`
 
 ## Resource groups
-Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates, Risks, Controls, Evidence, Findings, Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Audit, API Tokens.
+Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates, Risks, Controls, Evidence, Findings (`POST /threat-models/{id}/findings/import` SARIF 2.1), Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Audit, API Tokens.
 
 ## Patterns
 GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.
@@ -930,10 +932,10 @@ Do not bypass repository authorization, disable audit, write directly to DB from
 Professional threat modeling core: Canvas, architecture model, STRIDE/Core/Web/API/Cloud/Container rules, Threat Candidate review, Risk, Control/Verification, Evidence, Findings, remediation, validation, revision, audit, reports, CLI, REST/SSE, SQLite job system, plugins, single binary.
 
 ## v1.x
-More rule packs, taxonomy mappings, external format adapters, S3, OIDC, MFA, richer integrations.
+More rule packs, taxonomy mappings, Enterprise ATT&CK catalog + Analyze mappings + coverage matrix + Navigator export (no automatic attack-path), external format adapters, S3, OIDC, MFA, richer integrations.
 
 ## v2
-AI Agent, code-to-threat-model assistance, advanced Attack View, ATT&CK analysis, attack-path reasoning, collaborative editing, Jira/GitLab integrations.
+AI Agent, code-to-threat-model assistance, advanced Attack View, attack-path reasoning, collaborative editing, Jira/GitLab integrations.
 
 ## Explicit principle
 AI must enhance evidence-driven engineering rather than replace deterministic security controls.

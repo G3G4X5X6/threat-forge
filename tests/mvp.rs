@@ -200,6 +200,15 @@ async fn mvp_closed_loop_and_tenant_isolation() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let (status, body) = app
         .json(

@@ -1,0 +1,19 @@
+id: container.host-network
+version: 1.0.0
+name: Host Network Workload
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.host_network == true
+threat:
+  library_id: host-network-workload
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} shares the host network namespace."
+recommendations:
+  - control_id: restrict-host-network
+tags: [container, elevation]

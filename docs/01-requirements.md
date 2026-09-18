@@ -8,7 +8,7 @@
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.
 - Revision, named Snapshot, Diff, Compare, Restore and Audit.
-  - Compare diffs two model revisions from CanonicalModel `snapshot_json`: architecture (elements, flows, boundaries) plus domain summaries (threats, risks, candidates — id/title/status/severity). Layout-only position/size changes are ignored. Architecture saves, named snapshots, and candidate reviews each write a revision that captures the current workspace.
+  - Compare diffs two model revisions from CanonicalModel `snapshot_json`: architecture (elements, flows, boundaries) plus domain summaries (threats, risks, candidates, controls, findings, remediations — id/title/status/severity). Layout-only position/size changes are ignored. Architecture saves, named snapshots, and candidate reviews each write a revision that captures the current workspace.
 - Architecture elements: External Entity, Process, Service, Microservice, Application, Data Store, Queue, API Endpoint, Asset, Data.
 - One-way Data Flows; bidirectional communication is represented by two flows.
 - Nested Trust Boundaries with membership.
@@ -16,7 +16,7 @@
 - Finding-backed remediation tasks.
 - Threat/Control libraries at Global, Organization and Project levels.
 - Rule packs and control packs with immutable versions.
-- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK reserved, NIST, ISO, Custom.
+- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK, NIST, ISO, Custom.
 - Deterministic Threat Engine with Built-in + YAML (built-in expression DSL) + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.

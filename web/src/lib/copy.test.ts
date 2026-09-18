@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds, candidateSeverityValid, riskStatusValid } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -83,10 +83,23 @@ describe("workspace copy helpers", () => {
     expect(reviewReasonValid("accept", "")).toBe(true);
   });
 
+  it("accepts only catalog severities for candidate edits", () => {
+    expect(candidateSeverityValid("critical")).toBe(true);
+    expect(candidateSeverityValid("medium")).toBe(true);
+    expect(candidateSeverityValid("apocalyptic")).toBe(false);
+    expect(candidateSeverityValid("")).toBe(false);
+  });
+
   it("requires a scored override with an explicit reason", () => {
     expect(riskOverrideValid(2, 2, "WAF compensating control")).toBe(true);
     expect(riskOverrideValid(0, 2, "WAF compensating control")).toBe(false);
     expect(riskOverrideValid(2, 6, "WAF compensating control")).toBe(false);
     expect(riskOverrideValid(2, 2, "  ")).toBe(false);
+  });
+
+  it("accepts documented risk lifecycle statuses", () => {
+    expect(riskStatusValid("treatment_planned")).toBe(true);
+    expect(riskStatusValid("false_positive")).toBe(true);
+    expect(riskStatusValid("wishful")).toBe(false);
   });
 });

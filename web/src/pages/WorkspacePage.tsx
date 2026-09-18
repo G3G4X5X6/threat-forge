@@ -3,9 +3,10 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import type { AuthUser, Candidate, Issue } from "../api";
+import type { AuthUser, Candidate, EntityDiff, ImportDraft, Issue } from "../api";
 import { client } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
+import { cellClass, filterAttackTechniques, navigatorDownloadName } from "../lib/attack";
 import {
   acceptedThreatForCandidate,
   affectedIdsForRecord,
@@ -17,8 +18,16 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
+import {
+  parseAnalysisPolicy,
+  parseScheduleSelect,
+  scheduleOptions,
+  scheduleSelectValue,
+  type AnalysisPolicy,
+} from "../lib/analysis-policy";
+import { commitBlockedMessage, describeTally, hasDiff, inventorySummary, previewLabels } from "../lib/import-draft";
 import { useUi, type WorkspaceTab } from "../store";
 
 function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
@@ -65,6 +74,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "evidence", label: "Evidence", overflow: true },
   { id: "libraries", label: "Libraries", overflow: true },
   { id: "reports", label: "Reports", overflow: true },
+  { id: "attack", label: "ATT&CK", overflow: true },
   { id: "activity", label: "Activity", overflow: true },
   { id: "audit", label: "Audit", overflow: true },
 ];
@@ -113,15 +123,21 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
+      void qc.invalidateQueries({ queryKey: ["attack-coverage", modelId] });
       if (tab !== "canvas") setTab("candidates");
       toast(tab === "canvas" ? "Analysis finished. Marks updated on the diagram." : "Analysis finished");
     },
     onError: (err: Error) => toast(err.message),
   });
   const loadExample = useMutation({
-    mutationFn: () => client.importModel(modelId, EXAMPLE_MODEL),
+    mutationFn: async () => {
+      await client.importModel(modelId, EXAMPLE_MODEL);
+      return client.commitImportDraft(modelId);
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
       toast("Example architecture loaded");
     },
     onError: (err: Error) => toast(err.message),
@@ -149,16 +165,16 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const importFile = useMutation({
     mutationFn: (content: string) => client.importModel(modelId, content),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
-      void qc.invalidateQueries({ queryKey: ["model", modelId] });
-      toast("Architecture imported");
+      void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
+      toast("Import draft ready to review");
     },
     onError: (err: Error) => toast(err.message),
   });
   const pickImportFile = () => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".yaml,.yml,.json,text/yaml,application/json";
+    input.accept =
+      ".yaml,.yml,.json,.md,.markdown,.html,.htm,.pdf,text/yaml,application/json,text/markdown,text/html,application/pdf";
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -236,6 +252,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
         {model.isError && (
           <QueryError message={(model.error as Error).message} onRetry={() => void model.refetch()} />
         )}
+        <ImportDraftPanel modelId={modelId} />
         {validate.data && <IssueStrip issues={validate.data.issues} />}
         <Tabs.Root
           className="workspace-tabs-root"
@@ -388,6 +405,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               queryKey="runs"
               loader={client.runs}
               empty="Run Analyze to create an analysis history."
+              header={<AnalysisPolicyPanel modelId={modelId} model={model.data} />}
             />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="revisions">
@@ -405,6 +423,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           <Tabs.Content className="workspace-panel" value="reports">
             <Reports modelId={modelId} />
           </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="attack">
+            <AttackMatrix modelId={modelId} modelName={String(model.data?.name ?? "")} />
+          </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="activity">
             <Activity modelId={modelId} user={user} />
           </Tabs.Content>
@@ -414,6 +435,116 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
         </Tabs.Root>
       </div>
     </Shell>
+  );
+}
+
+function ImportDraftPanel({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const setTab = useUi((s) => s.setTab);
+  const setFocusIds = useUi((s) => s.setFocusIds);
+  const draft = useQuery({
+    queryKey: ["import-draft", modelId],
+    queryFn: () => client.importDraft(modelId),
+  });
+  const commit = useMutation({
+    mutationFn: () => client.commitImportDraft(modelId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
+      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["runs", modelId] });
+      void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      toast("Architecture committed from import");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const discard = useMutation({
+    mutationFn: () => client.discardImportDraft(modelId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
+      toast("Import draft discarded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const row = draft.data;
+  if (!row) return null;
+  const blocked = commitBlockedMessage(row.can_commit, row.issues);
+  const busy = commit.isPending || discard.isPending;
+  return (
+    <section className="import-draft" id="import-draft" aria-label="Pending import">
+      <div className="import-draft-head">
+        <div>
+          <strong>Pending import</strong>
+          <p className="kicker">
+            Live architecture is unchanged until you commit this {row.format.toUpperCase()} draft (
+            {inventorySummary(row.summary)}).
+          </p>
+        </div>
+        <div className="row">
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={!row.can_commit || busy}
+            onClick={() => commit.mutate()}
+          >
+            Commit architecture
+          </button>
+          <button className="btn" type="button" disabled={busy} onClick={() => discard.mutate()}>
+            Discard draft
+          </button>
+        </div>
+      </div>
+      {blocked && <p className="kicker import-draft-block">{blocked}</p>}
+      <div className="import-draft-counts">
+        <span>{describeTally("Elements", row.diff.elements)}</span>
+        <span>{describeTally("Flows", row.diff.flows)}</span>
+        <span>{describeTally("Boundaries", row.diff.boundaries)}</span>
+      </div>
+      <ImportDiffLines draft={row} />
+      {row.issues.length > 0 && (
+        <div className="import-draft-issues">
+          {row.issues.map((issue, index) => (
+            <button
+              key={`${issue.code}-${issue.path ?? index}`}
+              className="btn"
+              type="button"
+              onClick={() => {
+                if (!issue.path) return;
+                setFocusIds([issue.path]);
+                setTab("canvas");
+              }}
+            >
+              {issue.level} {issue.code}
+            </button>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function ImportDiffLines({ draft }: { draft: ImportDraft }) {
+  const groups: Array<{ title: string; diff: EntityDiff }> = [
+    { title: "Elements", diff: draft.diff.elements },
+    { title: "Flows", diff: draft.diff.flows },
+    { title: "Boundaries", diff: draft.diff.boundaries },
+  ];
+  const visible = groups.filter((group) => hasDiff(group.diff));
+  if (visible.length === 0) {
+    return <p className="kicker">No architecture changes versus the live model.</p>;
+  }
+  return (
+    <div className="import-draft-diff">
+      {visible.map((group) => (
+        <p key={group.title}>
+          <b>{group.title}.</b>
+          {group.diff.added.length > 0 ? ` Added ${previewLabels(group.diff.added)}.` : ""}
+          {group.diff.removed.length > 0 ? ` Removed ${previewLabels(group.diff.removed)}.` : ""}
+          {group.diff.changed.length > 0 ? ` Changed ${previewLabels(group.diff.changed)}.` : ""}
+        </p>
+      ))}
+    </div>
   );
 }
 
@@ -495,6 +626,9 @@ function Candidates({ modelId }: { modelId: string }) {
   const setFocusIds = useUi((s) => s.setFocusIds);
   const [filter, setFilter] = useState("");
   const [reason, setReason] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [severity, setSeverity] = useState("medium");
+  const [assignee, setAssignee] = useState("");
   const q = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const act = useMutation({
     mutationFn: ({ id, action, reason }: { id: string; action: "accept" | "reject" | "suppress"; reason?: string }) => {
@@ -523,16 +657,60 @@ function Candidates({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const patch = useMutation({
+    mutationFn: ({ id, severity, assignee }: { id: string; severity: string; assignee: string }) =>
+      client.patchCandidate(id, { severity, assignee }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      void qc.invalidateQueries({ queryKey: ["candidates-inbox"] });
+      toast("Candidate updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const bulk = useMutation({
+    mutationFn: ({
+      action,
+      ids,
+      reason,
+    }: {
+      action: "accept" | "reject" | "suppress";
+      ids: string[];
+      reason?: string;
+    }) => client.bulkReview(action, ids, reason),
+    onSuccess: async (_, vars) => {
+      void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      void qc.invalidateQueries({ queryKey: ["candidates-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["findings", modelId] });
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      setReason("");
+      setPicked([]);
+      if (vars.action === "accept") setTab("threats");
+      toast(`Reviewed ${vars.ids.length} candidates`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
     return (q.data ?? []).filter(
       (c) =>
         c.title.toLowerCase().includes(query) ||
         c.rule_id.toLowerCase().includes(query) ||
-        c.severity.toLowerCase().includes(query),
+        c.severity.toLowerCase().includes(query) ||
+        (c.assignee ?? "").toLowerCase().includes(query),
     );
   }, [filter, q.data]);
   const selected = rows.find((c) => c.id === selectedId) ?? rows[0];
+  const pending = rows.filter((c) => c.status === "candidate");
+  useEffect(() => {
+    if (!selected) return;
+    setSeverity(selected.severity);
+    setAssignee(selected.assignee ?? "");
+  }, [selected?.id, selected?.severity, selected?.assignee]);
   const review = (action: "accept" | "reject" | "suppress") => {
     if (!selected) return;
     if (!reviewReasonValid(action, reason)) {
@@ -541,6 +719,31 @@ function Candidates({ modelId }: { modelId: string }) {
     }
     act.mutate({ id: selected.id, action, reason: reason.trim() || undefined });
   };
+  const saveEdits = () => {
+    if (!selected || selected.status !== "candidate") return;
+    if (!candidateSeverityValid(severity)) {
+      toast("Severity must be info, low, medium, high, or critical");
+      return;
+    }
+    patch.mutate({ id: selected.id, severity, assignee });
+  };
+  const bulkReview = (action: "accept" | "reject" | "suppress") => {
+    const ids = picked.filter((id) => pending.some((row) => row.id === id));
+    if (ids.length === 0) {
+      toast("Select at least one pending candidate");
+      return;
+    }
+    if (!reviewReasonValid(action, reason)) {
+      toast(action === "suppress" ? "Suppression requires a reason" : "Rejection requires a reason");
+      return;
+    }
+    bulk.mutate({ action, ids, reason: reason.trim() || undefined });
+  };
+  const togglePicked = (id: string, on: boolean) => {
+    setPicked((prev) => (on ? Array.from(new Set([...prev, id])) : prev.filter((item) => item !== id)));
+  };
+  const allPendingPicked = pending.length > 0 && pending.every((row) => picked.includes(row.id));
+  const busy = act.isPending || patch.isPending || bulk.isPending;
 
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -556,6 +759,20 @@ function Candidates({ modelId }: { modelId: string }) {
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter by title, rule, or severity"
         />
+        {pending.length > 0 && (
+          <div className="row" style={{ marginTop: 10 }}>
+            <button className="btn btn-primary" type="button" disabled={busy} onClick={() => bulkReview("accept")}>
+              Bulk accept
+            </button>
+            <button className="btn" type="button" disabled={busy} onClick={() => bulkReview("reject")}>
+              Bulk reject
+            </button>
+            <button className="btn" type="button" disabled={busy} onClick={() => bulkReview("suppress")}>
+              Bulk suppress
+            </button>
+            <span className="kicker">{picked.filter((id) => pending.some((row) => row.id === id)).length} selected</span>
+          </div>
+        )}
         {q.isLoading && <div className="busy">Loading candidates…</div>}
         {!q.isLoading && rows.length === 0 && (
           <div className="empty">No candidates. Draw architecture, then run Analyze.</div>
@@ -564,9 +781,19 @@ function Candidates({ modelId }: { modelId: string }) {
           <table className="table">
             <thead>
               <tr>
+                <th>
+                  <input
+                    type="checkbox"
+                    aria-label="Select all pending candidates"
+                    checked={allPendingPicked}
+                    disabled={pending.length === 0}
+                    onChange={(e) => setPicked(e.target.checked ? pending.map((row) => row.id) : [])}
+                  />
+                </th>
                 <th>Candidate</th>
                 <th>Rule</th>
                 <th>Severity</th>
+                <th>Assignee</th>
                 <th>Status</th>
               </tr>
             </thead>
@@ -578,11 +805,22 @@ function Candidates({ modelId }: { modelId: string }) {
                   data-selected={c.id === selected?.id}
                   onClick={() => setSelectedId(c.id)}
                 >
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label="Select candidate"
+                      disabled={c.status !== "candidate"}
+                      checked={picked.includes(c.id)}
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => togglePicked(c.id, e.target.checked)}
+                    />
+                  </td>
                   <td>{c.title}</td>
                   <td className="mono">{c.rule_id}</td>
                   <td>
                     <span className={`chip chip-${c.severity}`}>{c.severity}</span>
                   </td>
+                  <td>{c.assignee || "—"}</td>
                   <td>{prettyStatus(c.status)}</td>
                 </tr>
               ))}
@@ -611,6 +849,32 @@ function Candidates({ modelId }: { modelId: string }) {
             {selected.status === "candidate" && (
               <>
                 <label className="field">
+                  <span>Severity</span>
+                  <select
+                    aria-label="Candidate severity"
+                    value={severity}
+                    onChange={(e) => setSeverity(e.target.value)}
+                  >
+                    {CANDIDATE_SEVERITIES.map((value) => (
+                      <option key={value} value={value}>
+                        {value}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Assignee</span>
+                  <input
+                    value={assignee}
+                    onChange={(e) => setAssignee(e.target.value)}
+                    placeholder="Owner or team"
+                    aria-label="Assignee"
+                  />
+                </label>
+                <button className="btn" type="button" disabled={busy} onClick={saveEdits}>
+                  Save review edits
+                </button>
+                <label className="field">
                   <span>Reject / suppress reason</span>
                   <textarea
                     value={reason}
@@ -621,13 +885,13 @@ function Candidates({ modelId }: { modelId: string }) {
                   />
                 </label>
                 <div className="row">
-                  <button className="btn btn-primary" onClick={() => review("accept")} disabled={act.isPending}>
+                  <button className="btn btn-primary" onClick={() => review("accept")} disabled={busy}>
                     Accept
                   </button>
-                  <button className="btn" onClick={() => review("reject")} disabled={act.isPending}>
+                  <button className="btn" onClick={() => review("reject")} disabled={busy}>
                     Reject
                   </button>
-                  <button className="btn" onClick={() => review("suppress")} disabled={act.isPending}>
+                  <button className="btn" onClick={() => review("suppress")} disabled={busy}>
                     Suppress
                   </button>
                 </div>
@@ -853,6 +1117,111 @@ function WorkInspector({
   );
 }
 
+function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: string }) {
+  const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
+  const toast = useUi((s) => s.toast);
+  const coverage = useQuery({
+    queryKey: ["attack-coverage", modelId],
+    queryFn: () => client.attackCoverage(modelId),
+  });
+  const exportLayer = useMutation({
+    mutationFn: () => client.attackNavigator(modelId),
+    onSuccess: (layer) => {
+      downloadText(
+        navigatorDownloadName(modelName),
+        JSON.stringify(layer, null, 2),
+        "application/json",
+      );
+      toast("Navigator layer exported");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const openCell = (status: string, candidateIds: string[], threatIds: string[]) => {
+    if (status === "candidate" && candidateIds[0]) {
+      setSelectedId(candidateIds[0]);
+      setTab("candidates");
+      return;
+    }
+    if (status === "threat" && threatIds[0]) {
+      setSelectedId(threatIds[0]);
+      setTab("threats");
+    }
+  };
+
+  if (coverage.isError) {
+    return (
+      <QueryError
+        message={(coverage.error as Error).message}
+        onRetry={() => void coverage.refetch()}
+      />
+    );
+  }
+
+  return (
+    <div className="workspace-body">
+      <div className="page attack-matrix" id="attack-matrix">
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+          <div>
+            <h2 className="display" style={{ fontSize: 22 }}>
+              ATT&amp;CK coverage
+            </h2>
+            <p className="kicker">
+              Enterprise {coverage.data?.spec_version ?? "…"} · mapped techniques, not an attack path
+            </p>
+          </div>
+          <button
+            className="btn"
+            type="button"
+            disabled={exportLayer.isPending}
+            onClick={() => exportLayer.mutate()}
+          >
+            Export Navigator
+          </button>
+        </div>
+        {coverage.isLoading && <div className="busy">Loading ATT&amp;CK matrix…</div>}
+        <div className="attack-grid">
+          {(coverage.data?.tactics ?? []).map((tactic) => (
+            <section key={tactic.key} className="attack-column">
+              <h3>
+                {tactic.name}
+                <span className="kicker">{tactic.key}</span>
+              </h3>
+              {tactic.techniques.map((technique) => (
+                <div key={technique.key} className="attack-tech">
+                  <button
+                    type="button"
+                    className={cellClass(technique.status)}
+                    disabled={technique.status === "none"}
+                    onClick={() =>
+                      openCell(technique.status, technique.candidate_ids, technique.threat_ids)
+                    }
+                  >
+                    <strong>{technique.key}</strong>
+                    <span>{technique.name}</span>
+                  </button>
+                  {technique.subtechniques.map((sub) => (
+                    <button
+                      key={sub.key}
+                      type="button"
+                      className={`${cellClass(sub.status)} attack-cell-sub`}
+                      disabled={sub.status === "none"}
+                      onClick={() => openCell(sub.status, sub.candidate_ids, sub.threat_ids)}
+                    >
+                      <strong>{sub.key}</strong>
+                      <span>{sub.name}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
+            </section>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario"; empty: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
@@ -871,6 +1240,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const [threatStatus, setThreatStatus] = useState<(typeof THREAT_STATUSES)[number]>("open");
   const [threatTaxonomy, setThreatTaxonomy] = useState<Array<{ scheme: string; key: string }>>([]);
   const [taxonomyPick, setTaxonomyPick] = useState("CWE:CWE-306");
+  const [attackQuery, setAttackQuery] = useState("");
   const [scenarioTitle, setScenarioTitle] = useState("");
   const [scenarioDescription, setScenarioDescription] = useState("");
   const [scenarioActor, setScenarioActor] = useState("");
@@ -1015,7 +1385,9 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     value={taxonomyPick}
                     onChange={(e) => setTaxonomyPick(e.target.value)}
                   >
-                    {(taxonomyCatalog.data ?? []).map((item) => {
+                    {(taxonomyCatalog.data ?? [])
+                      .filter((item) => String(item.scheme) !== "ATT&CK")
+                      .map((item) => {
                       const scheme = String(item.scheme);
                       const key = String(item.key);
                       return (
@@ -1041,6 +1413,47 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                   >
                     Add
                   </button>
+                </div>
+                <div className="stack" style={{ gap: 6 }}>
+                  <input
+                    className="search"
+                    aria-label="ATT&CK technique"
+                    value={attackQuery}
+                    onChange={(e) => setAttackQuery(e.target.value)}
+                    placeholder="Find ATT&CK technique"
+                  />
+                  {filterAttackTechniques(
+                    (taxonomyCatalog.data ?? [])
+                      .filter((item) => String(item.scheme) === "ATT&CK")
+                      .map((item) => ({
+                        key: String(item.key ?? ""),
+                        name: String(item.name ?? ""),
+                        item_kind:
+                          item.item_kind == null ? null : String(item.item_kind),
+                      })),
+                    attackQuery,
+                  )
+                    .slice(0, 20)
+                    .map((item) => {
+                      const key = String(item.key);
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            setThreatTaxonomy((rows) =>
+                              rows.some((row) => row.scheme === "ATT&CK" && row.key === key)
+                                ? rows
+                                : [...rows, { scheme: "ATT&CK", key }],
+                            );
+                            setAttackQuery("");
+                          }}
+                        >
+                          {key} — {String(item.name)}
+                        </button>
+                      );
+                    })}
                 </div>
               </div>
               <button
@@ -1129,6 +1542,33 @@ function Findings({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const importSarif = useMutation({
+    mutationFn: (content: string) => client.importSarif(modelId, content),
+    onSuccess: (body) => {
+      void qc.invalidateQueries({ queryKey: ["findings", modelId] });
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["findings-inbox"] });
+      toast(
+        `Imported ${body.imported} SARIF finding${body.imported === 1 ? "" : "s"} (${body.skipped} skipped, ${body.unmatched} unmatched)`,
+      );
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const pickSarifFile = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".sarif,.json,application/json,application/sarif+json";
+    input.onchange = () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      void file.text().then(
+        (content) => importSarif.mutate(content),
+        (err: Error) => toast(err.message),
+      );
+    };
+    input.click();
+  };
   const openRemediation = useMutation({
     mutationFn: (finding: Record<string, unknown>) =>
       client.createRemediation(modelId, {
@@ -1152,8 +1592,13 @@ function Findings({ modelId }: { modelId: string }) {
       <div className="page" style={{ paddingTop: 12 }}>
         {q.isLoading && <div className="busy">Loading findings…</div>}
         {!q.isLoading && rows.length === 0 && (
-          <div className="empty">Findings are created from accepted threats.</div>
+          <div className="empty">Findings come from accepted threats or SARIF import.</div>
         )}
+        <div className="row" style={{ marginBottom: 10 }}>
+          <button className="btn" type="button" disabled={importSarif.isPending} onClick={pickSarifFile}>
+            Import SARIF
+          </button>
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -1161,6 +1606,7 @@ function Findings({ modelId }: { modelId: string }) {
                 <th>Finding</th>
                 <th>Severity</th>
                 <th>Status</th>
+                <th>Source</th>
               </tr>
             </thead>
             <tbody>
@@ -1176,6 +1622,7 @@ function Findings({ modelId }: { modelId: string }) {
                     {row.severity ? <span className={`chip chip-${String(row.severity)}`}>{String(row.severity)}</span> : null}
                   </td>
                   <td>{prettyStatus(String(row.status))}</td>
+                  <td>{prettyStatus(String(row.source ?? ""))}</td>
                 </tr>
               ))}
             </tbody>
@@ -1191,6 +1638,10 @@ function Findings({ modelId }: { modelId: string }) {
         actions={
           selected ? (
             <div className="stack" style={{ gap: 10 }}>
+              <p className="kicker">
+                Source {prettyStatus(String(selected.source ?? ""))}
+                {selected.fingerprint ? ` · ${String(selected.fingerprint).slice(0, 12)}` : ""}
+              </p>
               <label className="stack" style={{ gap: 4 }}>
                 <span className="kicker">Status</span>
                 <select
@@ -1229,16 +1680,84 @@ function Findings({ modelId }: { modelId: string }) {
   );
 }
 
+function AnalysisPolicyPanel({
+  modelId,
+  model,
+}: {
+  modelId: string;
+  model: Record<string, unknown> | undefined;
+}) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const policy = parseAnalysisPolicy(model?.analysis_policy ?? model?.analysis_policy_json);
+  const save = useMutation({
+    mutationFn: (next: AnalysisPolicy) => client.putAnalysisPolicy(modelId, next),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["runs", modelId] });
+      toast("Analysis policy saved");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const update = (patch: Partial<AnalysisPolicy>) => {
+    save.mutate({ ...policy, ...patch });
+  };
+  return (
+    <div className="analysis-policy" id="analysis-policy">
+      <p className="kicker">
+        Automatic Analyze uses the same rule packs as the Analyze button; it does not wait in the browser.
+      </p>
+      <div className="policy-row">
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={policy.on_save}
+            disabled={save.isPending}
+            onChange={(event) => update({ on_save: event.target.checked })}
+          />
+          Analyze on save
+        </label>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={policy.on_publish}
+            disabled={save.isPending}
+            onChange={(event) => update({ on_publish: event.target.checked })}
+          />
+          Analyze on publish
+        </label>
+        <label className="field">
+          <span>Schedule</span>
+          <select
+            value={scheduleSelectValue(policy.schedule_hours)}
+            disabled={save.isPending}
+            aria-label="Analysis schedule"
+            onChange={(event) => update({ schedule_hours: parseScheduleSelect(event.target.value) })}
+          >
+            {scheduleOptions(policy.schedule_hours).map((option) => (
+              <option key={option.label} value={scheduleSelectValue(option.hours)}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+    </div>
+  );
+}
+
 function RecordTable({
   modelId,
   queryKey,
   loader,
   empty,
+  header,
 }: {
   modelId: string;
   queryKey: string;
   loader: (id: string) => Promise<Array<Record<string, unknown>>>;
   empty: string;
+  header?: ReactNode;
 }) {
   const [filter, setFilter] = useState("");
   const setTab = useUi((s) => s.setTab);
@@ -1251,10 +1770,16 @@ function RecordTable({
     return (q.data ?? []).filter((row) => JSON.stringify(row).toLowerCase().includes(query));
   }, [filter, q.data]);
   if (q.isError) {
-    return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
+    return (
+      <div className="page">
+        {header}
+        <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />
+      </div>
+    );
   }
   return (
     <div className="page">
+      {header}
       <input className="search" style={{ maxWidth: 360 }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" />
       {q.isLoading && <div className="busy">Loading…</div>}
       {!q.isLoading && rows.length === 0 && <div className="empty">{empty}</div>}
@@ -1309,10 +1834,19 @@ function Risks({ modelId }: { modelId: string }) {
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const axes = useMemo(() => parseRiskAxes(riskModels.data), [riskModels.data]);
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
+  const [status, setStatus] = useState<(typeof RISK_STATUSES)[number]>("open");
   const [treatNotes, setTreatNotes] = useState("");
+  const [statusNotes, setStatusNotes] = useState("");
   const [likelihood, setLikelihood] = useState(2);
   const [impact, setImpact] = useState(2);
   const [overrideReason, setOverrideReason] = useState("");
+  useEffect(() => {
+    if (!selected) return;
+    const next = String(selected.status ?? "open");
+    if ((RISK_STATUSES as readonly string[]).includes(next)) {
+      setStatus(next as (typeof RISK_STATUSES)[number]);
+    }
+  }, [selected?.id, selected?.status]);
   useEffect(() => {
     setLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
     setImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
@@ -1329,10 +1863,27 @@ function Risks({ modelId }: { modelId: string }) {
     }) => client.treatRisk(id, { strategy, notes }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
       setTreatNotes("");
       toast("Treatment recorded");
     },
     onError: (err: Error) => toast(err.message),
+  });
+  const patchStatus = useMutation({
+    mutationFn: (id: string) =>
+      client.patchRiskStatus(id, { status, notes: statusNotes.trim() || undefined }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
+      setStatusNotes("");
+      toast("Risk status updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const treatments = useQuery({
+    queryKey: ["risk-treatments", selected?.id],
+    queryFn: () => client.riskTreatments(String(selected?.id)),
+    enabled: Boolean(selected?.id),
   });
   const override = useMutation({
     mutationFn: (id: string) =>
@@ -1434,6 +1985,49 @@ function Risks({ modelId }: { modelId: string }) {
               >
                 Record treatment
               </button>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Lifecycle status</span>
+                <select
+                  aria-label="Risk status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as (typeof RISK_STATUSES)[number])}
+                >
+                  {RISK_STATUSES.map((item) => (
+                    <option key={item} value={item}>
+                      {prettyStatus(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Status notes</span>
+                <textarea
+                  aria-label="Risk status notes"
+                  rows={2}
+                  value={statusNotes}
+                  onChange={(e) => setStatusNotes(e.target.value)}
+                  placeholder="Why this status now"
+                />
+              </label>
+              <button
+                className="btn"
+                type="button"
+                disabled={patchStatus.isPending}
+                onClick={() => patchStatus.mutate(String(selected.id))}
+              >
+                Save risk status
+              </button>
+              {treatments.data && treatments.data.length > 0 ? (
+                <ol className="kicker" style={{ margin: 0, paddingLeft: 18 }}>
+                  {treatments.data.map((row) => (
+                    <li key={String(row.id)}>
+                      {prettyStatus(String(row.status))}
+                      {row.strategy ? ` · ${String(row.strategy)}` : ""}
+                      {row.notes ? ` — ${String(row.notes)}` : ""}
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
               <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "4px 0" }} />
               <p className="kicker">Override uses {axes.label}</p>
               <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
@@ -1509,11 +2103,30 @@ function Controls({ modelId }: { modelId: string }) {
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const selectedCatalog = (catalogList.data ?? []).find(
+    (row) => String(row.control_id) === String(selected?.control_id),
+  );
   const [result, setResult] = useState<(typeof CONTROL_VERIFY_RESULTS)[number]>("pass");
+  const [status, setStatus] = useState<(typeof CONTROL_STATUSES)[number]>("not_implemented");
+  const [owner, setOwner] = useState("");
   const [notes, setNotes] = useState("");
   const [newControlId, setNewControlId] = useState("");
   const [linkThreatId, setLinkThreatId] = useState("");
+  const [extraThreatId, setExtraThreatId] = useState("");
   const [createNotes, setCreateNotes] = useState("");
+  useEffect(() => {
+    if (!selected) return;
+    const next = String(selected.status ?? "not_implemented");
+    if ((CONTROL_STATUSES as readonly string[]).includes(next)) {
+      setStatus(next as (typeof CONTROL_STATUSES)[number]);
+    }
+    setOwner(String(selected.owner ?? ""));
+  }, [selected?.id, selected?.status, selected?.owner]);
+  const linkedThreats = useQuery({
+    queryKey: ["control-threats", selected?.id],
+    queryFn: () => client.controlThreats(String(selected?.id)),
+    enabled: Boolean(selected?.id),
+  });
   const verify = useMutation({
     mutationFn: (id: string) =>
       client.verifyControl(id, {
@@ -1524,6 +2137,28 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       setNotes("");
       toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const patchControl = useMutation({
+    mutationFn: (id: string) =>
+      client.patchControl(id, {
+        status,
+        owner: owner.trim() || "",
+      }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      toast("Control implementation updated");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const linkThreat = useMutation({
+    mutationFn: (id: string) => client.linkControlThreat(id, extraThreatId),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["control-threats", selected?.id] });
+      void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      setExtraThreatId("");
+      toast("Threat linked to control");
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -1563,7 +2198,7 @@ function Controls({ modelId }: { modelId: string }) {
             >
               {(catalogList.data ?? []).map((c) => (
                 <option key={String(c.control_id)} value={String(c.control_id)}>
-                  {String(c.control_id)}
+                  {String(c.name ?? c.control_id)}
                 </option>
               ))}
             </select>
@@ -1640,6 +2275,101 @@ function Controls({ modelId }: { modelId: string }) {
         actions={
           selected ? (
             <div className="stack" style={{ gap: 10 }}>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Implementation status</span>
+                <select
+                  aria-label="Control status"
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as (typeof CONTROL_STATUSES)[number])}
+                >
+                  {CONTROL_STATUSES.map((item) => (
+                    <option key={item} value={item}>
+                      {prettyStatus(item)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Owner</span>
+                <input
+                  aria-label="Control owner"
+                  value={owner}
+                  onChange={(e) => setOwner(e.target.value)}
+                  placeholder="Team or person"
+                />
+              </label>
+              {selectedCatalog ? (
+                <div className="stack" style={{ gap: 8 }}>
+                  {String(selectedCatalog.objective ?? "").trim() ? (
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="kicker">Objective</span>
+                      <p className="kicker" style={{ margin: 0 }}>
+                        {String(selectedCatalog.objective)}
+                      </p>
+                    </div>
+                  ) : null}
+                  {String(selectedCatalog.implementation_guidance ?? "").trim() ? (
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="kicker">Implementation guidance</span>
+                      <p className="kicker" style={{ margin: 0 }}>
+                        {String(selectedCatalog.implementation_guidance)}
+                      </p>
+                    </div>
+                  ) : null}
+                  {String(selectedCatalog.verification_procedure ?? "").trim() ? (
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="kicker">Verification procedure</span>
+                      <p className="kicker" style={{ margin: 0 }}>
+                        {String(selectedCatalog.verification_procedure)}
+                      </p>
+                    </div>
+                  ) : null}
+                  {String(selectedCatalog.evidence_requirements ?? "").trim() ? (
+                    <div className="stack" style={{ gap: 4 }}>
+                      <span className="kicker">Evidence required</span>
+                      <p className="kicker" style={{ margin: 0 }}>
+                        {String(selectedCatalog.evidence_requirements)}
+                      </p>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              <button
+                className="btn"
+                type="button"
+                disabled={patchControl.isPending}
+                onClick={() => patchControl.mutate(String(selected.id))}
+              >
+                Save control
+              </button>
+              {(linkedThreats.data ?? []).length > 0 ? (
+                <p className="kicker">
+                  Linked threats: {(linkedThreats.data ?? []).map((row) => String(row.title ?? row.id)).join(", ")}
+                </p>
+              ) : null}
+              <label className="stack" style={{ gap: 4 }}>
+                <span className="kicker">Link another threat</span>
+                <select
+                  aria-label="Link another threat"
+                  value={extraThreatId}
+                  onChange={(e) => setExtraThreatId(e.target.value)}
+                >
+                  <option value="">Select threat</option>
+                  {(threats.data ?? []).map((t) => (
+                    <option key={String(t.id)} value={String(t.id)}>
+                      {String(t.title)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                className="btn"
+                type="button"
+                disabled={!extraThreatId || linkThreat.isPending}
+                onClick={() => linkThreat.mutate(String(selected.id))}
+              >
+                Link threat
+              </button>
               <label className="stack" style={{ gap: 4 }}>
                 <span className="kicker">Verification result</span>
                 <select
@@ -2257,6 +2987,9 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Threats", diff.data.threats ?? emptyDiff, (id) => openDomain("threats", id))}
           {section("Risks", diff.data.risks ?? emptyDiff, (id) => openDomain("risks", id))}
           {section("Candidates", diff.data.candidates ?? emptyDiff, (id) => openDomain("candidates", id))}
+          {section("Controls", diff.data.controls ?? emptyDiff, (id) => openDomain("controls", id))}
+          {section("Findings", diff.data.findings ?? emptyDiff, (id) => openDomain("findings", id))}
+          {section("Remediation", diff.data.remediations ?? emptyDiff, (id) => openDomain("remediation", id))}
         </div>
       )}
       <table className="table">
@@ -3135,6 +3868,7 @@ function Libraries({ modelId }: { modelId: string }) {
           <tr>
             <th>Control</th>
             <th>Description</th>
+            <th>Evidence required</th>
             <th>Taxonomy</th>
             <th />
           </tr>
@@ -3144,6 +3878,7 @@ function Libraries({ modelId }: { modelId: string }) {
             <tr key={String(c.control_id)}>
               <td>{String(c.name ?? c.control_id)}</td>
               <td>{String(c.description ?? "")}</td>
+              <td>{String(c.evidence_requirements ?? "")}</td>
               <td className="mono" style={{ fontSize: 12 }}>
                 {formatTaxonomy(c)}
               </td>

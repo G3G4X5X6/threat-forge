@@ -72,6 +72,18 @@ enum Commands {
         #[arg(long, default_value = "list")]
         action: String,
     },
+    #[command(subcommand)]
+    Attack(AttackCmd),
+}
+
+#[derive(Subcommand)]
+enum AttackCmd {
+    Extract {
+        #[arg(long)]
+        stix: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -198,6 +210,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "n/a",
                     threat_modeling::engines::report::ReportFormat::Markdown,
                     None,
+                    &[],
                 )?
             };
             println!("{body}");
@@ -253,6 +266,33 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "{} {} {} caps={:?}",
                     plugin.id, plugin.name, plugin.version, plugin.capabilities
                 );
+            }
+        }
+        Commands::Attack(AttackCmd::Extract { stix, out }) => {
+            let raw = std::fs::read_to_string(&stix)?;
+            match threat_modeling::engines::attack::extract_enterprise_stix(&raw) {
+                Ok(catalog) => {
+                    if let Some(parent) = out.parent() {
+                        if !parent.as_os_str().is_empty() {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                    }
+                    std::fs::write(&out, serde_json::to_string_pretty(&catalog)?)?;
+                    let tactic_count = catalog
+                        .items
+                        .iter()
+                        .filter(|item| item.kind == "tactic")
+                        .count();
+                    let technique_count = catalog.items.len() - tactic_count;
+                    println!(
+                        "spec_version={} tactics={} techniques={}",
+                        catalog.spec_version, tactic_count, technique_count
+                    );
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(2);
+                }
             }
         }
     }

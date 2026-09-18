@@ -47,7 +47,7 @@ Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
 ## v1 exclusions
-AI Agent, code-to-threat-model generation, real-time collaborative editing, full ATT&CK analysis, automatic attack-path reasoning, real Jira/GitLab integrations, mandatory MFA, cloud discovery and automated exploit validation.
+AI Agent, code-to-threat-model generation, real-time collaborative editing, automatic attack-path reasoning, real Jira/GitLab integrations, mandatory MFA, cloud discovery and automated exploit validation.
 
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.

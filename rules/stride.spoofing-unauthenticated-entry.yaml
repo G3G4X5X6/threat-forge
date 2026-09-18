@@ -13,6 +13,9 @@ threat:
   library_id: spoofing-entry
   severity: high
   stride: spoofing
+  taxonomy:
+    - scheme: ATT&CK
+      key: T1190
 evidence:
   template: "Unauthenticated flow {{flow.id}} enters from an external entity."
 recommendations:

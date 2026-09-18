@@ -1,0 +1,19 @@
+id: cloud.unencrypted-data-store
+version: 1.0.0
+name: Unencrypted Data Store
+scope:
+  primary: data_store
+match:
+  element_type: data_store
+conditions:
+  all:
+    - expr: element.encryption.at_rest == false
+threat:
+  library_id: missing-encryption-at-rest
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} does not record encryption at rest."
+recommendations:
+  - control_id: encrypt-at-rest
+tags: [cloud, disclosure]

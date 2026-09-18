@@ -149,6 +149,9 @@ impl<'a> Lexer<'a> {
                     "true" => Token::True,
                     "false" => Token::False,
                     "null" => Token::Null,
+                    "and" | "AND" => Token::And,
+                    "or" | "OR" => Token::Or,
+                    "not" | "NOT" => Token::Not,
                     _ => Token::Ident(ident),
                 }))
             }
@@ -406,5 +409,27 @@ mod tests {
     fn missing_bool_equals_false() {
         let ctx = json!({"element": {"name": "api"}});
         assert!(eval_bool("element.authentication.required == false", &ctx).unwrap());
+    }
+
+    #[test]
+    fn word_operators_and_or_not() {
+        let ctx = json!({
+            "element": {
+                "internet_exposed": true,
+                "authentication": { "required": false }
+            }
+        });
+        assert!(eval_bool(
+            "element.internet_exposed == true and element.authentication.required == false",
+            &ctx
+        )
+        .unwrap());
+        assert!(eval_bool(
+            "element.authentication.required == true or element.internet_exposed == true",
+            &ctx
+        )
+        .unwrap());
+        assert!(eval_bool("not element.authentication.required", &ctx).unwrap());
+        assert!(!eval_bool("not element.internet_exposed", &ctx).unwrap());
     }
 }

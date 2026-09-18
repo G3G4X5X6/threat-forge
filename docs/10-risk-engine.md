@@ -27,7 +27,7 @@ overridden_at
 Original calculated values are immutable history.
 
 ## Treatment
-Mitigate, Accept, Avoid, Transfer, Reject; lifecycle includes Open, In Review, Treatment Planned, Mitigated, Verified, Accepted, False Positive, Rejected and Deferred.
+Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`).
 
 ## Matrix
 Interactive matrix sized to the active model’s likelihood × impact axes, with live calculated/final score cell counts.

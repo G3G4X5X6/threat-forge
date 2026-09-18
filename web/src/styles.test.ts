@@ -132,3 +132,19 @@ describe("workspace overflow tabs", () => {
     expect(css).toMatch(/\.workspace-more-menu \.menu-item\[aria-current="page"\]/);
   });
 });
+
+describe("import draft review strip", () => {
+  it("marks the pending import with an oxide inset so it is distinct from validation", () => {
+    expect(css).toMatch(/\.import-draft\s*\{[^}]*box-shadow:\s*inset 4px 0 0 var\(--oxide\)/);
+    expect(css).toMatch(/\.import-draft-block/);
+  });
+});
+
+describe("ATT&CK coverage cells", () => {
+  it("uses oxide, patina, and mute for coverage states", () => {
+    expect(css).toMatch(/\.attack-matrix/);
+    expect(css).toMatch(/\.attack-cell-candidate\s*\{[^}]*border-color:\s*var\(--oxide\)/);
+    expect(css).toMatch(/\.attack-cell-threat\s*\{[^}]*background:\s*var\(--patina\)/);
+    expect(css).toMatch(/\.attack-cell-none/);
+  });
+});

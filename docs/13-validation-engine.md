@@ -8,13 +8,13 @@ Output levels:
 - Info: improvement suggestion.
 
 Examples:
-- dangling flow
+- dangling flow (`DANGLING_FLOW`)
 - missing source/target
-- boundary inconsistency
-- missing protocol
-- externally exposed component without required metadata
-- invalid taxonomy reference
-- duplicate IDs
-- invalid revision references
+- boundary inconsistency (`BOUNDARY_PARENT_MISSING`, `BOUNDARY_MEMBER_MISSING`, `UNKNOWN_BOUNDARY`, `BOUNDARY_CYCLE`)
+- missing protocol (`MISSING_PROTOCOL`)
+- externally exposed component without required metadata (`EXPOSED_WITHOUT_AUTH_METADATA`)
+- duplicate IDs (`DUPLICATE_ID`)
+
+Invalid taxonomy references are rejected on threat, library, and control mapping writes (`invalid taxonomy reference`), not by architecture validate. Invalid revision ids 404 on restore and diff.
 
 Validation is run before analysis and may also be run independently.

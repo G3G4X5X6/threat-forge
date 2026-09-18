@@ -28,6 +28,7 @@ export default function AdminPage({ user }: { user: AuthUser }) {
         <LibrariesPanel />
         <TaxonomyPanel />
         <ReportTemplatesPanel />
+        <AttackCatalogPanel />
         <RetentionPanel />
       </div>
     </Shell>
@@ -909,8 +910,8 @@ function TaxonomyPanel() {
         Taxonomy catalog
       </h2>
       <p className="kicker">
-        Built-in STRIDE, CWE, CAPEC, OWASP, NIST, and ISO references. Add Custom entries for org-specific
-        mappings. ATT&amp;CK remains reserved.
+        Built-in STRIDE, CWE, CAPEC, OWASP, NIST, ISO, and ATT&CK references. Add Custom entries for org-specific
+        mappings. Replace the Enterprise ATT&CK catalog from the ATT&amp;CK catalog card.
       </p>
       <form
         className="row"
@@ -1087,6 +1088,58 @@ function ReportTemplatesPanel() {
           Revert to built-in
         </button>
       </div>
+    </section>
+  );
+}
+
+function AttackCatalogPanel() {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const catalog = useQuery({ queryKey: ["attack-catalog"], queryFn: client.attackCatalog });
+  const upload = useMutation({
+    mutationFn: (stix: unknown) => client.uploadAttackCatalog(stix),
+    onSuccess: (meta) => {
+      void qc.invalidateQueries({ queryKey: ["attack-catalog"] });
+      void qc.invalidateQueries({ queryKey: ["taxonomy"] });
+      toast(`ATT&CK ${meta.spec_version} imported (${meta.technique_count} techniques)`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <section className="admin-block" id="attack-catalog">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        ATT&amp;CK catalog
+      </h2>
+      <p className="kicker">
+        Instance-wide Enterprise catalog. Upload a STIX 2.1 bundle to replace it. No live MITRE fetch.
+      </p>
+      {catalog.isError && (
+        <QueryError message={(catalog.error as Error).message} onRetry={() => void catalog.refetch()} />
+      )}
+      {catalog.data && (
+        <p>
+          spec {catalog.data.spec_version} · {catalog.data.tactic_count} tactics ·{" "}
+          {catalog.data.technique_count} techniques · source {catalog.data.source}
+        </p>
+      )}
+      <input
+        type="file"
+        accept=".json,application/json"
+        aria-label="ATT&CK STIX bundle"
+        disabled={upload.isPending}
+        onChange={(event) => {
+          const file = event.target.files?.[0];
+          event.target.value = "";
+          if (!file) return;
+          void file.text().then((text) => {
+            try {
+              upload.mutate(JSON.parse(text));
+            } catch {
+              toast("STIX bundle is not valid JSON");
+            }
+          });
+        }}
+      />
     </section>
   );
 }

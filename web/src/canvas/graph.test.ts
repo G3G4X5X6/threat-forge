@@ -354,6 +354,7 @@ describe("canvas architecture projection", () => {
     expect(JSON.parse(stampDefaults("api_endpoint"))).toMatchObject({
       internet_exposed: true,
       authentication: { required: false },
+      authorization: { required: true },
       mass_assignment: false,
       audit_logging: false,
       rate_limiting: false,
@@ -363,16 +364,28 @@ describe("canvas architecture projection", () => {
       audit_logging: false,
       rate_limiting: false,
       privileged: false,
+      host_network: false,
       mass_assignment: false,
     });
     expect(JSON.parse(stampDefaults("microservice"))).toMatchObject({
       privileged: false,
+      host_network: false,
       audit_logging: false,
       rate_limiting: false,
+      mtls: true,
+    });
+    expect(JSON.parse(stampDefaults("data_store"))).toMatchObject({
+      public: false,
+      encryption: { at_rest: false },
+    });
+    expect(JSON.parse(stampDefaults("queue"))).toMatchObject({
+      internet_exposed: false,
+      authentication: { required: false },
     });
     expect(JSON.parse(stampDefaults("application"))).toMatchObject({
       internet_exposed: true,
       csrf_protection: true,
+      secure_cookies: true,
       audit_logging: false,
       rate_limiting: false,
     });
@@ -456,16 +469,24 @@ describe("canvas architecture projection", () => {
       ]),
     );
     expect(kitOf("sdl").method).toMatch(/STRIDE/i);
-    expect(kitOf("sdl").packs).toEqual(["core", "stride"]);
+    expect(kitOf("sdl").packs).toEqual(["core", "stride", "attack"]);
     expect(kitOf("web-api").stamps.map((stamp) => stamp.type)).toContain("api_endpoint");
     expect(kitOf("web-api").method).toMatch(/API/i);
-    expect(kitOf("web-api").packs).toEqual(["core", "stride", "web", "api"]);
+    expect(kitOf("web-api").packs).toEqual(["core", "stride", "web", "api", "attack"]);
     expect(kitOf("cloud").zones.map((zone) => zone.label)).toEqual(["VPC", "Cluster"]);
     expect(kitOf("cloud").method).toMatch(/VPC/i);
-    expect(kitOf("cloud").packs).toEqual(["core", "stride", "cloud", "container"]);
+    expect(kitOf("cloud").method).toMatch(/encrypt/i);
+    expect(kitOf("cloud").packs).toEqual(["core", "stride", "cloud", "container", "attack"]);
     expect(kitOf("microservice").stamps.map((stamp) => stamp.type)).toContain("microservice");
     expect(kitOf("microservice").method).toMatch(/gateway/i);
-    expect(kitOf("microservice").packs).toEqual(["core", "stride", "api", "container", "microservice"]);
+    expect(kitOf("microservice").packs).toEqual([
+      "core",
+      "stride",
+      "api",
+      "container",
+      "microservice",
+      "attack",
+    ]);
   });
 
   it("exposes a kit-agnostic text stamp that is not part of any modeling kit", () => {
@@ -504,13 +525,19 @@ describe("canvas architecture projection", () => {
 
   it("exposes STRIDE T/I/E rule flags on store, process, API, and workload types", () => {
     expect(ruleFlagsFor("data_store").map((flag) => flag.label)).toContain("Public store");
+    expect(ruleFlagsFor("data_store").map((flag) => flag.label)).toContain("Encryption at rest");
     expect(ruleFlagsFor("microservice").map((flag) => flag.label)).toContain("Privileged workload");
+    expect(ruleFlagsFor("microservice").map((flag) => flag.label)).toContain("Host network");
     expect(ruleFlagsFor("process").map((flag) => flag.label)).toEqual(
-      expect.arrayContaining(["Privileged workload", "Mass assignment"]),
+      expect.arrayContaining(["Privileged workload", "Mass assignment", "Host network"]),
     );
     expect(ruleFlagsFor("api_endpoint").map((flag) => flag.label)).toContain("Mass assignment");
+    expect(ruleFlagsFor("api_endpoint").map((flag) => flag.label)).toContain("Authorization required");
+    expect(ruleFlagsFor("api_endpoint").map((flag) => flag.label)).not.toContain("Host network");
+    expect(ruleFlagsFor("application").map((flag) => flag.label)).toContain("Secure cookies");
+    expect(ruleFlagsFor("microservice").map((flag) => flag.label)).toContain("mTLS");
     expect(unionRuleFlags(["data_store", "microservice"]).map((flag) => flag.label)).toEqual(
-      expect.arrayContaining(["Public store", "Privileged workload"]),
+      expect.arrayContaining(["Public store", "Privileged workload", "Encryption at rest", "Host network"]),
     );
   });
 

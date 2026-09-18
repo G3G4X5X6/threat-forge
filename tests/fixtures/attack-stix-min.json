@@ -1,0 +1,71 @@
+{
+  "type": "bundle",
+  "id": "bundle--min",
+  "objects": [
+    {
+      "type": "x-mitre-collection",
+      "id": "x-mitre-collection--ent",
+      "x_mitre_version": "16.1",
+      "x_mitre_shortname": "enterprise-attack"
+    },
+    {
+      "type": "x-mitre-tactic",
+      "id": "x-mitre-tactic--ia",
+      "name": "Initial Access",
+      "x_mitre_shortname": "initial-access",
+      "x_mitre_domains": ["enterprise-attack"],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "TA0001" }]
+    },
+    {
+      "type": "attack-pattern",
+      "id": "attack-pattern--t1190",
+      "name": "Exploit Public-Facing Application",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_domains": ["enterprise-attack"],
+      "kill_chain_phases": [{ "kill_chain_name": "mitre-attack", "phase_name": "initial-access" }],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "T1190" }]
+    },
+    {
+      "type": "attack-pattern",
+      "id": "attack-pattern--t1078",
+      "name": "Valid Accounts",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_domains": ["enterprise-attack"],
+      "kill_chain_phases": [{ "kill_chain_name": "mitre-attack", "phase_name": "initial-access" }],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "T1078" }]
+    },
+    {
+      "type": "attack-pattern",
+      "id": "attack-pattern--t1078-004",
+      "name": "Cloud Accounts",
+      "x_mitre_is_subtechnique": true,
+      "x_mitre_domains": ["enterprise-attack"],
+      "kill_chain_phases": [{ "kill_chain_name": "mitre-attack", "phase_name": "initial-access" }],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "T1078.004" }]
+    },
+    {
+      "type": "relationship",
+      "id": "relationship--sub",
+      "relationship_type": "subtechnique-of",
+      "source_ref": "attack-pattern--t1078-004",
+      "target_ref": "attack-pattern--t1078"
+    },
+    {
+      "type": "attack-pattern",
+      "id": "attack-pattern--ics",
+      "name": "ICS Only",
+      "x_mitre_is_subtechnique": false,
+      "x_mitre_domains": ["ics-attack"],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "T0800" }]
+    },
+    {
+      "type": "attack-pattern",
+      "id": "attack-pattern--revoked",
+      "name": "Revoked Tech",
+      "x_mitre_is_subtechnique": false,
+      "revoked": true,
+      "x_mitre_domains": ["enterprise-attack"],
+      "external_references": [{ "source_name": "mitre-attack", "external_id": "T9999" }]
+    }
+  ]
+}

@@ -84,11 +84,39 @@ export function riskOverrideValid(likelihood: number, impact: number, reason: st
   );
 }
 
-export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer"] as const;
+export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer", "reject"] as const;
+export const RISK_STATUSES = [
+  "open",
+  "in_review",
+  "treatment_planned",
+  "mitigated",
+  "verified",
+  "accepted",
+  "false_positive",
+  "rejected",
+  "deferred",
+] as const;
 export const CONTROL_VERIFY_RESULTS = ["pass", "partial", "fail"] as const;
+export const CONTROL_STATUSES = [
+  "not_implemented",
+  "partially_implemented",
+  "implemented",
+  "verified",
+  "not_applicable",
+  "failed",
+] as const;
 export const REMEDIATION_STATUSES = ["open", "in_progress", "done", "cancelled"] as const;
 export const FINDING_STATUSES = ["open", "in_progress", "resolved", "accepted_risk", "closed"] as const;
 export const THREAT_STATUSES = ["open", "in_progress", "mitigated", "accepted", "closed"] as const;
+export const CANDIDATE_SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
+
+export function candidateSeverityValid(value: string): boolean {
+  return (CANDIDATE_SEVERITIES as readonly string[]).includes(value.trim());
+}
+
+export function riskStatusValid(value: string): boolean {
+  return (RISK_STATUSES as readonly string[]).includes(value.trim());
+}
 
 export function prettyStatus(value: string) {
   return value.replaceAll("_", " ");

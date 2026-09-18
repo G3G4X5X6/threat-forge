@@ -177,6 +177,18 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Cleartext Transmission of Sensitive Information",
             None,
         ),
+        (
+            "CWE",
+            "CWE-311",
+            "Missing Encryption of Sensitive Data",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-668",
+            "Exposure of Resource to Wrong Sphere",
+            None,
+        ),
         ("CWE", "CWE-352", "Cross-Site Request Forgery (CSRF)", None),
         (
             "CWE",
@@ -285,7 +297,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Missing Authentication",
             "high",
             "spoofing",
-            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"}]"#,
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"},{"scheme":"ATT&CK","key":"T1190"}]"#,
         ),
         (
             "missing-encryption",
@@ -293,7 +305,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Missing Encryption in Transit",
             "medium",
             "information-disclosure",
-            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"},{"scheme":"ATT&CK","key":"T1040"}]"#,
         ),
         (
             "spoofing-entry",
@@ -309,7 +321,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Unencrypted Trust Boundary Crossing",
             "high",
             "information-disclosure",
-            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"},{"scheme":"ATT&CK","key":"T1040"}]"#,
         ),
         (
             "missing-csrf-protection",
@@ -325,7 +337,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Public Data Store",
             "high",
             "information-disclosure",
-            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"OWASP","key":"A01:2021"}]"#,
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"OWASP","key":"A01:2021"},{"scheme":"ATT&CK","key":"T1213"}]"#,
         ),
         (
             "privileged-workload",
@@ -333,7 +345,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Process or workload running with extra authority.",
             "high",
             "elevation-of-privilege",
-            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-250"},{"scheme":"CAPEC","key":"CAPEC-233"}]"#,
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-250"},{"scheme":"CAPEC","key":"CAPEC-233"},{"scheme":"ATT&CK","key":"T1548"}]"#,
         ),
         (
             "mass-assignment",
@@ -341,7 +353,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Mass Assignment",
             "medium",
             "tampering",
-            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-915"},{"scheme":"OWASP","key":"A04:2021"}]"#,
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-915"},{"scheme":"OWASP","key":"A04:2021"},{"scheme":"ATT&CK","key":"T1190"}]"#,
         ),
         (
             "missing-audit",
@@ -349,7 +361,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Missing Audit Logging",
             "medium",
             "repudiation",
-            r#"[{"scheme":"STRIDE","key":"repudiation"},{"scheme":"CWE","key":"CWE-778"}]"#,
+            r#"[{"scheme":"STRIDE","key":"repudiation"},{"scheme":"CWE","key":"CWE-778"},{"scheme":"ATT&CK","key":"T1562"}]"#,
         ),
         (
             "missing-rate-limit",
@@ -357,7 +369,63 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Missing Rate Limiting",
             "medium",
             "denial-of-service",
-            r#"[{"scheme":"STRIDE","key":"denial-of-service"},{"scheme":"CWE","key":"CWE-770"}]"#,
+            r#"[{"scheme":"STRIDE","key":"denial-of-service"},{"scheme":"CWE","key":"CWE-770"},{"scheme":"ATT&CK","key":"T1499"}]"#,
+        ),
+        (
+            "missing-encryption-at-rest",
+            "Missing Encryption at Rest",
+            "Data store does not record encryption at rest.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-311"},{"scheme":"OWASP","key":"A02:2021"}]"#,
+        ),
+        (
+            "exposed-unauthenticated-queue",
+            "Exposed Unauthenticated Queue",
+            "Message queue is reachable from the internet without authentication.",
+            "high",
+            "spoofing",
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"}]"#,
+        ),
+        (
+            "component-outside-trust-zone",
+            "Component Outside Trust Zone",
+            "Workload, store, or queue is not inside a VPC, cluster, or other trust zone.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-668"}]"#,
+        ),
+        (
+            "host-network-workload",
+            "Host Network Workload",
+            "Process or workload shares the host network namespace.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-668"}]"#,
+        ),
+        (
+            "missing-authorization",
+            "Missing Authorization",
+            "Authenticated interface does not record object or function-level authorization.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-862"},{"scheme":"OWASP","key":"A01:2021"}]"#,
+        ),
+        (
+            "insecure-cookies",
+            "Insecure Cookies",
+            "Internet-facing application does not record Secure cookie flags.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-614"},{"scheme":"OWASP","key":"A05:2021"}]"#,
+        ),
+        (
+            "missing-mtls",
+            "Missing Mutual TLS",
+            "Service or workload does not record mutual TLS for east-west identity.",
+            "high",
+            "spoofing",
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-287"}]"#,
         ),
     ];
     for (library_id, name, description, severity, stride, taxonomy_json) in library {
@@ -442,11 +510,92 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Bound unauthenticated and authenticated request rates at internet-facing entry points.",
             r#"[{"scheme":"CWE","key":"CWE-770"}]"#,
         ),
+        (
+            "encrypt-at-rest",
+            "Encrypt Data at Rest",
+            "Enable encryption at rest for data stores and confirm the control with configuration evidence.",
+            r#"[{"scheme":"CWE","key":"CWE-311"},{"scheme":"OWASP","key":"A02:2021"}]"#,
+        ),
+        (
+            "place-in-trust-zone",
+            "Place in Trust Zone",
+            "Keep workloads, stores, and queues inside a VPC, cluster, or equivalent trust boundary.",
+            r#"[{"scheme":"CWE","key":"CWE-668"}]"#,
+        ),
+        (
+            "restrict-host-network",
+            "Restrict Host Network",
+            "Do not share the host network namespace with workloads unless a recorded exception exists.",
+            r#"[{"scheme":"CWE","key":"CWE-668"}]"#,
+        ),
+        (
+            "authorization-required",
+            "Require Authorization",
+            "Enforce object and function-level authorization after authentication on internet-exposed interfaces.",
+            r#"[{"scheme":"CWE","key":"CWE-862"},{"scheme":"OWASP","key":"A01:2021"}]"#,
+        ),
+        (
+            "secure-cookies",
+            "Secure Cookies",
+            "Set the Secure flag (and related cookie controls) on internet-facing application cookies.",
+            r#"[{"scheme":"CWE","key":"CWE-614"}]"#,
+        ),
+        (
+            "require-mtls",
+            "Require Mutual TLS",
+            "Require mutual TLS so service mesh identities cannot be spoofed in transit.",
+            r#"[{"scheme":"CWE","key":"CWE-287"}]"#,
+        ),
     ];
     for (control_id, name, description, taxonomy_json) in controls {
+        let evidence_requirements = match control_id {
+            "authentication-required" => {
+                "Record the login challenge (IdP config, screenshot, or policy) that proves the interface rejects unauthenticated callers."
+            }
+            "encrypt-in-transit" => {
+                "Record TLS (or equivalent) configuration or a packet capture showing encryption on the crossing flow."
+            }
+            "csrf-protection" => {
+                "Record anti-CSRF token configuration or a browser test that a state-changing request without the token is rejected."
+            }
+            "private-data-store" => {
+                "Record network policy or cloud config showing the store is not on a public address."
+            }
+            "non-privileged-workload" => {
+                "Record the workload security context or process user showing extra host authority is not granted."
+            }
+            "allowlist-mass-assignment" => {
+                "Record the request-binding allowlist or failing test for unexpected fields."
+            }
+            "audit-logging" => {
+                "Record a log sample with actor, action, and object for a security-relevant event."
+            }
+            "rate-limiting" => {
+                "Record the rate-limit policy or a test that excess requests are throttled."
+            }
+            "encrypt-at-rest" => {
+                "Record encryption-at-rest configuration for the store."
+            }
+            "place-in-trust-zone" => {
+                "Record the VPC, cluster, or equivalent membership for the component."
+            }
+            "restrict-host-network" => {
+                "Record the pod or process network namespace showing hostNetwork is off, or a signed exception."
+            }
+            "authorization-required" => {
+                "Record object/function authorization policy or a test that an authenticated caller without permission is denied."
+            }
+            "secure-cookies" => {
+                "Record Set-Cookie headers or session config showing the Secure flag."
+            }
+            "require-mtls" => {
+                "Record mesh or service TLS policy showing mutual authentication is required."
+            }
+            _ => "Record configuration or test evidence that the control is in place.",
+        };
         sqlx::query(
-            "INSERT OR IGNORE INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, taxonomy_json, created_at)
-             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json, created_at)
+             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(control_id)
         .bind(control_id)
@@ -455,15 +604,20 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(name)
         .bind(description)
         .bind("Review implementation evidence and configuration.")
+        .bind(evidence_requirements)
         .bind(taxonomy_json)
         .bind(&ts)
         .execute(pool)
         .await?;
         sqlx::query(
-            "UPDATE controls SET name=?, description=?, taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
+            "UPDATE controls SET name=?, description=?, objective=?, implementation_guidance=?, verification_procedure=?, evidence_requirements=?, taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
         )
         .bind(name)
         .bind(description)
+        .bind(name)
+        .bind(description)
+        .bind("Review implementation evidence and configuration.")
+        .bind(evidence_requirements)
         .bind(taxonomy_json)
         .bind(control_id)
         .execute(pool)

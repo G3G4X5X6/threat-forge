@@ -1,0 +1,20 @@
+id: web.insecure-cookies
+version: 1.0.0
+name: Insecure Cookies on Internet-Exposed Web App
+scope:
+  primary: application
+match:
+  element_type: application
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.secure_cookies == false
+threat:
+  library_id: insecure-cookies
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed without Secure cookie flags."
+recommendations:
+  - control_id: secure-cookies
+tags: [web, cookies]
