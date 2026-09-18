@@ -119,6 +119,11 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(/\.canvas-desk \.node-text\.node-selected[\s\S]*?box-shadow:\s*none/);
     expect(css).toMatch(/\.canvas-desk \.stamp-text/);
   });
+
+  it("marks unlocked stamp buttons as grab-draggable", () => {
+    expect(css).toMatch(/\.canvas-desk \.stamp-btn:not\(:disabled\)[\s\S]*?cursor:\s*grab/);
+    expect(css).toMatch(/\.canvas-desk \.stamp-btn[\s\S]*?-webkit-user-drag:\s*none/);
+  });
 });
 
 describe("workspace overflow tabs", () => {

@@ -588,6 +588,30 @@ select:disabled {
 }
 .canvas-desk .stamp-btn {
   gap: 8px;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+.canvas-desk .stamp-btn:not(:disabled) {
+  cursor: grab;
+  touch-action: none;
+}
+.canvas-desk .stamp-btn:not(:disabled):active,
+.canvas-desk.is-stamp-placing,
+.canvas-desk.is-stamp-placing .stamp-btn:not(:disabled) {
+  cursor: grabbing;
+}
+.stamp-place-ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 70;
+  pointer-events: none;
+  padding: 4px 8px;
+  border: 1.5px solid var(--ink);
+  background: var(--sheet);
+  font-size: 12px;
+  white-space: nowrap;
+  box-shadow: var(--stamp);
 }
 .canvas-desk .stamp-glyph,
 .canvas-context-menu .stamp-glyph {

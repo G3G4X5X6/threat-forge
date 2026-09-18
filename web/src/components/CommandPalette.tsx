@@ -36,6 +36,7 @@ export default function CommandPalette() {
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const extra = useUi((s) => s.extraCommands);
+  const sheet = useUi((s) => s.sheetCommands);
   const nav = useNavigate();
   const { modelId } = useParams();
   const [q, setQ] = useState("");
@@ -80,6 +81,7 @@ export default function CommandPalette() {
         },
       })),
       ...extra,
+      ...sheet,
     ];
     const query = q.trim().toLowerCase();
     const local = query ? base.filter((c) => c.label.toLowerCase().includes(query)) : base;
@@ -109,7 +111,7 @@ export default function CommandPalette() {
       };
     });
     return [...remote, ...local];
-  }, [extra, modelId, nav, q, search.data, setSelectedId, setTab]);
+  }, [extra, modelId, nav, q, search.data, setSelectedId, setTab, sheet]);
 
   return (
     <Dialog.Root open={open} onOpenChange={setOpen}>

@@ -31,12 +31,14 @@ type UiState = {
   issues: Issue[];
   toasts: Toast[];
   extraCommands: PaletteCommand[];
+  sheetCommands: PaletteCommand[];
   setTab: (tab: WorkspaceTab) => void;
   setCommandOpen: (open: boolean) => void;
   setSelectedId: (id: string | null) => void;
   setFocusIds: (ids: string[]) => void;
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
+  setSheetCommands: (commands: PaletteCommand[]) => void;
   toast: (message: string) => void;
   dismiss: (id: string) => void;
 };
@@ -49,12 +51,14 @@ export const useUi = create<UiState>((set) => ({
   issues: [],
   toasts: [],
   extraCommands: [],
+  sheetCommands: [],
   setTab: (tab) => set({ tab }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
   setSelectedId: (selectedId) => set({ selectedId }),
   setFocusIds: (focusIds) => set({ focusIds }),
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
+  setSheetCommands: (sheetCommands) => set({ sheetCommands }),
   toast: (message) => {
     const id = crypto.randomUUID();
     set((s) => ({ toasts: [...s.toasts, { id, message }] }));

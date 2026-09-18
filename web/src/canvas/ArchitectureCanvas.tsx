@@ -17,11 +17,21 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
+import { cloneFragment, fragmentFromSelection, type CanvasFragment } from "./clipboard";
 import { edgeTypes, flowMarker, FlowConnectionLine } from "./edges";
+import { classifyCanvasHotkey } from "./hotkeys";
+import {
+  architecturesEqual,
+  createHistory,
+  pushHistory,
+  redoHistory,
+  undoHistory,
+  type HistoryStacks,
+} from "./history";
 import {
   applyBoundaryDelta,
   applyFlagToElements,
@@ -75,9 +85,11 @@ import {
 } from "./inspector";
 import { CanvasSheetProvider, connectPointerLastRef, connectStartRef, endpointDragRef } from "./canvas-context";
 import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
+import { canvasWrapAtPoint, movementStartsPlace } from "./stamp-place";
 
 type OverlayMode = "threats" | "risks" | "off";
 type CanvasTool = "select" | "connect" | "pan";
+type StampPlacePayload = { kind: "element"; type: string; label: string } | { kind: "boundary"; zone: ZoneStamp };
 
 export default function ArchitectureCanvas({
   modelId,
@@ -110,6 +122,7 @@ function CanvasInner({
 }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setSheetCommands = useUi((s) => s.setSheetCommands);
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const focusIds = useUi((s) => s.focusIds);
@@ -149,9 +162,27 @@ function CanvasInner({
     last: null,
   });
   const connectMoveCleanup = useRef<(() => void) | null>(null);
+  const historyRef = useRef<HistoryStacks>(createHistory());
+  const clipRef = useRef<CanvasFragment | null>(null);
+  const applyingHistoryRef = useRef(false);
+  const [stampPlacing, setStampPlacing] = useState(false);
+  const stampPlaceRef = useRef<{
+    payload: StampPlacePayload;
+    x: number;
+    y: number;
+    started: boolean;
+    pointerId: number;
+  } | null>(null);
+  const stampPlaceCleanup = useRef<(() => void) | null>(null);
+  const suppressStampClickRef = useRef(false);
+  const stampGhostRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     setKitId(kitFromProfile(profile));
   }, [profile]);
+  useEffect(() => {
+    historyRef.current = createHistory();
+    clipRef.current = null;
+  }, [modelId]);
   useLayoutEffect(() => {
     if (!paneMenuAnchor || !paneMenuPendingRef.current) return;
     paneMenuPendingRef.current = false;
@@ -241,7 +272,9 @@ function CanvasInner({
       return;
     }
     fittedKeyRef.current = graphKey;
-    setSelected(null);
+    const known = new Set(graphKey.split("|").filter(Boolean));
+    const selectedIds = idsOfSelection(selectedRef.current);
+    if (selectedIds.some((id) => !known.has(id))) setSelected(null);
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     void fitView({ padding: 0.24, duration: reduce ? 0 : 180 });
   }, [fitView, graphKey, nodes.length, nodesInitialized]);
@@ -249,6 +282,7 @@ function CanvasInner({
   useEffect(
     () => () => {
       connectMoveCleanup.current?.();
+      stampPlaceCleanup.current?.();
       connectStartRef.current = null;
       connectPointerLastRef.current = null;
       endpointDragRef.current = false;
@@ -287,9 +321,15 @@ function CanvasInner({
         built.boundaries.length === 0 && current.boundaries.length > 0 && !graphHasZones && patch?.boundaries === undefined
           ? { ...built, boundaries: current.boundaries, memberships: current.memberships }
           : built;
+      if (architecturesEqual(current, next)) return;
+      if (!applyingHistoryRef.current) {
+        historyRef.current = pushHistory(historyRef.current, current);
+      }
+      archRef.current = next;
+      qc.setQueryData(["architecture", modelId], next);
       save.mutate(next);
     },
-    [locked, save],
+    [locked, modelId, qc, save],
   );
 
   const persistView = useCallback(
@@ -298,6 +338,79 @@ function CanvasInner({
     },
     [getEdges, getNodes, persist],
   );
+
+  const applySnapshot = useCallback(
+    (snapshot: Architecture) => {
+      applyingHistoryRef.current = true;
+      archRef.current = snapshot;
+      qc.setQueryData(["architecture", modelId], snapshot);
+      save.mutate(snapshot, {
+        onSettled: () => {
+          applyingHistoryRef.current = false;
+        },
+      });
+    },
+    [modelId, qc, save],
+  );
+
+  const undoSheet = useCallback(() => {
+    if (locked || save.isPending) return;
+    const current = archRef.current;
+    if (!current) return;
+    const result = undoHistory(historyRef.current, current);
+    if (!result.applied) return;
+    historyRef.current = result.stacks;
+    applySnapshot(result.applied);
+  }, [applySnapshot, locked, save.isPending]);
+
+  const redoSheet = useCallback(() => {
+    if (locked || save.isPending) return;
+    const current = archRef.current;
+    if (!current) return;
+    const result = redoHistory(historyRef.current, current);
+    if (!result.applied) return;
+    historyRef.current = result.stacks;
+    applySnapshot(result.applied);
+  }, [applySnapshot, locked, save.isPending]);
+
+  const copySelection = useCallback(() => {
+    const current = archRef.current;
+    if (!current) return;
+    const ids = idsOfSelection(selectedRef.current);
+    if (ids.length === 0) return;
+    const fragment = fragmentFromSelection(current, ids);
+    if (fragment) clipRef.current = fragment;
+  }, []);
+
+  const pasteFragment = useCallback(() => {
+    if (locked) return;
+    const current = archRef.current;
+    if (!clipRef.current) {
+      toast("Nothing to paste.");
+      return;
+    }
+    if (!current) return;
+    const { pasted, nextClipboard } = cloneFragment(clipRef.current);
+    clipRef.current = nextClipboard;
+    const merged: Architecture = {
+      elements: [...current.elements, ...pasted.elements],
+      flows: [...current.flows, ...pasted.flows],
+      boundaries: [...current.boundaries, ...pasted.boundaries],
+      memberships: [...current.memberships, ...pasted.memberships],
+    };
+    const picked = [
+      ...pasted.elements.map((el) => ({ kind: "element" as const, id: el.id })),
+      ...pasted.boundaries.map((b) => ({ kind: "boundary" as const, id: b.id })),
+      ...pasted.flows.map((f) => ({ kind: "flow" as const, id: f.id })),
+    ];
+    const selectedIds = picked.map((row) => row.id);
+    const nextNodes = toNodes(merged, marks, issueMarks, [], strideById, selectedIds);
+    const nextEdges = toEdges(merged, marks, issueMarks, selectedIds);
+    setSelected(selectionFromPicked(picked));
+    setNodes(nextNodes);
+    setEdges(nextEdges);
+    persist(nextNodes, nextEdges, merged);
+  }, [issueMarks, locked, marks, persist, setEdges, setNodes, strideById, toast]);
 
   const [endpointDragging, setEndpointDragging] = useState(false);
   const sheetCtx = useMemo(
@@ -350,33 +463,62 @@ function CanvasInner({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, select")) return;
-      if (e.key === "Escape") {
+      const action = classifyCanvasHotkey(e);
+      if (action === "ignore" || action === null) return;
+      if (action === "escape") {
         setSelected(null);
         return;
       }
-      if (e.shiftKey && (e.key === "w" || e.key === "W")) {
+      if (action === "next-stride") {
         e.preventDefault();
         walkStride();
         return;
       }
-      if (e.shiftKey && (e.key === "a" || e.key === "A")) {
+      if (action === "arrange") {
         e.preventDefault();
         arrangeGraph();
         return;
       }
+      if (action === "copy") {
+        e.preventDefault();
+        copySelection();
+        return;
+      }
+      if (action === "undo") {
+        e.preventDefault();
+        undoSheet();
+        return;
+      }
+      if (action === "redo") {
+        e.preventDefault();
+        redoSheet();
+        return;
+      }
+      if (action === "paste") {
+        e.preventDefault();
+        pasteFragment();
+        return;
+      }
       if (locked) return;
-      if (e.key === "v" || e.key === "V") {
+      if (action === "select-tool") {
         setTool("select");
         setConnectFrom(null);
       }
-      if (e.key === "c" || e.key === "C") setTool("connect");
-      if (e.key === "h" || e.key === "H") setTool("pan");
+      if (action === "connect-tool") setTool("connect");
+      if (action === "pan-tool") setTool("pan");
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [arrangeGraph, locked, walkStride]);
+  }, [arrangeGraph, copySelection, locked, pasteFragment, redoSheet, undoSheet, walkStride]);
+
+  useEffect(() => {
+    setSheetCommands([
+      { id: "canvas-undo", label: "Undo", hint: "Ctrl+Z", run: () => undoSheet() },
+      { id: "canvas-redo", label: "Redo", hint: "Ctrl+Y", run: () => redoSheet() },
+      { id: "canvas-paste", label: "Paste", hint: "Ctrl+V", run: () => pasteFragment() },
+    ]);
+    return () => setSheetCommands([]);
+  }, [pasteFragment, redoSheet, setSheetCommands, undoSheet]);
 
   const commitDraft = useCallback(
     (
@@ -561,6 +703,84 @@ function CanvasInner({
     persist(next, getEdges());
   };
 
+  const finishStampPlace = (event: PointerEvent | ReactPointerEvent, commit: boolean) => {
+    stampPlaceCleanup.current?.();
+    stampPlaceCleanup.current = null;
+    const gesture = stampPlaceRef.current;
+    stampPlaceRef.current = null;
+    setStampPlacing(false);
+    if (!gesture?.started) return;
+    suppressStampClickRef.current = true;
+    queueMicrotask(() => {
+      suppressStampClickRef.current = false;
+    });
+    if (!commit || locked) return;
+    if (!canvasWrapAtPoint(event.clientX, event.clientY)) return;
+    const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    const point = snapFlowPoint(p.x, p.y);
+    if (gesture.payload.kind === "element") addNode(gesture.payload.type, gesture.payload.label, point);
+    else addBoundary(gesture.payload.zone, point);
+  };
+
+  const beginStampPlace = (payload: StampPlacePayload, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (locked || event.button !== 0) return;
+    stampPlaceCleanup.current?.();
+    stampPlaceRef.current = {
+      payload,
+      x: event.clientX,
+      y: event.clientY,
+      started: false,
+      pointerId: event.pointerId,
+    };
+    const onMove = (move: PointerEvent) => {
+      const gesture = stampPlaceRef.current;
+      if (!gesture || move.pointerId !== gesture.pointerId) return;
+      if (!gesture.started && movementStartsPlace(move.clientX - gesture.x, move.clientY - gesture.y)) {
+        gesture.started = true;
+        setStampPlacing(true);
+        const ghost = stampGhostRef.current;
+        if (ghost) {
+          ghost.textContent = payload.kind === "element" ? payload.label : payload.zone.label;
+        }
+      }
+      if (gesture.started && stampGhostRef.current) {
+        stampGhostRef.current.style.transform = `translate(${move.clientX + 12}px, ${move.clientY + 12}px)`;
+      }
+    };
+    const onUp = (up: PointerEvent) => {
+      const gesture = stampPlaceRef.current;
+      if (gesture && up.pointerId !== gesture.pointerId) return;
+      finishStampPlace(up, true);
+    };
+    const onCancel = (up: PointerEvent) => {
+      const gesture = stampPlaceRef.current;
+      if (gesture && up.pointerId !== gesture.pointerId) return;
+      finishStampPlace(up, false);
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+    stampPlaceCleanup.current = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+    };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      /* untrusted automation or pointer already released */
+    }
+  };
+
+  const onStampClick = (action: () => void) => () => {
+    if (suppressStampClickRef.current) return;
+    action();
+  };
+
+  const cancelNativeStampDrag = (event: { preventDefault(): void }) => {
+    event.preventDefault();
+  };
+
   const removeSelection = () => {
     if (locked || !selected) return;
     const ids = new Set(selected.kind === "many" ? selected.ids : [selected.id]);
@@ -606,7 +826,7 @@ function CanvasInner({
   const model = arch.data;
 
   return (
-    <div className="canvas-desk">
+    <div className={stampPlacing ? "canvas-desk is-stamp-placing" : "canvas-desk"}>
       <div className="palette" role="toolbar" aria-label="Architecture tools">
         <div className="palette-group">
           <p className="palette-label">Tools</p>
@@ -654,13 +874,27 @@ function CanvasInner({
         <div className="palette-group">
           <p className="palette-label">Stamps</p>
           {sharedStamps().map((stamp) => (
-            <button key={stamp.type} className="btn stamp-btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
+            <button
+              key={stamp.type}
+              className="btn stamp-btn"
+              disabled={locked}
+              onPointerDown={(event) => beginStampPlace({ kind: "element", type: stamp.type, label: stamp.label }, event)}
+              onDragStart={cancelNativeStampDrag}
+              onClick={onStampClick(() => addNode(stamp.type, stamp.label))}
+            >
               <StampGlyph type={stamp.type} />
               {stamp.label}
             </button>
           ))}
           {kit.stamps.map((stamp) => (
-            <button key={stamp.type} className="btn stamp-btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
+            <button
+              key={stamp.type}
+              className="btn stamp-btn"
+              disabled={locked}
+              onPointerDown={(event) => beginStampPlace({ kind: "element", type: stamp.type, label: stamp.label }, event)}
+              onDragStart={cancelNativeStampDrag}
+              onClick={onStampClick(() => addNode(stamp.type, stamp.label))}
+            >
               <StampGlyph type={stamp.type} />
               {stamp.label}
             </button>
@@ -670,7 +904,9 @@ function CanvasInner({
               key={`${zone.shape ?? "box"}:${zone.label}`}
               className="btn stamp-btn"
               disabled={locked}
-              onClick={() => addBoundary(zone)}
+              onPointerDown={(event) => beginStampPlace({ kind: "boundary", zone }, event)}
+              onDragStart={cancelNativeStampDrag}
+              onClick={onStampClick(() => addBoundary(zone))}
             >
               <ZoneGlyph shape={zone.shape} />
               {zone.label}
@@ -825,10 +1061,10 @@ function CanvasInner({
                   setSelected(null);
                 }}
                 deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
-                selectionOnDrag={tool === "select" && !endpointDragging}
+                selectionOnDrag={tool === "select" && !endpointDragging && !stampPlacing}
                 panOnDrag={tool === "pan" ? [0, 1, 2] : [1, 2]}
                 multiSelectionKeyCode="Shift"
-                nodesDraggable={!locked && tool !== "connect" && !endpointDragging}
+                nodesDraggable={!locked && tool !== "connect" && !endpointDragging && !stampPlacing}
                 nodesConnectable={!locked && tool === "connect"}
                 elementsSelectable
                 proOptions={{ hideAttribution: true }}
@@ -987,6 +1223,7 @@ function CanvasInner({
           <div className="empty">Select a component, flow, or trust boundary.</div>
         </aside>
       )}
+      <div ref={stampGhostRef} className="stamp-place-ghost" hidden={!stampPlacing} aria-hidden />
     </div>
   );
 }

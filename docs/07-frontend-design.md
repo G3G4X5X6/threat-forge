@@ -30,7 +30,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Custom flow edges show protocol labels; crossing flows use dashed strokes and oxide labels; threat/risk/issue marks still paint onto flows. Trust-boundary shells use `pointer-events: none` (with `!important` to beat XYFlow inline styles) so flows inside a zone stay clickable; protocol labels also select the flow. Selected flows show a ghost handle on each segment — drag to bend with a smooth cubic that follows the pointer; double-click the path to insert another point; drag a solid handle onto an endpoint to remove it. Waypoints snap on release and persist in flow `properties_json`. Selected flows can be removed with Delete or the inspector.
 - Trust-boundary hit target is a ~12px hollow ring (plus the label and resizer) so interior components stay clickable; dragging a boundary still moves members with it.
 - Positions snap to a 20px grid (background dots, React Flow `snapToGrid`, stamp/zone placement, and architecture persist).
-- Left palette is grouped: Tools (Select/Connect/Pan), Kit (profile + packs), Stamps (shared Text plus kit glyphs), Sheet (Arrange, Next STRIDE, overlays).
+- Left palette is grouped: Tools (Select/Connect/Pan), Kit (profile + packs), Stamps (shared Text plus kit glyphs), Sheet (Arrange, Next STRIDE, overlays). Unlocked stamp and zone buttons drag onto the sheet with a pointer gesture (not native HTML5 drag); release over the sheet places at the snapped pointer. Click-to-stamp and the pane context menu stay.
 - Trust-boundary membership is inferred from geometry (element center inside a boundary) and persisted as first-class memberships. Saving the canvas does not drop canonical zones when they have not mounted in the graph yet.
 - Directed flows are one-way; a flow is marked as crossing when source and target do not share the same boundaries.
 - Nested boundary groups via parent_id of the smallest containing boundary.
@@ -57,9 +57,9 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Arrange lays a DFD left-to-right and wraps trust boundaries around members; nested zones keep a parent ring around their children instead of stacking the same box. Text stamps stay where they were placed.
 - Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
 - Minimap for orientation on larger diagrams.
-- Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete.
+- Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete. Mod+Z / Mod+Y undo and redo the last architecture persist in this canvas session. Mod+C copies the selection; Mod+V pastes a clone offset by one grid cell. Bare C/V stay Connect/Select.
 - Right-click empty sheet opens a context menu: add the shared Text stamp, current-kit stamps, or zones at the snapped cursor (top-left), or Delete selection / Arrange / Next STRIDE. Add and Delete are disabled while locked; Arrange and Next STRIDE remain available.
-- Command Palette.
+- Command Palette lists Undo, Redo, and Paste for the open canvas (same rules as the shortcuts).
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
 - Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
 - Evidence tab lists model evidence and creates note/URL/file citations optionally linked to a threat or control. File uploads use local attachment storage (`storage_ref`) with download. Inspectors can still add notes on a selected record.
