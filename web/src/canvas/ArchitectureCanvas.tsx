@@ -20,6 +20,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
+import { downloadBlob } from "../lib/copy";
 import { useUi } from "../store";
 import { cloneFragment, fragmentFromSelection, type CanvasFragment } from "./clipboard";
 import { edgeTypes, flowMarker, FlowConnectionLine } from "./edges";
@@ -309,6 +310,15 @@ function CanvasInner({
   const save = useMutation({
     mutationFn: (body: Architecture) => client.saveArchitecture(modelId, toWrite(body)),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["architecture", modelId] }),
+    onError: (err: Error) => toast(err.message),
+  });
+
+  const exportSvg = useMutation({
+    mutationFn: () => client.downloadDiagram(modelId, "svg"),
+    onSuccess: ({ blob, filename }) => {
+      downloadBlob(filename, blob);
+      toast(`Downloaded ${filename}`);
+    },
     onError: (err: Error) => toast(err.message),
   });
 
@@ -1136,6 +1146,9 @@ function CanvasInner({
                 </DropdownMenu.Item>
                 <DropdownMenu.Item className="menu-item" onSelect={() => walkStride()}>
                   Next STRIDE
+                </DropdownMenu.Item>
+                <DropdownMenu.Item className="menu-item" onSelect={() => exportSvg.mutate()}>
+                  Export SVG
                 </DropdownMenu.Item>
               </DropdownMenu.Content>
             </DropdownMenu.Portal>

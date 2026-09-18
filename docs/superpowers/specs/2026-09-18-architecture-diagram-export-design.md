@@ -56,6 +56,7 @@ engines/diagram.rs
 | `GET /threat-models/{id}/diagram` | `format=svg` (default) or `png`. `Content-Disposition: attachment`. |
 | `engines/report.rs` + HTML templates | Inject `architecture.diagram` with `\| safe` after the engine escaped SVG text. |
 | Command Palette | Download diagram SVG / PNG. Workspace **Export** stays YAML. |
+| Canvas pane menu | **Export SVG** (same download API; available while locked). |
 
 ## Drawing
 
@@ -120,6 +121,7 @@ API:
 Frontend:
 
 - Command palette lists Download diagram SVG and PNG
+- Pane context menu lists Export SVG after Next STRIDE and does not disable it while locked
 - `downloadBlob` triggers an object URL click (extend `copy.test.ts`)
 
 ## Keyboard / UI copy
@@ -128,4 +130,5 @@ Frontend:
 |--------|--------|
 | Export architecture as YAML | Existing Export button + palette |
 | Download diagram SVG | Command Palette |
+| Export SVG | Canvas pane context menu |
 | Download diagram PNG | Command Palette |
