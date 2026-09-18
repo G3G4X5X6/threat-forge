@@ -956,8 +956,14 @@ boundaries: []
         .map(|c| c["rule_id"].as_str().unwrap())
         .collect();
     assert!(ids.contains(&"stride.tampering-mass-assignment"), "{ids:?}");
-    assert!(ids.contains(&"stride.disclosure-public-data-store"), "{ids:?}");
-    assert!(ids.contains(&"stride.elevation-privileged-workload"), "{ids:?}");
+    assert!(
+        ids.contains(&"stride.disclosure-public-data-store"),
+        "{ids:?}"
+    );
+    assert!(
+        ids.contains(&"stride.elevation-privileged-workload"),
+        "{ids:?}"
+    );
 }
 
 #[tokio::test]
@@ -1361,7 +1367,10 @@ boundaries:
         "microservice",
         mesh_yaml,
         "stride.spoofing-unauthenticated-mesh",
-        &["web.missing-csrf-protection", "stride.disclosure-public-data-store"],
+        &[
+            "web.missing-csrf-protection",
+            "stride.disclosure-public-data-store",
+        ],
     )
     .await;
 }

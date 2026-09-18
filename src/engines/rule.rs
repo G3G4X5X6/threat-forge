@@ -422,7 +422,10 @@ boundaries: []
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].explanation["stride"], "information-disclosure");
         assert_eq!(hits[0].library_id.as_deref(), Some("public-data-store"));
-        assert!(hits[0].recommendations.iter().any(|t| t.contains("private-data-store")));
+        assert!(hits[0]
+            .recommendations
+            .iter()
+            .any(|t| t.contains("private-data-store")));
     }
 
     #[test]
@@ -577,9 +580,21 @@ boundaries: []
                 *counts.entry(id).or_default() += 1;
             }
         }
-        assert_eq!(counts.get("mass-assignment").copied(), Some(1), "{counts:?}");
-        assert_eq!(counts.get("public-data-store").copied(), Some(1), "{counts:?}");
-        assert_eq!(counts.get("privileged-workload").copied(), Some(1), "{counts:?}");
+        assert_eq!(
+            counts.get("mass-assignment").copied(),
+            Some(1),
+            "{counts:?}"
+        );
+        assert_eq!(
+            counts.get("public-data-store").copied(),
+            Some(1),
+            "{counts:?}"
+        );
+        assert_eq!(
+            counts.get("privileged-workload").copied(),
+            Some(1),
+            "{counts:?}"
+        );
         let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
         assert!(!ids.contains(&"api.mass-assignment"), "{ids:?}");
         assert!(!ids.contains(&"cloud.public-data-store"), "{ids:?}");
