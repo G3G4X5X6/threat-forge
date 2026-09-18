@@ -6,6 +6,7 @@ import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
+import { inboxWorkHint } from "../lib/inbox";
 import { useUi } from "../store";
 
 /**
@@ -60,15 +61,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
     return (projects.data ?? []).filter((p) => String(p.name).toLowerCase().includes(q));
   }, [filter, projects.data]);
 
-  const workHint = useMemo(() => {
-    const d = dashboard.data;
-    if (!d) return null;
-    if (d.open_candidates > 0) return `${d.open_candidates} candidates still need a human decision.`;
-    if (d.open_findings > 0) return `${d.open_findings} findings are still open.`;
-    if (d.open_risks > 0) return `${d.open_risks} open risks remain untreated.`;
-    if (d.open_remediation > 0) return `${d.open_remediation} remediation tasks are still open.`;
-    return null;
-  }, [dashboard.data]);
+  const workHint = useMemo(() => inboxWorkHint(dashboard.data), [dashboard.data]);
 
   return (
     <Shell user={user}>
@@ -77,7 +70,15 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
           <div>
             <h1 className="display">Projects</h1>
             <p className="kicker">
-              {workHint ?? "Open a model to draw the architecture and run analysis."}
+              {workHint ? (
+                workHint.href ? (
+                  <Link to={workHint.href}>{workHint.text}</Link>
+                ) : (
+                  workHint.text
+                )
+              ) : (
+                "Open a model to draw the architecture and run analysis."
+              )}
             </p>
           </div>
           <div className="projects-toolbar">
