@@ -44,7 +44,7 @@ v1 create API accepts `note` / `url` / `json` / `file` / `log` with validated `r
 ## Revision
 Every meaningful save may be represented by a revision; named snapshots are explicit. Git-like branching is out of v1.
 
-Revision Compare (`GET /threat-models/{id}/diff?from=&to=`) diffs two revision `snapshot_json` CanonicalModel payloads and returns structured added/removed/changed lists for elements, flows, boundaries, and domain summaries (threats, risks, candidates). Position/size layout drift is ignored. Revisions are written on architecture save, named snapshot creation (fresh workspace capture), and candidate review (accept/reject/suppress and bulk review). Candidate severity/assignee patches do not write a revision. Older architecture-only snapshots deserialize with empty domain arrays.
+Revision Compare (`GET /threat-models/{id}/diff?from=&to=`) diffs two revision `snapshot_json` CanonicalModel payloads and returns structured added/removed/changed lists for elements, flows, boundaries, and domain summaries (threats, risks, candidates, controls, findings, remediations). Position/size layout drift is ignored. Revisions are written on architecture save, named snapshot creation (fresh workspace capture), and candidate review (accept/reject/suppress and bulk review). Candidate severity/assignee patches do not write a revision. Older architecture-only snapshots deserialize with empty domain arrays.
 
 ## Tenant ownership
 Tenant-owned records contain organization_id. Repositories require tenant context.

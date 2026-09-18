@@ -122,6 +122,15 @@ describe("Workspace control implementations", () => {
   });
 });
 
+describe("Workspace revision compare", () => {
+  it("opens materialized controls, findings, and remediation from the diff", () => {
+    expect(workspace).toContain('section("Controls"');
+    expect(workspace).toContain('openDomain("controls"');
+    expect(workspace).toContain('section("Findings"');
+    expect(workspace).toContain('section("Remediation"');
+  });
+});
+
 describe("Workspace risk lifecycle", () => {
   it("records reject and advances documented risk statuses", () => {
     expect(workspace).toContain("RISK_STATUSES");

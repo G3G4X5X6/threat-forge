@@ -4775,6 +4775,27 @@ async fn revision_compare_includes_threats_after_accept() {
         added.iter().any(|t| t["id"] == threat_id),
         "expected threat {threat_id} in added: {added:?}"
     );
+
+    let (_, controls) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let control_impl_id = controls.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let added_controls = diff["controls"]["added"].as_array().unwrap();
+    assert!(
+        added_controls
+            .iter()
+            .any(|row| row["id"] == control_impl_id),
+        "expected control {control_impl_id} in added: {added_controls:?}"
+    );
+    assert!(
+        diff["note"].as_str().unwrap_or("").contains("controls"),
+        "{diff}"
+    );
 }
 
 async fn seed_project_model(app: &TestApp, token: &str, name: &str) -> String {

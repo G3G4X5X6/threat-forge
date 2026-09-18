@@ -634,6 +634,9 @@ export type RevisionDiff = {
   threats?: EntityDiff;
   risks?: EntityDiff;
   candidates?: EntityDiff;
+  controls?: EntityDiff;
+  findings?: EntityDiff;
+  remediations?: EntityDiff;
   added_elements: string[];
   removed_elements: string[];
 };

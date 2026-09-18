@@ -1609,6 +1609,72 @@ async fn attach_domain_summaries(
             },
         )
         .collect();
+
+    let controls: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT id, control_id, status, owner FROM control_implementations
+         WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.controls = controls
+        .into_iter()
+        .map(
+            |(id, control_id, status, owner)| crate::canonical::DomainObjectSummary {
+                id,
+                title: control_id,
+                status,
+                severity: owner.unwrap_or_default(),
+                rule_id: None,
+            },
+        )
+        .collect();
+
+    let findings: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, title, status, severity FROM findings
+         WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.findings = findings
+        .into_iter()
+        .map(
+            |(id, title, status, severity)| crate::canonical::DomainObjectSummary {
+                id,
+                title,
+                status,
+                severity,
+                rule_id: None,
+            },
+        )
+        .collect();
+
+    let remediations: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT r.id, r.title, r.status, r.assignee
+         FROM remediation_tasks r
+         INNER JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
+         WHERE f.model_id=? AND r.organization_id=?
+         ORDER BY r.created_at",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    snapshot.remediations = remediations
+        .into_iter()
+        .map(
+            |(id, title, status, assignee)| crate::canonical::DomainObjectSummary {
+                id,
+                title,
+                status,
+                severity: assignee.unwrap_or_default(),
+                rule_id: None,
+            },
+        )
+        .collect();
     Ok(())
 }
 

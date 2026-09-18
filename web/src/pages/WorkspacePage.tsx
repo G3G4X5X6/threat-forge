@@ -2987,6 +2987,9 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Threats", diff.data.threats ?? emptyDiff, (id) => openDomain("threats", id))}
           {section("Risks", diff.data.risks ?? emptyDiff, (id) => openDomain("risks", id))}
           {section("Candidates", diff.data.candidates ?? emptyDiff, (id) => openDomain("candidates", id))}
+          {section("Controls", diff.data.controls ?? emptyDiff, (id) => openDomain("controls", id))}
+          {section("Findings", diff.data.findings ?? emptyDiff, (id) => openDomain("findings", id))}
+          {section("Remediation", diff.data.remediations ?? emptyDiff, (id) => openDomain("remediation", id))}
         </div>
       )}
       <table className="table">

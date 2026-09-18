@@ -34,6 +34,12 @@ pub struct CanonicalModel {
     pub risks: Vec<DomainObjectSummary>,
     #[serde(default)]
     pub candidates: Vec<DomainObjectSummary>,
+    #[serde(default)]
+    pub controls: Vec<DomainObjectSummary>,
+    #[serde(default)]
+    pub findings: Vec<DomainObjectSummary>,
+    #[serde(default)]
+    pub remediations: Vec<DomainObjectSummary>,
 }
 
 /// Compact domain-object fingerprint stored inside revision snapshots for Compare.
@@ -247,6 +253,9 @@ impl CanonicalModel {
             threats: vec![],
             risks: vec![],
             candidates: vec![],
+            controls: vec![],
+            findings: vec![],
+            remediations: vec![],
         }
     }
 }
@@ -410,6 +419,12 @@ pub struct ArchitectureDiff {
     pub risks: EntityDiff,
     #[serde(default)]
     pub candidates: EntityDiff,
+    #[serde(default)]
+    pub controls: EntityDiff,
+    #[serde(default)]
+    pub findings: EntityDiff,
+    #[serde(default)]
+    pub remediations: EntityDiff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema, Default)]
@@ -467,6 +482,9 @@ impl CanonicalModel {
             threats: diff_domain_summaries(&self.threats, &other.threats),
             risks: diff_domain_summaries(&self.risks, &other.risks),
             candidates: diff_domain_summaries(&self.candidates, &other.candidates),
+            controls: diff_domain_summaries(&self.controls, &other.controls),
+            findings: diff_domain_summaries(&self.findings, &other.findings),
+            remediations: diff_domain_summaries(&self.remediations, &other.remediations),
         }
     }
 }
@@ -642,6 +660,9 @@ mod tests {
             threats: vec![],
             risks: vec![],
             candidates: vec![],
+            controls: vec![],
+            findings: vec![],
+            remediations: vec![],
         }
     }
 

@@ -89,6 +89,9 @@ pub struct RevisionDiff {
     pub threats: crate::canonical::EntityDiff,
     pub risks: crate::canonical::EntityDiff,
     pub candidates: crate::canonical::EntityDiff,
+    pub controls: crate::canonical::EntityDiff,
+    pub findings: crate::canonical::EntityDiff,
+    pub remediations: crate::canonical::EntityDiff,
     /// Backward-compatible flat element id lists (same as `elements.added` / `elements.removed` ids).
     pub added_elements: Vec<String>,
     pub removed_elements: Vec<String>,
@@ -501,11 +504,17 @@ pub async fn diff_revisions(
     let has_domain = !from.threats.is_empty()
         || !from.risks.is_empty()
         || !from.candidates.is_empty()
+        || !from.controls.is_empty()
+        || !from.findings.is_empty()
+        || !from.remediations.is_empty()
         || !to.threats.is_empty()
         || !to.risks.is_empty()
-        || !to.candidates.is_empty();
+        || !to.candidates.is_empty()
+        || !to.controls.is_empty()
+        || !to.findings.is_empty()
+        || !to.remediations.is_empty();
     let note = if has_domain {
-        "Compare covers CanonicalModel architecture and domain summaries (threats, risks, candidates). Older architecture-only revisions show empty domain sections.".into()
+        "Compare covers CanonicalModel architecture and domain summaries (threats, risks, candidates, controls, findings, remediations). Older architecture-only revisions show empty domain sections.".into()
     } else {
         "Compare covers CanonicalModel architecture. These revisions have no domain object summaries (architecture-only snapshots).".into()
     };
@@ -524,6 +533,9 @@ pub async fn diff_revisions(
         threats: arch.threats,
         risks: arch.risks,
         candidates: arch.candidates,
+        controls: arch.controls,
+        findings: arch.findings,
+        remediations: arch.remediations,
         added_elements: added,
         removed_elements: removed,
     })
