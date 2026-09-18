@@ -6,6 +6,7 @@ import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
+import { candidateReviewHref } from "../lib/inbox";
 import { useUi } from "../store";
 
 export default function FindingsCenterPage({ user }: { user: AuthUser }) {
@@ -13,6 +14,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
   const toast = useUi((s) => s.toast);
   const [statusFilter, setStatusFilter] = useState("open");
   const [query, setQuery] = useState("");
+  const candidates = useQuery({ queryKey: ["candidates-inbox"], queryFn: client.candidatesInbox });
   const findings = useQuery({ queryKey: ["findings-inbox"], queryFn: client.findingsInbox });
   const remediation = useQuery({
     queryKey: ["remediation-inbox"],
@@ -52,10 +54,73 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
           <div>
             <h1 className="display">Findings Center</h1>
             <p className="kicker">
-              Organization-wide findings and open remediation. Open a model to continue disposition.
+              Organization queue for candidates awaiting review, findings, and open remediation.
             </p>
           </div>
         </div>
+
+        <h2 className="display" style={{ fontSize: 22 }}>
+          Candidates
+        </h2>
+        <p className="kicker">Pending rule hits waiting for a human decision on the model.</p>
+        {candidates.isError && (
+          <QueryError
+            message={(candidates.error as Error).message}
+            onRetry={() => void candidates.refetch()}
+          />
+        )}
+        {candidates.isLoading && <div className="busy">Loading candidates…</div>}
+        {!candidates.isLoading && !candidates.isError && (
+          <div className="table-wrap" id="candidates">
+            <table className="table">
+              <thead>
+                <tr>
+                  <th>Title</th>
+                  <th>Severity</th>
+                  <th>Rule</th>
+                  <th>Project</th>
+                  <th>Model</th>
+                  <th>Updated</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {(candidates.data ?? []).length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="muted">
+                      No candidates waiting for review.
+                    </td>
+                  </tr>
+                ) : (
+                  (candidates.data ?? []).map((row) => {
+                    const href = candidateReviewHref(String(row.model_id), String(row.id));
+                    return (
+                      <tr key={String(row.id)}>
+                        <td>{String(row.title)}</td>
+                        <td>
+                          <span className="chip">{prettyStatus(String(row.severity))}</span>
+                        </td>
+                        <td className="mono">{String(row.rule_id)}</td>
+                        <td>{String(row.project_name)}</td>
+                        <td>
+                          <Link className="model-name-link" to={href}>
+                            {String(row.model_name)}
+                          </Link>
+                        </td>
+                        <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
+                        <td>
+                          <Link className="btn" to={href}>
+                            Open
+                          </Link>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
           <select
@@ -88,7 +153,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
         )}
         {findings.isLoading && <div className="busy">Loading findings…</div>}
         {!findings.isLoading && !findings.isError && (
-          <div className="table-wrap">
+          <div className="table-wrap" id="findings">
             <table className="table">
               <thead>
                 <tr>
@@ -165,7 +230,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
         )}
         {remediation.isLoading && <div className="busy">Loading remediation…</div>}
         {!remediation.isLoading && !remediation.isError && (
-          <div className="table-wrap">
+          <div className="table-wrap" id="remediation">
             <table className="table">
               <thead>
                 <tr>

@@ -18,6 +18,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
+import { selectedQueryValue } from "../lib/inbox";
 import { useUi, type WorkspaceTab } from "../store";
 
 function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
@@ -76,17 +77,19 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const qc = useQueryClient();
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const overflowTab = OVERFLOW_TABS.find((item) => item.id === tab);
   const toast = useUi((s) => s.toast);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
   const setIssues = useUi((s) => s.setIssues);
   useEffect(() => {
     const requested = searchParams.get("tab");
-    if (!requested) return;
-    if (TABS.some((item) => item.id === requested)) {
+    if (requested && TABS.some((item) => item.id === requested)) {
       setTab(requested as WorkspaceTab);
     }
-  }, [searchParams, setTab]);
+    const selected = selectedQueryValue(searchParams.get("selected"));
+    if (selected) setSelectedId(selected);
+  }, [searchParams, setTab, setSelectedId]);
   const model = useQuery({ queryKey: ["model", modelId], queryFn: () => client.model(modelId) });
   const validate = useMutation({
     mutationFn: () => client.validate(modelId),

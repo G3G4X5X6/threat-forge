@@ -44,6 +44,7 @@ const SESSION_COOKIE: &str = "tm_session";
         validate_model,
         analyze_model,
         list_candidates,
+        list_candidates_inbox,
         accept_candidate,
         dashboard,
         list_tokens,
@@ -122,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/threat-models/{id}/findings", get(list_findings))
         .route("/findings/{id}", axum::routing::patch(patch_finding))
+        .route("/candidates", get(list_candidates_inbox))
         .route("/findings", get(list_findings_inbox))
         .route("/remediation", get(list_remediation_inbox))
         .route(
@@ -759,6 +761,16 @@ async fn patch_finding(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::patch_finding(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/candidates")]
+async fn list_candidates_inbox(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_candidates_inbox(&state.pool, &ctx).await?,
     )?))
 }
 

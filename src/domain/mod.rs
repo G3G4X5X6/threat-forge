@@ -545,6 +545,21 @@ pub struct FindingInboxItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct CandidateInboxItem {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub title: String,
+    pub severity: String,
+    pub rule_id: String,
+    pub status: String,
+    pub model_name: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct RemediationInboxItem {
     pub id: String,
     pub organization_id: String,

@@ -1,0 +1,57 @@
+export function candidateReviewHref(modelId: string, candidateId: string): string {
+  const params = new URLSearchParams({ tab: "candidates", selected: candidateId });
+  return `/models/${modelId}?${params.toString()}`;
+}
+
+export function selectedQueryValue(raw: string | null | undefined): string | null {
+  const value = (raw ?? "").trim();
+  return value.length === 0 ? null : value;
+}
+
+export type InboxWorkHint = {
+  kind: "candidates" | "findings" | "risks" | "remediation";
+  text: string;
+  href?: string;
+};
+
+export function inboxWorkHint(
+  d:
+    | {
+        open_candidates: number;
+        open_findings: number;
+        open_risks: number;
+        open_remediation: number;
+      }
+    | null
+    | undefined,
+): InboxWorkHint | null {
+  if (!d) return null;
+  if (d.open_candidates > 0) {
+    return {
+      kind: "candidates",
+      href: "/findings#candidates",
+      text: `${d.open_candidates} candidates still need a human decision.`,
+    };
+  }
+  if (d.open_findings > 0) {
+    return {
+      kind: "findings",
+      href: "/findings#findings",
+      text: `${d.open_findings} findings are still open.`,
+    };
+  }
+  if (d.open_risks > 0) {
+    return {
+      kind: "risks",
+      text: `${d.open_risks} open risks remain untreated.`,
+    };
+  }
+  if (d.open_remediation > 0) {
+    return {
+      kind: "remediation",
+      href: "/findings#remediation",
+      text: `${d.open_remediation} remediation tasks are still open.`,
+    };
+  }
+  return null;
+}

@@ -158,6 +158,26 @@ pub async fn list_findings_inbox(
     .await?)
 }
 
+pub async fn list_candidates_inbox(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::CandidateInboxItem>> {
+    ctx.require(Permission::ProjectRead)?;
+    Ok(sqlx::query_as(
+        "SELECT c.id, c.organization_id, c.model_id, c.title, c.severity, c.rule_id, c.status,
+                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
+                c.updated_at
+         FROM threat_candidates c
+         JOIN threat_models tm ON tm.id = c.model_id AND tm.organization_id = c.organization_id
+         JOIN projects p ON p.id = tm.project_id AND p.organization_id = c.organization_id
+         WHERE c.organization_id = ? AND c.status = 'candidate'
+         ORDER BY c.updated_at DESC",
+    )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn list_remediation_inbox(
     pool: &SqlitePool,
     ctx: &TenantCtx,
