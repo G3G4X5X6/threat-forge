@@ -330,6 +330,7 @@ async fn v1_token_dashboard_template_and_lifecycle() {
     assert_eq!(status, StatusCode::OK);
     let spec_text = spec.to_string();
     assert!(spec_text.contains("/api/v1/dashboard"));
+    assert!(spec_text.contains("\"/api/v1/candidates\""));
     assert!(spec_text.contains("/api/v1/api-tokens"));
     assert!(spec_text.contains("/api/v1/risk-models"));
 }
@@ -2540,6 +2541,168 @@ async fn findings_and_remediation_inbox_are_org_scoped() {
     assert_eq!(status, StatusCode::OK, "{rem}");
     assert!(!rem.as_array().unwrap().is_empty(), "{rem}");
     assert_eq!(rem[0]["model_name"], "Inbox Model");
+}
+
+#[tokio::test]
+async fn candidates_inbox_lists_pending_org_rows() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, _) = app.json("GET", "/api/v1/candidates", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Inbox Project", "description": null})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Inbox Model", "environment": "production", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    let (status, empty) = app
+        .json("GET", "/api/v1/candidates", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty.as_array().unwrap().len(), 0, "{empty}");
+
+    let (status, put_body) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "internet", "type": "external_entity", "name": "Internet", "position": {"x": 40, "y": 40}},
+                    {
+                        "id": "api",
+                        "type": "process",
+                        "name": "API",
+                        "position": {"x": 220, "y": 40},
+                        "properties": {
+                            "internet_exposed": true,
+                            "authentication": {"required": false}
+                        }
+                    }
+                ],
+                "flows": [
+                    {
+                        "id": "f1",
+                        "source_id": "internet",
+                        "target_id": "api",
+                        "protocol": "https"
+                    }
+                ],
+                "boundaries": []
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{put_body}");
+    let (status, analyze_body) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{analyze_body}");
+
+    let (status, inbox) = app
+        .json("GET", "/api/v1/candidates", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let rows = inbox.as_array().unwrap();
+    assert!(!rows.is_empty(), "{inbox}");
+    for row in rows {
+        assert_eq!(row["status"], "candidate", "{row}");
+        assert!(row.get("evidence_json").is_none(), "{row}");
+        assert!(row.get("explanation_json").is_none(), "{row}");
+        assert_eq!(row["project_name"], "Inbox Project");
+        assert_eq!(row["model_name"], "Inbox Model");
+        assert!(!row["title"].as_str().unwrap().is_empty());
+        assert!(!row["rule_id"].as_str().unwrap().is_empty());
+        assert_eq!(row["model_id"], model_id);
+        assert_eq!(row["project_id"], project_id);
+    }
+    let candidate_id = rows[0]["id"].as_str().unwrap().to_string();
+
+    let (status, accept_body) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{candidate_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accept_body}");
+
+    let (status, after) = app
+        .json("GET", "/api/v1/candidates", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(
+        after
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != candidate_id),
+        "{after}"
+    );
+
+    let ts = threat_modeling::ids::now();
+    let hash = threat_modeling::auth::hash_password("password123").unwrap();
+    sqlx::query(
+        "INSERT INTO organizations (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind("org-other")
+    .bind("Other Co")
+    .bind("other-co")
+    .bind(&ts)
+    .bind(&ts)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO users (id, organization_id, email, display_name, password_hash, role_id, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, 'role-owner', 'active', ?, ?)",
+    )
+    .bind("user-other")
+    .bind("org-other")
+    .bind("other@example.com")
+    .bind("Other Owner")
+    .bind(&hash)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+    let (status, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "other@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{login}");
+    let other_token = login["token"].as_str().unwrap();
+    let (status, other_inbox) = app
+        .json("GET", "/api/v1/candidates", None, Some(other_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other_inbox}");
+    assert!(other_inbox.as_array().unwrap().is_empty(), "{other_inbox}");
 }
 
 #[tokio::test]
