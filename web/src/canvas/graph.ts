@@ -1520,6 +1520,21 @@ export function handlesFacingRects(
   return flowHandlesFromDrop(source, target, centerOf(target), centerOf(source));
 }
 
+/** Fit once nodes are measured for a graph identity; skip empty sheets and refetches of the same graph. */
+export function shouldFitCanvas(args: {
+  graphKey: string;
+  fittedKey: string;
+  nodesInitialized: boolean;
+  nodeCount: number;
+}): boolean {
+  return (
+    args.graphKey.length > 0 &&
+    args.nodesInitialized &&
+    args.nodeCount > 0 &&
+    args.graphKey !== args.fittedKey
+  );
+}
+
 export function graphNodeRect(node: GraphNode): Rect {
   const isBoundary = node.type === "boundary";
   return {

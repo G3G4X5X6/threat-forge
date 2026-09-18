@@ -79,6 +79,7 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(
       /data-tool="connect"[\s\S]*?\.react-flow__handle\.node-handle-pin[\s\S]*?pointer-events:\s*none/,
     );
+    expect(css).toMatch(/\.react-flow__edgelabel-renderer[\s\S]*?z-index:\s*12/);
   });
 
   it("forces trust-boundary shells to ignore pointer events so flows underneath stay selectable", () => {

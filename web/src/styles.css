@@ -945,6 +945,12 @@ select:disabled {
   stroke: var(--ink);
   stroke-width: 1.5;
 }
+.canvas-desk .react-flow__edgelabel-renderer {
+  z-index: 12;
+}
+.canvas-desk .react-flow__panel {
+  z-index: 20;
+}
 .canvas-desk .react-flow__node-element .react-flow__handle-top {
   top: -5px;
 }
@@ -1135,8 +1141,9 @@ select:disabled {
   background: var(--sheet);
   pointer-events: all;
   cursor: grab;
-  z-index: 8;
+  z-index: 12;
   touch-action: none;
+  user-select: none;
 }
 .canvas-desk .flow-endpoint:active {
   cursor: grabbing;

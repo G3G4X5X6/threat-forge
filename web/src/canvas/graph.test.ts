@@ -41,6 +41,7 @@ import {
   flowHandlesFromDrop,
   graphNodeRect,
   handlesFacingRects,
+  shouldFitCanvas,
   stampDefaults,
   strideCoverage,
   stridePrompt,
@@ -1053,6 +1054,27 @@ describe("canvas architecture projection", () => {
       sourceHandle: "right",
       targetHandle: "left",
     });
+  });
+
+  it("fits the sheet when a graph first has measured nodes, not on later refetches", () => {
+    expect(
+      shouldFitCanvas({ graphKey: "a|b", fittedKey: "", nodesInitialized: true, nodeCount: 3 }),
+    ).toBe(true);
+    expect(
+      shouldFitCanvas({ graphKey: "a|b", fittedKey: "a|b", nodesInitialized: true, nodeCount: 3 }),
+    ).toBe(false);
+    expect(
+      shouldFitCanvas({ graphKey: "a|b", fittedKey: "", nodesInitialized: false, nodeCount: 3 }),
+    ).toBe(false);
+    expect(
+      shouldFitCanvas({ graphKey: "a|b", fittedKey: "", nodesInitialized: true, nodeCount: 0 }),
+    ).toBe(false);
+    expect(
+      shouldFitCanvas({ graphKey: "", fittedKey: "", nodesInitialized: true, nodeCount: 3 }),
+    ).toBe(false);
+    expect(
+      shouldFitCanvas({ graphKey: "a|b|c", fittedKey: "a|b", nodesInitialized: true, nodeCount: 4 }),
+    ).toBe(true);
   });
 
   it("uses an internal node's absolute position for edge attachment", () => {

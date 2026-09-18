@@ -5,6 +5,8 @@ export type CanvasSheetContextValue = {
   locked: boolean;
   /** Optional explicit graph snapshot — pass after setEdges so persist does not race the RF queue. */
   persistView: (snapshot?: { nodes?: Node[]; edges?: Edge[] }) => void;
+  /** Suppress pane box-select / node drag while an endpoint is following the pointer. */
+  setEndpointDragging: (active: boolean) => void;
 };
 
 /** Sheet point where the in-progress data-flow drag started (stamp-edge attachment). */
@@ -23,6 +25,7 @@ export const endpointDragRef: { current: boolean } = { current: false };
 const CanvasSheetContext = createContext<CanvasSheetContextValue>({
   locked: false,
   persistView: () => {},
+  setEndpointDragging: () => {},
 });
 
 export function CanvasSheetProvider({

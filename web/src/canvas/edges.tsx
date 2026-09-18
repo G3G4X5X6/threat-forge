@@ -22,7 +22,6 @@ import {
   parseFlowHandle,
   pointFromHandle,
   shouldRemoveWaypoint,
-  snapHandleOnRect,
   snapPoint,
   smoothFlowPath,
   type FlowHandleSide,
@@ -96,7 +95,7 @@ export function FlowEdgeView({
   data,
   selected,
 }: EdgeProps<FlowEdge>) {
-  const { locked, persistView } = useCanvasSheet();
+  const { locked, persistView, setEndpointDragging } = useCanvasSheet();
   const { setEdges, setNodes, screenToFlowPosition, getEdges, getNode, getInternalNode } = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
   const dragCleanup = useRef<(() => void) | null>(null);
@@ -148,7 +147,7 @@ export function FlowEdgeView({
 
   useEffect(
     () => () => {
-      dragCleanup.current?.();
+      if (!endpointDragRef.current) dragCleanup.current?.();
     },
     [],
   );
@@ -258,16 +257,38 @@ export function FlowEdgeView({
     if (locked) return;
     event.stopPropagation();
     event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    event.nativeEvent.stopImmediatePropagation();
     const nodeId = which === "source" ? source : target;
     endpointDragRef.current = true;
+    setEndpointDragging(true);
 
     const nodeRect = () => {
       const node = getInternalNode(nodeId) ?? getNode(nodeId);
       return node ? graphNodeRect(node) : null;
     };
 
-    const applyHandle = (handleId: string, commit: boolean, live: FlowWaypoint) => {
+    const pending = {
+      handleId: which === "source" ? String(sourceHandleId ?? "") : String(targetHandleId ?? ""),
+      live: which === "source" ? origin : dest,
+    };
+
+    const preview = (clientX: number, clientY: number) => {
+      const rect = nodeRect();
+      if (!rect) return;
+      const p = screenToFlowPosition({ x: clientX, y: clientY });
+      const closest = closestPointOnRect(rect, p.x, p.y);
+      pending.handleId = handleIdFromPoint(rect, p.x, p.y);
+      pending.live = closest;
+      setLiveEnds((prev) => ({ ...prev, [which]: closest }));
+    };
+
+    preview(event.clientX, event.clientY);
+
+    const finish = (clientX: number, clientY: number) => {
+      dragCleanup.current?.();
+      dragCleanup.current = null;
+      preview(clientX, clientY);
+      const handleId = pending.handleId;
       const nextEdges = getEdges().map((edge) =>
         edge.id === id
           ? {
@@ -277,47 +298,26 @@ export function FlowEdgeView({
             }
           : edge,
       );
-      setLiveEnds((prev) => ({ ...prev, [which]: live }));
       setEdges(nextEdges);
-      if (commit) {
-        persistView({ edges: nextEdges });
-        updateNodeInternals(nodeId);
-        setLiveEnds((prev) => ({ ...prev, [which]: undefined }));
-        endpointDragRef.current = false;
-      }
+      persistView({ edges: nextEdges });
+      updateNodeInternals(nodeId);
+      setLiveEnds((prev) => ({ ...prev, [which]: undefined }));
+      endpointDragRef.current = false;
+      setEndpointDragging(false);
     };
 
     const onMove = (move: PointerEvent) => {
-      const rect = nodeRect();
-      if (!rect) return;
-      const p = screenToFlowPosition({ x: move.clientX, y: move.clientY });
-      const closest = closestPointOnRect(rect, p.x, p.y);
-      applyHandle(handleIdFromPoint(rect, p.x, p.y), false, closest);
+      move.preventDefault();
+      preview(move.clientX, move.clientY);
     };
-
-    const onUp = (up: PointerEvent) => {
-      dragCleanup.current?.();
-      dragCleanup.current = null;
-      const rect = nodeRect();
-      if (!rect) {
-        setLiveEnds((prev) => ({ ...prev, [which]: undefined }));
-        endpointDragRef.current = false;
-        return;
-      }
-      const p = screenToFlowPosition({ x: up.clientX, y: up.clientY });
-      const handleId = snapHandleOnRect(rect, p.x, p.y);
-      const parsed = parseFlowHandle(handleId);
-      applyHandle(handleId, true, parsed ? pointFromHandle(rect, parsed) : closestPointOnRect(rect, p.x, p.y));
-    };
+    const onUp = (up: PointerEvent) => finish(up.clientX, up.clientY);
 
     dragCleanup.current?.();
     window.addEventListener("pointermove", onMove, true);
     window.addEventListener("pointerup", onUp, true);
-    window.addEventListener("pointercancel", onUp, true);
     dragCleanup.current = () => {
       window.removeEventListener("pointermove", onMove, true);
       window.removeEventListener("pointerup", onUp, true);
-      window.removeEventListener("pointercancel", onUp, true);
     };
   };
 
@@ -396,21 +396,29 @@ export function FlowEdgeView({
         {showHandles ? (
           <>
             <div
-              className="flow-endpoint nodrag nopan"
+              className="flow-endpoint nodrag nopan nowheel"
               draggable={false}
               style={{ transform: `translate(${origin.x}px, ${origin.y}px)` }}
               title="Drag along the stamp edge"
               role="button"
               aria-label="Move source endpoint"
+              onMouseDown={(event) => {
+                event.stopPropagation();
+                event.preventDefault();
+              }}
               onPointerDown={(event) => onEndpointPointerDown(event, "source")}
             />
             <div
-              className="flow-endpoint nodrag nopan"
+              className="flow-endpoint nodrag nopan nowheel"
               draggable={false}
               style={{ transform: `translate(${dest.x}px, ${dest.y}px)` }}
               title="Drag along the stamp edge"
               role="button"
               aria-label="Move target endpoint"
+              onMouseDown={(event) => {
+                event.stopPropagation();
+                event.preventDefault();
+              }}
               onPointerDown={(event) => onEndpointPointerDown(event, "target")}
             />
           </>

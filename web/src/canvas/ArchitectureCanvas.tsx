@@ -8,6 +8,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useEdgesState,
+  useNodesInitialized,
   useNodesState,
   useReactFlow,
   type Edge,
@@ -49,6 +50,7 @@ import {
   placeNestedZone,
   placeStampInZone,
   resolveStampPosition,
+  shouldFitCanvas,
   snapFlowPoint,
   projectBoundaries,
   projectFlows,
@@ -112,6 +114,7 @@ function CanvasInner({
   const setFocusIds = useUi((s) => s.setFocusIds);
   const issues = useUi((s) => s.issues);
   const { fitView, getNodes, getEdges, screenToFlowPosition } = useReactFlow();
+  const nodesInitialized = useNodesInitialized();
   const arch = useQuery({ queryKey: ["architecture", modelId], queryFn: () => client.architecture(modelId) });
   const candidates = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
@@ -138,6 +141,7 @@ function CanvasInner({
   /** Screen-space anchor so the menu opens at the pointer (not Trigger-wrapped pane). */
   const [paneMenuAnchor, setPaneMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const paneMenuPendingRef = useRef(false);
+  const fittedKeyRef = useRef("");
   const connectPointer = useRef<{ start: { nodeId: string; x: number; y: number } | null; last: { x: number; y: number } | null }>({
     start: null,
     last: null,
@@ -224,16 +228,21 @@ function CanvasInner({
     setEdges(toEdges(arch.data, marks, issueMarks, selectedIds));
   }, [arch.data, focusIds, issueMarks, marks, setEdges, setNodes, strideById]);
   useEffect(() => {
-    if (!graphKey) return;
+    if (
+      !shouldFitCanvas({
+        graphKey,
+        fittedKey: fittedKeyRef.current,
+        nodesInitialized,
+        nodeCount: nodes.length,
+      })
+    ) {
+      return;
+    }
+    fittedKeyRef.current = graphKey;
     setSelected(null);
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const frame = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => {
-        void fitView({ padding: 0.24, duration: reduce ? 0 : 180 });
-      });
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [fitView, graphKey]);
+    void fitView({ padding: 0.24, duration: reduce ? 0 : 180 });
+  }, [fitView, graphKey, nodes.length, nodesInitialized]);
 
   useEffect(
     () => () => {
@@ -288,8 +297,9 @@ function CanvasInner({
     [getEdges, getNodes, persist],
   );
 
+  const [endpointDragging, setEndpointDragging] = useState(false);
   const sheetCtx = useMemo(
-    () => ({ locked, persistView }),
+    () => ({ locked, persistView, setEndpointDragging }),
     [locked, persistView],
   );
 
@@ -393,6 +403,7 @@ function CanvasInner({
       setEdges(next);
       setSelected({ kind: "flow", id });
       setConnectFrom(null);
+      setTool("select");
       persist(getNodes(), next);
     },
     [getEdges, getNodes, persist, setEdges, setNodes],
@@ -797,13 +808,12 @@ function CanvasInner({
                   setSelected(null);
                 }}
                 deleteKeyCode={locked ? null : ["Backspace", "Delete"]}
-                selectionOnDrag={tool === "select"}
+                selectionOnDrag={tool === "select" && !endpointDragging}
                 panOnDrag={tool === "pan" ? [0, 1, 2] : [1, 2]}
                 multiSelectionKeyCode="Shift"
-                nodesDraggable={!locked && tool !== "connect"}
+                nodesDraggable={!locked && tool !== "connect" && !endpointDragging}
                 nodesConnectable={!locked && tool === "connect"}
                 elementsSelectable
-                fitView
                 proOptions={{ hideAttribution: true }}
               >
                 <Controls />
