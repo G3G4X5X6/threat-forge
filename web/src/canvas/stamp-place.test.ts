@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { canvasWrapAtPoint, movementStartsPlace, STAMP_PLACE_SLOP } from "./stamp-place";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { canvasWrapAtPoint, createStampClickGate, movementStartsPlace, STAMP_PLACE_SLOP } from "./stamp-place";
 
 describe("stamp place gesture", () => {
   it("keeps tiny movement as a click so palette click-to-stamp still works", () => {
@@ -19,5 +19,27 @@ describe("stamp place gesture", () => {
     expect(canvasWrapAtPoint(12, 20, { elementFromPoint: () => wrap })).toBe(wrap);
     expect(canvasWrapAtPoint(12, 20, { elementFromPoint: () => miss })).toBeNull();
     expect(canvasWrapAtPoint(12, 20, { elementFromPoint: () => null })).toBeNull();
+  });
+});
+
+describe("stamp click after place-drag", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("still swallows the button click after pointerup even when microtasks flush first", async () => {
+    const gate = createStampClickGate();
+    gate.arm();
+    await Promise.resolve();
+    expect(gate.consume()).toBe(true);
+    expect(gate.consume()).toBe(false);
+  });
+
+  it("does not swallow the next real palette click after the gesture click window", () => {
+    vi.useFakeTimers();
+    const gate = createStampClickGate();
+    gate.arm();
+    vi.runAllTimers();
+    expect(gate.consume()).toBe(false);
   });
 });

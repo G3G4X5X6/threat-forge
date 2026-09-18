@@ -12,3 +12,29 @@ export function movementStartsPlace(dx: number, dy: number): boolean {
 export function canvasWrapAtPoint(clientX: number, clientY: number, root: PointRoot = document): Element | null {
   return root.elementFromPoint(clientX, clientY)?.closest(".canvas-wrap") ?? null;
 }
+
+/** Ignores the click browsers fire after pointerup (microtasks run between those events). */
+export function createStampClickGate() {
+  let armed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const disarm = () => {
+    armed = false;
+    if (timer != null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  return {
+    arm() {
+      armed = true;
+      if (timer != null) clearTimeout(timer);
+      timer = setTimeout(disarm, 0);
+    },
+    consume() {
+      if (!armed) return false;
+      disarm();
+      return true;
+    },
+    dispose: disarm,
+  };
+}

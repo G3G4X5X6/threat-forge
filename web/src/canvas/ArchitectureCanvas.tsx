@@ -85,7 +85,7 @@ import {
 } from "./inspector";
 import { CanvasSheetProvider, connectPointerLastRef, connectStartRef, endpointDragRef } from "./canvas-context";
 import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
-import { canvasWrapAtPoint, movementStartsPlace } from "./stamp-place";
+import { canvasWrapAtPoint, createStampClickGate, movementStartsPlace } from "./stamp-place";
 
 type OverlayMode = "threats" | "risks" | "off";
 type CanvasTool = "select" | "connect" | "pan";
@@ -174,7 +174,7 @@ function CanvasInner({
     pointerId: number;
   } | null>(null);
   const stampPlaceCleanup = useRef<(() => void) | null>(null);
-  const suppressStampClickRef = useRef(false);
+  const stampClickGate = useRef(createStampClickGate());
   const stampGhostRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     setKitId(kitFromProfile(profile));
@@ -283,6 +283,7 @@ function CanvasInner({
     () => () => {
       connectMoveCleanup.current?.();
       stampPlaceCleanup.current?.();
+      stampClickGate.current.dispose();
       connectStartRef.current = null;
       connectPointerLastRef.current = null;
       endpointDragRef.current = false;
@@ -710,10 +711,7 @@ function CanvasInner({
     stampPlaceRef.current = null;
     setStampPlacing(false);
     if (!gesture?.started) return;
-    suppressStampClickRef.current = true;
-    queueMicrotask(() => {
-      suppressStampClickRef.current = false;
-    });
+    stampClickGate.current.arm();
     if (!commit || locked) return;
     if (!canvasWrapAtPoint(event.clientX, event.clientY)) return;
     const p = screenToFlowPosition({ x: event.clientX, y: event.clientY });
@@ -773,7 +771,7 @@ function CanvasInner({
   };
 
   const onStampClick = (action: () => void) => () => {
-    if (suppressStampClickRef.current) return;
+    if (stampClickGate.current.consume()) return;
     action();
   };
 

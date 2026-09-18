@@ -77,6 +77,7 @@ Held in a module/ref for the current model session. Cleared when `modelId` chang
 - Unlocked stamp and zone buttons use a pointer place-drag (not HTML5 `draggable`) so the sheet's box-select / auto-pan cannot steal the gesture and freeze the page.
 - Movement within `STAMP_PLACE_SLOP` stays a click-to-stamp. Past the slop, releasing over `.canvas-wrap` places at `screenToFlowPosition` → existing `resolveStampPosition` / snap → `addNode` or `addBoundary` with that point as top-left.
 - Native `dragstart` is cancelled. While placing, `selectionOnDrag` and `nodesDraggable` stay off.
+- After a place-drag, the click that follows `pointerup` (including after a microtask checkpoint) is ignored so a second stamp is not auto-placed elsewhere. A later palette click still stamps.
 - Click-to-stamp on the palette and right-click pane menu stay unchanged.
 - Dropping on a node still places at that flow coordinate (not a no-op).
 - Connect / Pan: drop still places; it does not start a flow.
