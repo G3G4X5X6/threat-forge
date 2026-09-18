@@ -988,6 +988,7 @@ export function stampDefaults(type: string): string {
     return JSON.stringify({
       internet_exposed: true,
       authentication: { required: false },
+      authorization: { required: true },
       mass_assignment: false,
       audit_logging: false,
       rate_limiting: false,
@@ -997,15 +998,25 @@ export function stampDefaults(type: string): string {
     return JSON.stringify({
       internet_exposed: true,
       csrf_protection: true,
+      secure_cookies: true,
       audit_logging: false,
       rate_limiting: false,
     });
   }
   if (type === "microservice") {
-    return JSON.stringify({ privileged: false, audit_logging: false, rate_limiting: false });
+    return JSON.stringify({
+      privileged: false,
+      host_network: false,
+      audit_logging: false,
+      rate_limiting: false,
+      mtls: true,
+    });
   }
   if (type === "data_store") {
-    return JSON.stringify({ public: false });
+    return JSON.stringify({ public: false, encryption: { at_rest: false } });
+  }
+  if (type === "queue") {
+    return JSON.stringify({ internet_exposed: false, authentication: { required: false } });
   }
   if (type === "process" || type === "service") {
     return JSON.stringify({
@@ -1013,6 +1024,7 @@ export function stampDefaults(type: string): string {
       audit_logging: false,
       rate_limiting: false,
       privileged: false,
+      host_network: false,
       mass_assignment: false,
     });
   }
@@ -1033,11 +1045,30 @@ export function ruleFlagsFor(type: string): RuleFlag[] {
       { path: ["rate_limiting"], label: "Rate limiting" },
     );
   }
-  if (type === "data_store") flags.push({ path: ["public"], label: "Public store" });
-  if (type === "microservice" || type === "service" || type === "process") {
-    flags.push({ path: ["privileged"], label: "Privileged workload" });
+  if (type === "data_store") {
+    flags.push(
+      { path: ["public"], label: "Public store" },
+      { path: ["encryption", "at_rest"], label: "Encryption at rest" },
+    );
   }
-  if (type === "application") flags.push({ path: ["csrf_protection"], label: "CSRF protection", fallback: true });
+  if (type === "microservice" || type === "service" || type === "process") {
+    flags.push(
+      { path: ["privileged"], label: "Privileged workload" },
+      { path: ["host_network"], label: "Host network" },
+    );
+  }
+  if (type === "application") {
+    flags.push(
+      { path: ["csrf_protection"], label: "CSRF protection", fallback: true },
+      { path: ["secure_cookies"], label: "Secure cookies", fallback: true },
+    );
+  }
+  if (type === "api_endpoint" || type === "process" || type === "service" || type === "application") {
+    flags.push({ path: ["authorization", "required"], label: "Authorization required", fallback: true });
+  }
+  if (type === "microservice" || type === "service") {
+    flags.push({ path: ["mtls"], label: "mTLS", fallback: true });
+  }
   if (type === "api_endpoint" || type === "process" || type === "service") {
     flags.push({ path: ["mass_assignment"], label: "Mass assignment" });
   }
@@ -1191,7 +1222,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
     id: "sdl",
     label: "SDL",
     method: "Stamp actor, process, and store. Wrap a trust boundary. Analyze, then walk STRIDE on each process.",
-    packs: ["core", "stride"],
+    packs: ["core", "stride", "attack"],
     stamps: [
       { type: "external_entity", label: "Actor" },
       { type: "process", label: "Process" },
@@ -1205,8 +1236,8 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   "web-api": {
     id: "web-api",
     label: "Web/API",
-    method: "Internet to application and API to store. Mark exposure and authentication, then Analyze.",
-    packs: ["core", "stride", "web", "api"],
+    method: "Internet to application and API to store. Mark exposure, authentication, authorization, CSRF, and cookie flags, then Analyze.",
+    packs: ["core", "stride", "web", "api", "attack"],
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "application", label: "Application" },
@@ -1218,8 +1249,8 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   cloud: {
     id: "cloud",
     label: "Cloud",
-    method: "Place workloads and stores inside VPC or Cluster. Flag public data and privileged pods, then Analyze.",
-    packs: ["core", "stride", "cloud", "container"],
+    method: "Place workloads, stores, and queues inside VPC or Cluster. Flag encryption at rest, public data, privileged pods, and host network, then Analyze.",
+    packs: ["core", "stride", "cloud", "container", "attack"],
     stamps: [
       { type: "external_entity", label: "Internet" },
       { type: "api_endpoint", label: "API" },
@@ -1235,8 +1266,8 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   microservice: {
     id: "microservice",
     label: "Services",
-    method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls become spoofing candidates.",
-    packs: ["core", "stride", "api", "container", "microservice"],
+    method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls and missing mTLS become spoofing candidates.",
+    packs: ["core", "stride", "api", "container", "microservice", "attack"],
     stamps: [
       { type: "external_entity", label: "Client" },
       { type: "api_endpoint", label: "Gateway" },

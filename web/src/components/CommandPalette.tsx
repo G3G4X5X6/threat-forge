@@ -19,6 +19,7 @@ const VIEWS: WorkspaceTab[] = [
   "revisions",
   "libraries",
   "reports",
+  "attack",
   "activity",
   "audit",
 ];

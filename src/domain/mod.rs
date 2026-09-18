@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::Value;
 use std::collections::HashSet;
 use utoipa::ToSchema;
@@ -12,6 +12,10 @@ pub fn now() -> DateTime<Utc> {
 
 pub fn now_str() -> String {
     now().to_rfc3339()
+}
+
+fn default_empty_json_array() -> String {
+    "[]".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -109,9 +113,55 @@ pub struct ThreatModel {
     pub architecture_locked: bool,
     pub tags_json: String,
     pub profile: Option<String>,
+    #[serde(
+        rename = "analysis_policy",
+        serialize_with = "serialize_analysis_policy",
+        deserialize_with = "deserialize_analysis_policy"
+    )]
+    pub analysis_policy_json: String,
     pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct AnalysisPolicy {
+    #[serde(default)]
+    pub on_save: bool,
+    #[serde(default)]
+    pub on_publish: bool,
+    #[serde(default)]
+    pub schedule_hours: Option<i64>,
+}
+
+impl AnalysisPolicy {
+    pub fn from_json(raw: &str) -> Self {
+        serde_json::from_str(raw).unwrap_or_default()
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(self)
+    }
+
+    pub fn enables(&self, trigger: &str) -> bool {
+        match trigger {
+            "save" => self.on_save,
+            "publish" => self.on_publish,
+            "scheduled" => self.schedule_hours.is_some(),
+            _ => false,
+        }
+    }
+}
+
+fn serialize_analysis_policy<S: Serializer>(raw: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    AnalysisPolicy::from_json(raw).serialize(serializer)
+}
+
+fn deserialize_analysis_policy<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let policy = AnalysisPolicy::deserialize(deserializer)?;
+    policy.to_json().map_err(serde::de::Error::custom)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -207,6 +257,10 @@ pub struct ThreatCandidate {
     pub reviewed_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default = "default_empty_json_array")]
+    pub taxonomy_json: String,
+    #[serde(default)]
+    pub assignee: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -240,12 +294,75 @@ pub struct TaxonomyItem {
     pub key: String,
     pub name: String,
     pub description: Option<String>,
+    #[serde(default)]
+    pub item_kind: Option<String>,
+    #[serde(default)]
+    pub parent_key: Option<String>,
+    #[serde(default)]
+    pub short_name: Option<String>,
+    #[serde(default)]
+    pub tactics_json: Option<String>,
+    #[serde(default)]
+    pub revoked: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
 pub struct TaxonomyMapping {
     pub scheme: String,
     pub key: String,
+}
+
+pub fn merge_taxonomy(
+    library: &[TaxonomyMapping],
+    rule: &[TaxonomyMapping],
+) -> Vec<TaxonomyMapping> {
+    let mut out = Vec::new();
+    for mapping in library.iter().chain(rule) {
+        if !out.iter().any(|existing: &TaxonomyMapping| {
+            existing.scheme == mapping.scheme && existing.key == mapping.key
+        }) {
+            out.push(mapping.clone());
+        }
+    }
+    out
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct AttackCatalogMeta {
+    pub spec_version: String,
+    pub domain: String,
+    pub source: String,
+    pub tactic_count: i64,
+    pub technique_count: i64,
+    pub imported_at: String,
+    pub imported_by: Option<String>,
+    pub source_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct AttackCoverageTechnique {
+    pub key: String,
+    pub name: String,
+    pub revoked: bool,
+    pub status: String,
+    pub candidate_ids: Vec<String>,
+    pub threat_ids: Vec<String>,
+    pub subtechniques: Vec<AttackCoverageTechnique>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct AttackCoverageTactic {
+    pub key: String,
+    pub short_name: String,
+    pub name: String,
+    pub techniques: Vec<AttackCoverageTechnique>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+pub struct AttackCoverage {
+    pub spec_version: String,
+    pub domain: String,
+    pub tactics: Vec<AttackCoverageTactic>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -285,6 +402,18 @@ pub struct Risk {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RiskTreatment {
+    pub id: String,
+    pub organization_id: String,
+    pub risk_id: String,
+    pub strategy: String,
+    pub status: String,
+    pub notes: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct ControlImplementation {
     pub id: String,
     pub organization_id: String,
@@ -309,6 +438,7 @@ pub struct Finding {
     pub status: String,
     pub severity: String,
     pub source: String,
+    pub fingerprint: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -726,4 +856,6 @@ pub struct CandidateHit {
     pub evidence: Value,
     pub recommendations: Vec<String>,
     pub explanation: Value,
+    #[serde(default)]
+    pub taxonomy: Vec<TaxonomyMapping>,
 }

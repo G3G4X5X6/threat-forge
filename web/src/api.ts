@@ -128,6 +128,14 @@ export const client = {
   createModel: (projectId: string, body: object) =>
     api<Record<string, string>>(`/projects/${projectId}/threat-models`, { method: "POST", body: JSON.stringify(body) }),
   model: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}`),
+  putAnalysisPolicy: (
+    id: string,
+    body: { on_save: boolean; on_publish: boolean; schedule_hours: number | null },
+  ) =>
+    api<{ on_save: boolean; on_publish: boolean; schedule_hours: number | null }>(
+      `/threat-models/${id}/analysis-policy`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
   architecture: (id: string) => api<Architecture>(`/threat-models/${id}/architecture`),
   saveArchitecture: (id: string, body: ArchitectureWrite) =>
     api<Architecture>(`/threat-models/${id}/architecture`, { method: "PUT", body: JSON.stringify(body) }),
@@ -239,6 +247,11 @@ export const client = {
       body: JSON.stringify(body),
     }),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
+  importSarif: (id: string, content: string) =>
+    api<{ imported: number; skipped: number; unmatched: number; findings: Array<Record<string, unknown>> }>(
+      `/threat-models/${id}/findings/import`,
+      { method: "POST", body: JSON.stringify({ content }) },
+    ),
   candidatesInbox: () => api<Array<Record<string, unknown>>>("/candidates"),
   findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
   remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
@@ -337,14 +350,36 @@ export const client = {
     api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
   suppress: (id: string, reason: string) =>
     api<Candidate>(`/candidates/${id}/suppress`, { method: "POST", body: JSON.stringify({ reason }) }),
+  patchCandidate: (id: string, body: { severity?: string; assignee?: string | null }) =>
+    api<Candidate>(`/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  bulkReview: (
+    action: "accept" | "reject" | "suppress",
+    ids: string[],
+    reason?: string,
+  ) =>
+    api<{ updated: Candidate[] }>("/candidates/bulk", {
+      method: "POST",
+      body: JSON.stringify({ action, ids, reason }),
+    }),
   overrideRisk: (
     id: string,
     body: { likelihood: number; impact: number; reason: string },
   ) => api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
   treatRisk: (id: string, body: { strategy: string; notes?: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
+  patchRiskStatus: (id: string, body: { status: string; notes?: string }) =>
+    api<Record<string, unknown>>(`/risks/${id}/status`, { method: "PATCH", body: JSON.stringify(body) }),
+  riskTreatments: (id: string) => api<Array<Record<string, unknown>>>(`/risks/${id}/treatments`),
   verifyControl: (id: string, body: { result: string; notes?: string }) =>
     api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify(body) }),
+  patchControl: (id: string, body: { status?: string; owner?: string; notes?: string }) =>
+    api<Record<string, unknown>>(`/controls/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+  controlThreats: (id: string) => api<Array<Record<string, unknown>>>(`/controls/${id}/threats`),
+  linkControlThreat: (id: string, threatId: string) =>
+    api<Array<Record<string, unknown>>>(`/controls/${id}/threats`, {
+      method: "POST",
+      body: JSON.stringify({ threat_id: threatId }),
+    }),
   report: (modelId: string, kind: string, format: "markdown" | "html" = "markdown") =>
     api<Record<string, string>>(`/threat-models/${modelId}/reports`, {
       method: "POST",
@@ -379,7 +414,19 @@ export const client = {
   purgeRetention: () =>
     api<Record<string, unknown>>("/retention-policy/purge", { method: "POST" }),
   importModel: (id: string, content: string) =>
-    api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
+    api<ImportDraft>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
+  importDraft: async (id: string) => {
+    try {
+      return await api<ImportDraft>(`/threat-models/${id}/import-draft`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 404) return null;
+      throw err;
+    }
+  },
+  commitImportDraft: (id: string) =>
+    api<Architecture>(`/threat-models/${id}/import-draft/commit`, { method: "POST" }),
+  discardImportDraft: (id: string) =>
+    api<void>(`/threat-models/${id}/import-draft`, { method: "DELETE" }),
   exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
     apiText(`/threat-models/${id}/export?format=${format}`),
   downloadDiagram: async (id: string, format: "svg" | "png" = "svg") => {
@@ -495,6 +542,12 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  attackCatalog: () => api<AttackCatalogMeta>("/attack-catalog"),
+  uploadAttackCatalog: (stix: unknown) =>
+    api<AttackCatalogMeta>("/attack-catalog", { method: "POST", body: JSON.stringify(stix) }),
+  attackCoverage: (id: string) => api<AttackCoverage>(`/threat-models/${id}/attack-coverage`),
+  attackNavigator: (id: string) =>
+    api<Record<string, unknown>>(`/threat-models/${id}/attack-navigator`),
   search: (q: string) =>
     api<{ query: string; hits: Array<Record<string, unknown>> }>(
       `/search?q=${encodeURIComponent(q)}`,
@@ -603,6 +656,51 @@ export type JobRecord = {
 };
 
 export type Issue = { level: string; code: string; message: string; path?: string };
+export type ArchitectureDiff = {
+  elements: EntityDiff;
+  flows: EntityDiff;
+  boundaries: EntityDiff;
+};
+export type ImportDraft = {
+  id: string;
+  model_id: string;
+  status: string;
+  format: string;
+  can_commit: boolean;
+  issues: Issue[];
+  diff: ArchitectureDiff;
+  summary: { elements: number; flows: number; boundaries: number };
+};
+export type AttackCatalogMeta = {
+  spec_version: string;
+  domain: string;
+  source: string;
+  tactic_count: number;
+  technique_count: number;
+  imported_at: string;
+  imported_by?: string | null;
+  source_sha256: string;
+};
+export type AttackCoverageTechnique = {
+  key: string;
+  name: string;
+  revoked: boolean;
+  status: "none" | "candidate" | "threat";
+  candidate_ids: string[];
+  threat_ids: string[];
+  subtechniques: AttackCoverageTechnique[];
+};
+export type AttackCoverageTactic = {
+  key: string;
+  short_name: string;
+  name: string;
+  techniques: AttackCoverageTechnique[];
+};
+export type AttackCoverage = {
+  spec_version: string;
+  domain: string;
+  tactics: AttackCoverageTactic[];
+};
 export type Candidate = {
   id: string;
   title: string;
@@ -614,6 +712,7 @@ export type Candidate = {
   explanation_json: string;
   affected_element_ids_json: string;
   suppression_reason?: string | null;
+  assignee?: string | null;
 };
 
 export type Architecture = {

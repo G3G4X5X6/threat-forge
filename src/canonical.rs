@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use utoipa::ToSchema;
 
 use crate::domain::{Architecture, ArchitectureElement, DataFlow, TrustBoundary};
@@ -117,11 +118,61 @@ pub struct CanonicalBoundary {
 
 impl CanonicalModel {
     pub fn from_yaml(text: &str) -> Result<Self, serde_yaml::Error> {
-        serde_yaml::from_str(text)
+        let mut model: Self = serde_yaml::from_str(text)?;
+        model.hydrate_memberships();
+        Ok(model)
     }
 
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
-        serde_json::from_str(text)
+        let mut model: Self = serde_json::from_str(text)?;
+        model.hydrate_memberships();
+        Ok(model)
+    }
+
+    fn hydrate_memberships(&mut self) {
+        let mut by_element: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for element in &self.elements {
+            if !element.boundary_ids.is_empty() {
+                by_element
+                    .entry(element.id.clone())
+                    .or_default()
+                    .extend(element.boundary_ids.iter().cloned());
+            }
+        }
+        for boundary in &self.boundaries {
+            for member_id in &boundary.member_ids {
+                by_element
+                    .entry(member_id.clone())
+                    .or_default()
+                    .push(boundary.id.clone());
+            }
+        }
+        for element in &mut self.elements {
+            if let Some(ids) = by_element.get(&element.id) {
+                let mut ids = ids.clone();
+                ids.sort();
+                ids.dedup();
+                element.boundary_ids = ids;
+            }
+        }
+        let mut members_by_boundary: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for element in &self.elements {
+            for boundary_id in &element.boundary_ids {
+                members_by_boundary
+                    .entry(boundary_id.clone())
+                    .or_default()
+                    .push(element.id.clone());
+            }
+        }
+        for boundary in &mut self.boundaries {
+            if let Some(ids) = members_by_boundary.get(&boundary.id) {
+                let mut ids = ids.clone();
+                ids.extend(boundary.member_ids.iter().cloned());
+                ids.sort();
+                ids.dedup();
+                boundary.member_ids = ids;
+            }
+        }
     }
 
     pub fn to_yaml(&self) -> Result<String, serde_yaml::Error> {
@@ -236,11 +287,16 @@ impl CanonicalElement {
             "internet_exposed": self.properties.get("internet_exposed").cloned().unwrap_or(Value::Bool(false)),
             "public": self.properties.get("public").cloned().unwrap_or(Value::Bool(false)),
             "privileged": self.properties.get("privileged").cloned().unwrap_or(Value::Bool(false)),
+            "host_network": self.properties.get("host_network").cloned().unwrap_or(Value::Bool(false)),
+            "in_trust_boundary": Value::Bool(!self.boundary_ids.is_empty()),
             "csrf_protection": self.properties.get("csrf_protection").cloned().unwrap_or(Value::Bool(true)),
+            "secure_cookies": self.properties.get("secure_cookies").cloned().unwrap_or(Value::Bool(true)),
+            "mtls": self.properties.get("mtls").cloned().unwrap_or(Value::Bool(true)),
             "mass_assignment": self.properties.get("mass_assignment").cloned().unwrap_or(Value::Bool(false)),
             "audit_logging": self.properties.get("audit_logging").cloned().unwrap_or(Value::Bool(false)),
             "rate_limiting": self.properties.get("rate_limiting").cloned().unwrap_or(Value::Bool(false)),
             "authentication": self.properties.get("authentication").cloned().unwrap_or(json!({})),
+            "authorization": self.properties.get("authorization").cloned().unwrap_or(json!({"required": true})),
             "encryption": self.properties.get("encryption").cloned().unwrap_or(json!({})),
             "properties": self.properties,
         })
@@ -625,5 +681,52 @@ mod tests {
         assert_eq!(diff.elements.changed[0].id, "api");
         assert!(diff.elements.changed[0].fields.contains(&"name".into()));
         assert!(diff.elements.removed.is_empty());
+    }
+
+    #[test]
+    fn from_yaml_copies_boundary_member_ids_onto_elements() {
+        let model = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: zoned
+elements:
+  - id: store
+    type: data_store
+    name: Bucket
+flows: []
+boundaries:
+  - id: vpc
+    name: VPC
+    member_ids: [store]
+"#,
+        )
+        .unwrap();
+        assert_eq!(model.elements[0].boundary_ids, vec!["vpc"]);
+        let ctx = model.elements[0].as_context();
+        assert_eq!(ctx["in_trust_boundary"], json!(true));
+        assert_eq!(ctx["host_network"], json!(false));
+        assert_eq!(ctx["authorization"]["required"], json!(true));
+        assert_eq!(ctx["secure_cookies"], json!(true));
+        assert_eq!(ctx["mtls"], json!(true));
+    }
+
+    #[test]
+    fn as_context_exposes_host_network_and_empty_zone() {
+        let element = CanonicalElement {
+            id: "worker".into(),
+            type_name: "microservice".into(),
+            subtype: None,
+            name: "Worker".into(),
+            description: None,
+            position: None,
+            size: None,
+            tags: vec![],
+            properties: json!({"host_network": true}),
+            boundary_ids: vec![],
+        };
+        let ctx = element.as_context();
+        assert_eq!(ctx["host_network"], json!(true));
+        assert_eq!(ctx["in_trust_boundary"], json!(false));
     }
 }

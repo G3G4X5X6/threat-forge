@@ -4,15 +4,17 @@
 JSON/YAML are the canonical bidirectional Threat Model formats.
 
 ## Import pipeline
-File/Text/URL → Format Detection → Parser → Normalized Intermediate Model → Validation → Import Draft → User Review → Commit.
+File/Text → Format Detection → Parser → Normalized Intermediate Model → Validation → Import Draft → User Review → Commit.
 
-Parsers never directly mutate the formal model.
+Parsers never directly mutate the formal model. HTTP `POST /api/v1/threat-models/{id}/import` stores one pending draft per organization+model (`import_drafts`). The live architecture is unchanged until `POST /import-draft/commit`. `GET /import-draft` returns the current draft with a live diff and `can_commit`; `DELETE /import-draft` discards it. Re-import replaces the pending draft. Locked architecture rejects a new draft. Drafts with validation errors stay reviewable but cannot commit.
+
+Internal apply (`import_model`) is reserved for template apply and snapshot restore, which still reject invalid payloads instead of creating a draft. URL fetch is deferred (SSRF). CLI `import` parses and validates a file; it does not write a stored threat model.
 
 ## Formats
-v1: canonical JSON/YAML; Markdown/HTML/PDF import through draft parsers where practical; adapters are extensible for external tools.
+v1: canonical JSON/YAML. Markdown import takes the first `yaml`/`yml`/`json` fenced block (or an unlabeled fence). HTML import takes the first `<pre>` or `<code>` block. Both share the HTTP draft parser and CLI `import`/`analyze`/`validate`. PDF import returns an honest deferred error. External modeling-tool adapters remain reserved.
 
 ## Security formats
-Generic security finding import, SARIF support and SBOM boundary/reserved adapters. Imported scanner data becomes Evidence/Finding/Component context and does not automatically assert a Threat without analysis/review.
+Generic security finding import: `POST /api/v1/threat-models/{id}/findings/import` accepts SARIF 2.1 JSON (`{content}`) and creates Finding + Evidence (`source=sarif`). It does not automatically assert a Threat, does not fetch URLs, and skips duplicate fingerprints. Unique component name/id matches are recorded on evidence. SBOM adapters remain reserved.
 
 ## Export
 JSON, YAML, Markdown, HTML, SVG/PNG diagram. Native PDF remains deferred.

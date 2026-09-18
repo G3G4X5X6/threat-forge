@@ -6,12 +6,12 @@ use utoipa::ToSchema;
 pub mod v1;
 
 use crate::auth::{generate_session_token, hash_password, hash_token, verify_password};
-use crate::canonical::CanonicalModel;
+use crate::canonical::{ArchitectureDiff, CanonicalModel};
 use crate::domain::{
-    AnalysisRun, Architecture, ArchitectureElement, Asset, AuditEvent, AuthUser,
+    AnalysisPolicy, AnalysisRun, Architecture, ArchitectureElement, Asset, AuditEvent, AuthUser,
     BoundaryMembership, CandidateHit, ControlImplementation, DataFlow, DataObject, Evidence,
-    Finding, Permission, Project, Report, Risk, TenantCtx, Threat, ThreatCandidate, ThreatModel,
-    ThreatScenario, TrustBoundary, ValidationIssue,
+    Finding, Permission, Project, Report, Risk, RiskTreatment, TenantCtx, Threat, ThreatCandidate,
+    ThreatModel, ThreatScenario, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -131,8 +131,22 @@ pub struct BoundaryWrite {
     pub properties: Value,
 }
 
-#[derive(Debug, Deserialize, ToSchema, Default)]
+#[derive(Debug, Clone, Deserialize, ToSchema, Default)]
 pub struct ReviewAction {
+    pub reason: Option<String>,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema, Default)]
+pub struct PatchCandidate {
+    pub severity: Option<String>,
+    pub assignee: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct BulkReview {
+    pub action: String,
+    pub ids: Vec<String>,
     pub reason: Option<String>,
     pub expires_at: Option<String>,
 }
@@ -151,10 +165,32 @@ pub struct RiskTreat {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchRiskStatus {
+    pub status: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateControl {
     pub control_id: String,
     pub threat_id: Option<String>,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchControl {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct LinkControlThreat {
+    pub threat_id: String,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -205,6 +241,19 @@ pub struct PatchDataObject {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchFinding {
     pub status: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ImportSarif {
+    pub content: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct SarifImportResult {
+    pub imported: usize,
+    pub skipped: usize,
+    pub unmatched: usize,
+    pub findings: Vec<Finding>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -1597,6 +1646,94 @@ pub async fn enqueue_analysis(
     wait: bool,
 ) -> AppResult<AnalysisRun> {
     let _ = get_model_for(&state.pool, ctx, model_id, Permission::AnalysisRun).await?;
+    enqueue_triggered_analysis(state, ctx, model_id, wait, "api", None).await
+}
+
+pub async fn put_analysis_policy(
+    state: &AppState,
+    ctx: &TenantCtx,
+    model_id: &str,
+    policy: AnalysisPolicy,
+) -> AppResult<AnalysisPolicy> {
+    let _ = get_model_for(&state.pool, ctx, model_id, Permission::AnalysisRun).await?;
+    if let Some(hours) = policy.schedule_hours {
+        if !(1..=168).contains(&hours) {
+            return Err(AppError::Validation(
+                "schedule_hours must be between 1 and 168".into(),
+            ));
+        }
+    }
+    let json = policy
+        .to_json()
+        .map_err(|err| AppError::Internal(err.to_string()))?;
+    sqlx::query(
+        "UPDATE threat_models SET analysis_policy_json=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&json)
+    .bind(now())
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .execute(&state.pool)
+    .await?;
+    cancel_scheduled_analysis(&state.pool, &ctx.organization_id, model_id).await?;
+    if let Some(hours) = policy.schedule_hours {
+        let available = (chrono::Utc::now() + chrono::Duration::hours(hours))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        enqueue_triggered_analysis(
+            state,
+            ctx,
+            model_id,
+            false,
+            "scheduled",
+            Some(available.as_str()),
+        )
+        .await?;
+    }
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "analysis_policy",
+        None,
+        json!({
+            "on_save": policy.on_save,
+            "on_publish": policy.on_publish,
+            "schedule_hours": policy.schedule_hours,
+        }),
+    )
+    .await?;
+    Ok(policy)
+}
+
+pub async fn maybe_policy_analysis(
+    state: &AppState,
+    ctx: &TenantCtx,
+    model_id: &str,
+    trigger: &str,
+) -> AppResult<Option<AnalysisRun>> {
+    let model = get_model(&state.pool, ctx, model_id).await?;
+    let policy = AnalysisPolicy::from_json(&model.analysis_policy_json);
+    if !policy.enables(trigger) {
+        return Ok(None);
+    }
+    if has_claimable_analysis(&state.pool, &ctx.organization_id, model_id).await? {
+        return Ok(None);
+    }
+    Ok(Some(
+        enqueue_triggered_analysis(state, ctx, model_id, false, trigger, None).await?,
+    ))
+}
+
+async fn enqueue_triggered_analysis(
+    state: &AppState,
+    ctx: &TenantCtx,
+    model_id: &str,
+    wait: bool,
+    trigger: &str,
+    available_at: Option<&str>,
+) -> AppResult<AnalysisRun> {
     let model = get_model(&state.pool, ctx, model_id).await?;
     let pack_version =
         crate::engines::rule::rule_pack_version_for_profile(model.profile.as_deref());
@@ -1608,24 +1745,26 @@ pub async fn enqueue_analysis(
     // analysis_run row is still missing (which left runs stuck in `queued`).
     sqlx::query(
         "INSERT INTO analysis_runs (id, organization_id, model_id, job_id, status, trigger, rule_pack_version, risk_model_version, summary_json, created_by, created_at)
-         VALUES (?, ?, ?, NULL, 'queued', 'api', ?, ?, '{}', ?, ?)",
+         VALUES (?, ?, ?, NULL, 'queued', ?, ?, ?, '{}', ?, ?)",
     )
     .bind(&run_id)
     .bind(&ctx.organization_id)
     .bind(model_id)
+    .bind(trigger)
     .bind(&pack_version)
     .bind(&risk_model_version)
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(&state.pool)
     .await?;
-    let payload = json!({"model_id": model_id, "analysis_run_id": run_id, "organization_id": ctx.organization_id, "user_id": ctx.user_id});
-    let job = crate::jobs::enqueue(
+    let payload = json!({"model_id": model_id, "analysis_run_id": run_id, "organization_id": ctx.organization_id, "user_id": ctx.user_id, "trigger": trigger});
+    let job = crate::jobs::enqueue_at(
         &state.pool,
         Some(&ctx.organization_id),
         "analysis",
         payload,
         Some(&ctx.user_id),
+        available_at,
     )
     .await?;
     sqlx::query("UPDATE analysis_runs SET job_id=? WHERE id=? AND organization_id=?")
@@ -1639,6 +1778,120 @@ pub async fn enqueue_analysis(
             crate::jobs::wait_for(&state.pool, &job.id, std::time::Duration::from_secs(15)).await?;
     }
     get_analysis_run(&state.pool, ctx, &run_id).await
+}
+
+async fn has_claimable_analysis(
+    pool: &SqlitePool,
+    organization_id: &str,
+    model_id: &str,
+) -> AppResult<bool> {
+    let ts = now();
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT ar.id FROM analysis_runs ar
+         LEFT JOIN jobs j ON j.id = ar.job_id
+         WHERE ar.model_id = ? AND ar.organization_id = ?
+           AND ar.status IN ('queued', 'running')
+           AND (
+             ar.status = 'running'
+             OR j.id IS NULL
+             OR (j.status IN ('pending', 'queued', 'running') AND j.available_at <= ?)
+           )
+         LIMIT 1",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .bind(&ts)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+async fn cancel_scheduled_analysis(
+    pool: &SqlitePool,
+    organization_id: &str,
+    model_id: &str,
+) -> AppResult<()> {
+    let ts = now();
+    let job_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT job_id FROM analysis_runs
+         WHERE model_id=? AND organization_id=? AND trigger='scheduled' AND status='queued' AND job_id IS NOT NULL",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
+    for job_id in job_ids {
+        sqlx::query(
+            "UPDATE jobs SET status='canceled', updated_at=? WHERE id=? AND organization_id=? AND status IN ('pending', 'queued')",
+        )
+        .bind(&ts)
+        .bind(&job_id)
+        .bind(organization_id)
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "UPDATE analysis_runs SET status='canceled', completed_at=?
+         WHERE model_id=? AND organization_id=? AND trigger='scheduled' AND status='queued'",
+    )
+    .bind(&ts)
+    .bind(model_id)
+    .bind(organization_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn maybe_reschedule_scheduled(
+    state: &AppState,
+    model_id: &str,
+    org_id: &str,
+    user_id: &str,
+    run_id: &str,
+) -> AppResult<()> {
+    let trigger: Option<String> =
+        sqlx::query_scalar("SELECT trigger FROM analysis_runs WHERE id=? AND organization_id=?")
+            .bind(run_id)
+            .bind(org_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    if trigger.as_deref() != Some("scheduled") {
+        return Ok(());
+    }
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT analysis_policy_json FROM threat_models WHERE id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(org_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let policy = AnalysisPolicy::from_json(raw.as_deref().unwrap_or(""));
+    let Some(hours) = policy.schedule_hours else {
+        return Ok(());
+    };
+    let ctx = TenantCtx {
+        organization_id: org_id.to_string(),
+        user_id: user_id.to_string(),
+        email: String::new(),
+        display_name: String::new(),
+        role: "owner".into(),
+        permissions: ["analysis.run".into(), "model.read".into(), "admin.*".into()]
+            .into_iter()
+            .collect(),
+        request_id: new_id(),
+    };
+    let available = (chrono::Utc::now() + chrono::Duration::hours(hours))
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    enqueue_triggered_analysis(
+        state,
+        &ctx,
+        model_id,
+        false,
+        "scheduled",
+        Some(available.as_str()),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn get_analysis_run(
@@ -1716,19 +1969,41 @@ pub async fn run_analysis_job(
         .bind(run_id)
         .execute(&state.pool)
         .await?;
+        if let Err(err) = maybe_reschedule_scheduled(state, model_id, org_id, user_id, run_id).await
+        {
+            tracing::warn!(error = %err, "failed to reschedule analysis policy");
+        }
         return Err(AppError::Validation("model has validation errors".into()));
     }
     let hits = engines::analyze_with_rules(&canonical, &rules).map_err(AppError::Internal)?;
     let ts = now();
+    let mut library_tax: std::collections::HashMap<String, Vec<crate::domain::TaxonomyMapping>> =
+        std::collections::HashMap::new();
     for hit in &hits {
+        let library_maps = if let Some(lib) = hit.library_id.as_deref() {
+            if let Some(cached) = library_tax.get(lib) {
+                cached.clone()
+            } else {
+                let raw = library_taxonomy_json(&state.pool, org_id, Some(lib)).await?;
+                let parsed: Vec<crate::domain::TaxonomyMapping> =
+                    serde_json::from_str(&raw).unwrap_or_default();
+                library_tax.insert(lib.to_string(), parsed.clone());
+                parsed
+            }
+        } else {
+            Vec::new()
+        };
+        let taxonomy = crate::domain::merge_taxonomy(&library_maps, &hit.taxonomy);
+        let taxonomy_json = serde_json::to_string(&taxonomy)?;
         sqlx::query(
-            "INSERT INTO threat_candidates (id, organization_id, model_id, analysis_run_id, rule_id, rule_version, rule_pack_version, library_id, fingerprint, title, status, severity, confidence, generated_by, affected_element_ids_json, evidence_json, recommendations_json, explanation_json, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 'rule_engine', ?, ?, ?, ?, ?, ?)
+            "INSERT INTO threat_candidates (id, organization_id, model_id, analysis_run_id, rule_id, rule_version, rule_pack_version, library_id, fingerprint, title, status, severity, confidence, generated_by, affected_element_ids_json, evidence_json, recommendations_json, explanation_json, taxonomy_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 'rule_engine', ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(model_id, fingerprint) DO UPDATE SET
                 analysis_run_id=excluded.analysis_run_id,
                 rule_pack_version=excluded.rule_pack_version,
                 evidence_json=excluded.evidence_json,
                 explanation_json=excluded.explanation_json,
+                taxonomy_json=excluded.taxonomy_json,
                 updated_at=excluded.updated_at
              WHERE threat_candidates.status = 'candidate'",
         )
@@ -1748,6 +2023,7 @@ pub async fn run_analysis_job(
         .bind(hit.evidence.to_string())
         .bind(serde_json::to_string(&hit.recommendations)?)
         .bind(hit.explanation.to_string())
+        .bind(&taxonomy_json)
         .bind(&ts)
         .bind(&ts)
         .execute(&state.pool)
@@ -1762,6 +2038,9 @@ pub async fn run_analysis_job(
     .bind(run_id)
     .execute(&state.pool)
     .await?;
+    if let Err(err) = maybe_reschedule_scheduled(state, model_id, org_id, user_id, run_id).await {
+        tracing::warn!(error = %err, "failed to reschedule analysis policy");
+    }
     Ok(hits)
 }
 
@@ -1868,6 +2147,120 @@ pub async fn review_candidate(
     get_candidate(pool, ctx, id).await
 }
 
+const CANDIDATE_SEVERITIES: &[&str] = &["info", "low", "medium", "high", "critical"];
+
+pub async fn patch_candidate(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchCandidate,
+) -> AppResult<ThreatCandidate> {
+    let candidate = get_candidate(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
+    if candidate.status != "candidate" {
+        return Err(AppError::Conflict("candidate already reviewed".into()));
+    }
+    let mut severity = candidate.severity.clone();
+    if let Some(next) = body.severity.as_deref().map(str::trim) {
+        if !CANDIDATE_SEVERITIES.contains(&next) {
+            return Err(AppError::Validation(
+                "severity must be info, low, medium, high, or critical".into(),
+            ));
+        }
+        severity = next.to_string();
+    }
+    let assignee = match body.assignee.as_deref() {
+        None => candidate.assignee.clone(),
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+    };
+    if body.severity.is_none() && body.assignee.is_none() {
+        return Err(AppError::Validation(
+            "severity or assignee is required".into(),
+        ));
+    }
+    let ts = now();
+    sqlx::query(
+        "UPDATE threat_candidates SET severity=?, assignee=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&severity)
+    .bind(&assignee)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_candidate",
+        Some(id),
+        "patch",
+        None,
+        json!({"severity": severity, "assignee": assignee}),
+    )
+    .await?;
+    get_candidate(pool, ctx, id).await
+}
+
+pub async fn review_candidates_bulk(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    body: BulkReview,
+) -> AppResult<Vec<ThreatCandidate>> {
+    let mut ids = Vec::new();
+    for id in &body.ids {
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.to_string());
+        }
+    }
+    if ids.is_empty() {
+        return Err(AppError::Validation("ids are required".into()));
+    }
+    if ids.len() > 100 {
+        return Err(AppError::Validation(
+            "bulk review is limited to 100 candidates".into(),
+        ));
+    }
+    let action = body.action.trim();
+    if !matches!(action, "accept" | "reject" | "suppress") {
+        return Err(AppError::BadRequest("unknown review action".into()));
+    }
+    let preview = ReviewAction {
+        reason: body.reason.clone(),
+        expires_at: body.expires_at.clone(),
+    };
+    for id in &ids {
+        let candidate = get_candidate(pool, ctx, id).await?;
+        let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
+        if candidate.status != "candidate" {
+            return Err(AppError::Conflict("candidate already reviewed".into()));
+        }
+        if action == "reject" && preview.reason.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(AppError::Validation("rejection requires a reason".into()));
+        }
+        if action == "suppress" && preview.reason.as_deref().unwrap_or("").trim().is_empty() {
+            return Err(AppError::Validation("suppression requires a reason".into()));
+        }
+    }
+    let mut updated = Vec::new();
+    for id in &ids {
+        updated.push(review_candidate(pool, ctx, id, action, preview.clone()).await?);
+    }
+    Ok(updated)
+}
+
 async fn materialize_threat(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -1880,8 +2273,13 @@ async fn materialize_threat(
         .parse::<Value>()
         .ok()
         .and_then(|v| v.get("stride").and_then(Value::as_str).map(str::to_string));
-    let taxonomy_json =
-        library_taxonomy_json(pool, &ctx.organization_id, candidate.library_id.as_deref()).await?;
+    let taxonomy_json = if candidate.taxonomy_json.trim() != "[]"
+        && !candidate.taxonomy_json.trim().is_empty()
+    {
+        candidate.taxonomy_json.clone()
+    } else {
+        library_taxonomy_json(pool, &ctx.organization_id, candidate.library_id.as_deref()).await?
+    };
     sqlx::query(
         "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, taxonomy_json, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 'rule_engine', ?, ?, '[]', ?, ?, ?, ?)",
@@ -1996,11 +2394,12 @@ async fn materialize_threat(
             .strip_prefix("Apply control `")
             .and_then(|s| s.strip_suffix('`'))
         {
+            let impl_id = new_id();
             sqlx::query(
                 "INSERT INTO control_implementations (id, organization_id, model_id, control_id, threat_id, status, notes, created_at, updated_at)
                  VALUES (?, ?, ?, ?, ?, 'not_implemented', ?, ?, ?)",
             )
-            .bind(new_id())
+            .bind(&impl_id)
             .bind(&ctx.organization_id)
             .bind(&candidate.model_id)
             .bind(control_id)
@@ -2010,6 +2409,7 @@ async fn materialize_threat(
             .bind(&ts)
             .execute(pool)
             .await?;
+            link_control_threat_row(pool, &impl_id, &threat_id).await?;
         }
     }
     Ok(())
@@ -2555,12 +2955,13 @@ pub async fn treat_risk(
     let ts = now();
     sqlx::query(
         "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'planned', ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
     .bind(&strategy)
+    .bind(status)
     .bind(&body.notes)
     .bind(&ctx.user_id)
     .bind(&ts)
@@ -2574,6 +2975,99 @@ pub async fn treat_risk(
         .execute(pool)
         .await?;
     get_risk(pool, ctx, id).await
+}
+
+const RISK_STATUSES: &[&str] = &[
+    "open",
+    "in_review",
+    "treatment_planned",
+    "mitigated",
+    "verified",
+    "accepted",
+    "false_positive",
+    "rejected",
+    "deferred",
+];
+
+pub async fn patch_risk_status(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchRiskStatus,
+) -> AppResult<Risk> {
+    ctx.require(Permission::ModelWrite)?;
+    let status = body.status.trim().to_ascii_lowercase();
+    if !RISK_STATUSES.contains(&status.as_str()) {
+        return Err(AppError::Validation(
+            "risk status must be open, in_review, treatment_planned, mitigated, verified, accepted, false_positive, rejected, or deferred"
+                .into(),
+        ));
+    }
+    let current = get_risk(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let last_strategy: Option<(String,)> = sqlx::query_as(
+        "SELECT strategy FROM risk_treatments
+         WHERE risk_id=? AND organization_id=?
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let strategy = last_strategy
+        .map(|row| row.0)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "lifecycle".into());
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(id)
+    .bind(&strategy)
+    .bind(&status)
+    .bind(body.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    sqlx::query("UPDATE risks SET status=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(&status)
+        .bind(&ts)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(id),
+        "status",
+        None,
+        json!({"status": status, "notes": body.notes}),
+    )
+    .await?;
+    get_risk(pool, ctx, id).await
+}
+
+pub async fn list_risk_treatments(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<Vec<RiskTreatment>> {
+    let current = get_risk(pool, ctx, id).await?;
+    let _ = get_model(pool, ctx, &current.model_id).await?;
+    Ok(sqlx::query_as::<_, RiskTreatment>(
+        "SELECT * FROM risk_treatments WHERE risk_id=? AND organization_id=? ORDER BY created_at ASC",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
 }
 
 pub async fn list_controls(
@@ -2615,6 +3109,14 @@ pub async fn create_control(
     .bind(&ts)
     .execute(pool)
     .await?;
+    if let Some(threat_id) = body
+        .threat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        link_control_threat_row(pool, &id, threat_id).await?;
+    }
     get_control(pool, ctx, &id).await
 }
 
@@ -2687,6 +3189,183 @@ pub async fn verify_control(
     get_control(pool, ctx, id).await
 }
 
+const CONTROL_STATUSES: &[&str] = &[
+    "not_implemented",
+    "partially_implemented",
+    "implemented",
+    "verified",
+    "not_applicable",
+    "failed",
+];
+
+async fn link_control_threat_row(
+    pool: &SqlitePool,
+    implementation_id: &str,
+    threat_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "INSERT OR IGNORE INTO threat_controls (threat_id, control_implementation_id) VALUES (?, ?)",
+    )
+    .bind(threat_id)
+    .bind(implementation_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn patch_control(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchControl,
+) -> AppResult<ControlImplementation> {
+    ctx.require(Permission::ModelWrite)?;
+    let current = get_control(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let status = match body
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(next) => {
+            let next = next.to_ascii_lowercase();
+            if !CONTROL_STATUSES.contains(&next.as_str()) {
+                return Err(AppError::Validation(
+                    "control status must be not_implemented, partially_implemented, implemented, verified, not_applicable, or failed"
+                        .into(),
+                ));
+            }
+            next
+        }
+        None => current.status.clone(),
+    };
+    let owner = match &body.owner {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => current.owner.clone(),
+    };
+    let notes = match &body.notes {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        None => current.notes.clone(),
+    };
+    if body.status.is_none() && body.owner.is_none() && body.notes.is_none() {
+        return Err(AppError::Validation(
+            "status, owner, or notes is required".into(),
+        ));
+    }
+    let ts = now();
+    sqlx::query(
+        "UPDATE control_implementations SET status=?, owner=?, notes=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&status)
+    .bind(&owner)
+    .bind(&notes)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "control",
+        Some(id),
+        "patch",
+        None,
+        json!({"status": status, "owner": owner}),
+    )
+    .await?;
+    get_control(pool, ctx, id).await
+}
+
+pub async fn list_control_threats(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<Vec<Threat>> {
+    let current = get_control(pool, ctx, id).await?;
+    let _ = get_model(pool, ctx, &current.model_id).await?;
+    let mut ids: Vec<String> = sqlx::query_as::<_, (String,)>(
+        "SELECT threat_id FROM threat_controls WHERE control_implementation_id=?",
+    )
+    .bind(id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| row.0)
+    .collect();
+    if let Some(primary) = current.threat_id {
+        if !ids.iter().any(|existing| existing == &primary) {
+            ids.push(primary);
+        }
+    }
+    let mut threats = Vec::new();
+    for threat_id in ids {
+        if let Some(threat) =
+            sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+                .bind(&threat_id)
+                .bind(&ctx.organization_id)
+                .fetch_optional(pool)
+                .await?
+        {
+            threats.push(threat);
+        }
+    }
+    Ok(threats)
+}
+
+pub async fn link_control_threat(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: LinkControlThreat,
+) -> AppResult<Vec<Threat>> {
+    ctx.require(Permission::ModelWrite)?;
+    let current = get_control(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let threat_id = body.threat_id.trim();
+    if threat_id.is_empty() {
+        return Err(AppError::Validation("threat_id is required".into()));
+    }
+    let threat =
+        sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+            .bind(threat_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("threat".into()))?;
+    if threat.model_id != current.model_id {
+        return Err(AppError::NotFound("threat".into()));
+    }
+    link_control_threat_row(pool, id, threat_id).await?;
+    if current.threat_id.is_none() {
+        sqlx::query(
+            "UPDATE control_implementations SET threat_id=? WHERE id=? AND organization_id=?",
+        )
+        .bind(threat_id)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    }
+    list_control_threats(pool, ctx, id).await
+}
+
 pub async fn list_findings(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -2741,6 +3420,125 @@ pub async fn patch_finding(
         .fetch_one(pool)
         .await
         .map_err(AppError::from)
+}
+
+pub async fn import_sarif_findings(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: ImportSarif,
+) -> AppResult<SarifImportResult> {
+    let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
+    let content = body.content.trim();
+    if content.is_empty() {
+        return Err(AppError::Validation("SARIF content is required".into()));
+    }
+    let hits = crate::engines::sarif::parse_sarif(content).map_err(AppError::Validation)?;
+    let elements: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, name FROM architecture_elements WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let existing: Vec<(String,)> = sqlx::query_as(
+        "SELECT fingerprint FROM findings
+         WHERE model_id=? AND organization_id=? AND fingerprint IS NOT NULL AND fingerprint != ''",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let mut seen: std::collections::HashSet<String> =
+        existing.into_iter().map(|row| row.0).collect();
+    let mut imported = Vec::new();
+    let mut skipped = 0usize;
+    let mut unmatched = 0usize;
+    let ts = now();
+    for hit in hits {
+        if !seen.insert(hit.fingerprint.clone()) {
+            skipped += 1;
+            continue;
+        }
+        let element_id = crate::engines::sarif::match_element(&elements, &hit).map(str::to_string);
+        if element_id.is_none() {
+            unmatched += 1;
+        }
+        let element_name = element_id.as_ref().and_then(|id| {
+            elements
+                .iter()
+                .find(|(row_id, _)| row_id == id)
+                .map(|(_, name)| name.clone())
+        });
+        let finding_id = new_id();
+        sqlx::query(
+            "INSERT INTO findings (id, organization_id, model_id, threat_id, risk_id, title, status, severity, source, fingerprint, created_at, updated_at)
+             VALUES (?, ?, ?, NULL, NULL, ?, 'open', ?, 'sarif', ?, ?, ?)",
+        )
+        .bind(&finding_id)
+        .bind(&ctx.organization_id)
+        .bind(model_id)
+        .bind(&hit.title)
+        .bind(&hit.severity)
+        .bind(&hit.fingerprint)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+        let evidence_body = json!({
+            "tool": hit.tool,
+            "rule_id": hit.rule_id,
+            "message": hit.message,
+            "uri": hit.uri,
+            "start_line": hit.start_line,
+            "location_hint": hit.location_hint,
+            "element_id": element_id,
+            "element_name": element_name,
+        });
+        sqlx::query(
+            "INSERT INTO evidence (id, organization_id, model_id, kind, title, body, related_type, related_id, created_by, created_at)
+             VALUES (?, ?, ?, 'json', ?, ?, 'finding', ?, ?, ?)",
+        )
+        .bind(new_id())
+        .bind(&ctx.organization_id)
+        .bind(model_id)
+        .bind(format!("SARIF {} {}", hit.tool, hit.rule_id))
+        .bind(evidence_body.to_string())
+        .bind(&finding_id)
+        .bind(&ctx.user_id)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+        let finding =
+            sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
+                .bind(&finding_id)
+                .bind(&ctx.organization_id)
+                .fetch_one(pool)
+                .await?;
+        imported.push(finding);
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "finding",
+        Some(model_id),
+        "import",
+        None,
+        json!({
+            "source": "sarif",
+            "imported": imported.len(),
+            "skipped": skipped,
+            "unmatched": unmatched
+        }),
+    )
+    .await?;
+    Ok(SarifImportResult {
+        imported: imported.len(),
+        skipped,
+        unmatched,
+        findings: imported,
+    })
 }
 
 pub async fn list_evidence(
@@ -3370,6 +4168,19 @@ pub async fn generate_report(
         .unwrap_or("n/a");
     let override_body =
         v1::load_report_template_body(&state.pool, &ctx.organization_id, kind, format).await?;
+    let catalog_rows = v1::list_control_catalog(&state.pool, ctx).await?;
+    let catalog: Vec<(String, String)> = catalog_rows
+        .into_iter()
+        .filter_map(|row| {
+            let id = row.get("control_id")?.as_str()?.to_string();
+            let required = row
+                .get("evidence_requirements")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string();
+            Some((id, required))
+        })
+        .collect();
     let body = match kind {
         "executive" => report_engine::render_executive(
             &canonical,
@@ -3395,6 +4206,7 @@ pub async fn generate_report(
             rule_pack_version,
             format,
             override_body.as_deref(),
+            &catalog,
         )?,
         other => {
             return Err(AppError::Validation(format!(
@@ -3493,18 +4305,188 @@ pub async fn import_model(
     text: &str,
 ) -> AppResult<Architecture> {
     ctx.require(Permission::ModelWrite)?;
-    let parsed = if text.trim_start().starts_with('{') {
-        CanonicalModel::from_json(text)?
-    } else {
-        CanonicalModel::from_yaml(text)?
-    };
+    let (parsed, _) = parse_import_text(text)?;
     let issues = engines::validate(&parsed);
     if engines::validation::has_errors(&issues) {
         return Err(AppError::Validation(format!(
             "import failed validation: {issues:?}"
         )));
     }
-    let write = ArchitectureWrite {
+    put_architecture(
+        pool,
+        ctx,
+        model_id,
+        architecture_write_from_canonical(&parsed),
+    )
+    .await
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ImportDraftView {
+    pub id: String,
+    pub model_id: String,
+    pub status: String,
+    pub format: String,
+    pub can_commit: bool,
+    pub issues: Vec<ValidationIssue>,
+    pub diff: ArchitectureDiff,
+    pub summary: ImportDraftSummary,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ImportDraftSummary {
+    pub elements: usize,
+    pub flows: usize,
+    pub boundaries: usize,
+}
+
+pub async fn create_import_draft(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    text: &str,
+) -> AppResult<ImportDraftView> {
+    let model = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
+    if model.architecture_locked {
+        return Err(AppError::Locked);
+    }
+    let (parsed, format) = parse_import_text(text)?;
+    let issues = engines::validate(&parsed);
+    let current = canonical_for_model(pool, ctx, model_id).await?;
+    let diff = current.diff_architecture(&parsed);
+    let ts = now();
+    let id = new_id();
+    let payload = serde_json::to_string(&parsed)?;
+    let issues_json = serde_json::to_string(&issues)?;
+    sqlx::query("DELETE FROM import_drafts WHERE model_id=? AND organization_id=?")
+        .bind(model_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO import_drafts (id, organization_id, model_id, created_by, source_format, payload_json, issues_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&ctx.user_id)
+    .bind(format)
+    .bind(&payload)
+    .bind(&issues_json)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "import_draft",
+        None,
+        json!({"format": format, "can_commit": !engines::validation::has_errors(&issues)}),
+    )
+    .await?;
+    Ok(ImportDraftView {
+        id,
+        model_id: model_id.to_string(),
+        status: "draft".into(),
+        format: format.into(),
+        can_commit: !engines::validation::has_errors(&issues),
+        issues,
+        diff,
+        summary: ImportDraftSummary {
+            elements: parsed.elements.len(),
+            flows: parsed.flows.len(),
+            boundaries: parsed.boundaries.len(),
+        },
+    })
+}
+
+pub async fn get_import_draft(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<ImportDraftView> {
+    load_import_draft_view(pool, ctx, model_id).await
+}
+
+pub async fn commit_import_draft(
+    state: &AppState,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Architecture> {
+    get_model_for(&state.pool, ctx, model_id, Permission::ModelWrite).await?;
+    let parsed = load_import_payload(&state.pool, ctx, model_id).await?;
+    let issues = engines::validate(&parsed);
+    if engines::validation::has_errors(&issues) {
+        return Err(AppError::Validation(
+            "import draft has validation errors".into(),
+        ));
+    }
+    let architecture = put_architecture(
+        &state.pool,
+        ctx,
+        model_id,
+        architecture_write_from_canonical(&parsed),
+    )
+    .await?;
+    sqlx::query("DELETE FROM import_drafts WHERE model_id=? AND organization_id=?")
+        .bind(model_id)
+        .bind(&ctx.organization_id)
+        .execute(&state.pool)
+        .await?;
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "import_commit",
+        None,
+        json!({}),
+    )
+    .await?;
+    maybe_policy_analysis(state, ctx, model_id, "save").await?;
+    Ok(architecture)
+}
+
+pub async fn discard_import_draft(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<()> {
+    let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
+    let result = sqlx::query("DELETE FROM import_drafts WHERE model_id=? AND organization_id=?")
+        .bind(model_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("import draft".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "import_discard",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
+}
+
+fn parse_import_text(text: &str) -> AppResult<(CanonicalModel, &'static str)> {
+    crate::engines::import::parse_import(text).map_err(AppError::Validation)
+}
+
+fn architecture_write_from_canonical(parsed: &CanonicalModel) -> ArchitectureWrite {
+    ArchitectureWrite {
         elements: parsed
             .elements
             .iter()
@@ -3549,8 +4531,57 @@ pub async fn import_model(
                 properties: b.properties.clone(),
             })
             .collect(),
-    };
-    put_architecture(pool, ctx, model_id, write).await
+    }
+}
+
+async fn load_import_payload(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<CanonicalModel> {
+    let payload: String = sqlx::query_scalar(
+        "SELECT payload_json FROM import_drafts WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("import draft".into()))?;
+    Ok(CanonicalModel::from_json(&payload)?)
+}
+
+async fn load_import_draft_view(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<ImportDraftView> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    let row: Option<(String, String, String, String)> = sqlx::query_as(
+        "SELECT id, source_format, payload_json, issues_json FROM import_drafts WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let (id, format, payload, issues_json) =
+        row.ok_or_else(|| AppError::NotFound("import draft".into()))?;
+    let parsed = CanonicalModel::from_json(&payload)?;
+    let issues: Vec<ValidationIssue> = serde_json::from_str(&issues_json).unwrap_or_default();
+    let current = canonical_for_model(pool, ctx, model_id).await?;
+    Ok(ImportDraftView {
+        id,
+        model_id: model_id.to_string(),
+        status: "draft".into(),
+        format,
+        can_commit: !engines::validation::has_errors(&issues),
+        issues,
+        diff: current.diff_architecture(&parsed),
+        summary: ImportDraftSummary {
+            elements: parsed.elements.len(),
+            flows: parsed.flows.len(),
+            boundaries: parsed.boundaries.len(),
+        },
+    })
 }
 
 pub async fn list_audit(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<AuditEvent>> {
@@ -3972,11 +5003,7 @@ pub fn file_analyze_with_profile(
     text: &str,
     profile: Option<&str>,
 ) -> AppResult<(Vec<ValidationIssue>, Vec<CandidateHit>)> {
-    let model = if text.trim_start().starts_with('{') {
-        CanonicalModel::from_json(text)?
-    } else {
-        CanonicalModel::from_yaml(text)?
-    };
+    let (model, _) = crate::engines::import::parse_import(text).map_err(AppError::Validation)?;
     let issues = engines::validate(&model);
     if engines::validation::has_errors(&issues) {
         return Ok((issues, vec![]));

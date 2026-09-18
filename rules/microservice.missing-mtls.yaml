@@ -1,0 +1,19 @@
+id: microservice.missing-mtls
+version: 1.0.0
+name: Missing mTLS on Service Mesh Workload
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service]
+conditions:
+  all:
+    - expr: element.mtls == false
+threat:
+  library_id: missing-mtls
+  severity: high
+  stride: spoofing
+evidence:
+  template: "{{element.name}} does not record mutual TLS for service identity."
+recommendations:
+  - control_id: require-mtls
+tags: [microservice, mtls]

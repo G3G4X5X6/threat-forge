@@ -43,8 +43,20 @@ pub async fn enqueue(
     payload: serde_json::Value,
     created_by: Option<&str>,
 ) -> AppResult<Job> {
+    enqueue_at(pool, organization_id, job_type, payload, created_by, None).await
+}
+
+pub async fn enqueue_at(
+    pool: &SqlitePool,
+    organization_id: Option<&str>,
+    job_type: &str,
+    payload: serde_json::Value,
+    created_by: Option<&str>,
+    available_at: Option<&str>,
+) -> AppResult<Job> {
     let id = new_id();
     let ts = now();
+    let available = available_at.unwrap_or(&ts);
     sqlx::query(
         "INSERT INTO jobs (id, organization_id, type, status, priority, payload_json, progress, attempts, max_attempts, available_at, created_by, created_at, updated_at)
          VALUES (?, ?, ?, 'queued', 0, ?, 0, 0, 3, ?, ?, ?, ?)",
@@ -53,7 +65,7 @@ pub async fn enqueue(
     .bind(organization_id)
     .bind(job_type)
     .bind(payload.to_string())
-    .bind(&ts)
+    .bind(available)
     .bind(created_by)
     .bind(&ts)
     .bind(&ts)

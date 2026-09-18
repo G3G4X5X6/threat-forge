@@ -14,8 +14,10 @@ web/dist/
 web/dist-ssr/
 *.local
 
-# Runtime data
-data/
+# Runtime data (keep the vendored ATT&CK slim catalog)
+data/*
+!data/attack/
+!data/attack/enterprise-slim.json
 *.db
 *.db-shm
 *.db-wal

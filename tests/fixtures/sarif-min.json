@@ -1,0 +1,24 @@
+{
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": { "driver": { "name": "CodeQL" } },
+      "results": [
+        {
+          "ruleId": "js/sql-injection",
+          "level": "error",
+          "message": { "text": "Query built from user input." },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "src/api.ts" },
+                "region": { "startLine": 42 }
+              },
+              "logicalLocations": [{ "fullyQualifiedName": "API Service" }]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

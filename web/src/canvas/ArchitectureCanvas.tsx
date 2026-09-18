@@ -309,7 +309,12 @@ function CanvasInner({
 
   const save = useMutation({
     mutationFn: (body: Architecture) => client.saveArchitecture(modelId, toWrite(body)),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["architecture", modelId] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["runs", modelId] });
+      void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+    },
     onError: (err: Error) => toast(err.message),
   });
 

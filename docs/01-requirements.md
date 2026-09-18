@@ -16,7 +16,7 @@
 - Finding-backed remediation tasks.
 - Threat/Control libraries at Global, Organization and Project levels.
 - Rule packs and control packs with immutable versions.
-- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK reserved, NIST, ISO, Custom.
+- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK, NIST, ISO, Custom.
 - Deterministic Threat Engine with Built-in + YAML (built-in expression DSL) + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.

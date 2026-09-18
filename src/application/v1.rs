@@ -1,15 +1,17 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 use utoipa::ToSchema;
 
 use crate::auth::{generate_session_token, hash_password, hash_token};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    ApiToken, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate,
+    ApiToken, AttackCatalogMeta, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate,
     OrganizationSettings, Permission, RemediationTask, ReportTemplate, RiskModel, Role, Team,
     TenantCtx, User,
 };
+use crate::engines::attack::{embedded_slim_json, load_embedded_slim, SlimAttackCatalog};
 use crate::engines::risk::RiskModelDef;
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now};
@@ -718,8 +720,20 @@ pub async fn patch_remediation(
 
 pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     ctx.require(Permission::ModelRead)?;
-    let rows: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT control_id, name, description, taxonomy_json FROM controls
+    #[derive(sqlx::FromRow)]
+    struct CatalogRow {
+        control_id: String,
+        name: String,
+        description: Option<String>,
+        objective: Option<String>,
+        implementation_guidance: Option<String>,
+        verification_procedure: Option<String>,
+        evidence_requirements: Option<String>,
+        taxonomy_json: String,
+    }
+    let rows: Vec<CatalogRow> = sqlx::query_as(
+        "SELECT control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json
+         FROM controls
          WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -727,13 +741,17 @@ pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResu
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(control_id, name, description, taxonomy_json)| {
+        .map(|row| {
             let taxonomy: Value =
-                serde_json::from_str(&taxonomy_json).unwrap_or_else(|_| json!([]));
+                serde_json::from_str(&row.taxonomy_json).unwrap_or_else(|_| json!([]));
             json!({
-                "control_id": control_id,
-                "name": name,
-                "description": description,
+                "control_id": row.control_id,
+                "name": row.name,
+                "description": row.description,
+                "objective": row.objective,
+                "implementation_guidance": row.implementation_guidance,
+                "verification_procedure": row.verification_procedure,
+                "evidence_requirements": row.evidence_requirements,
                 "taxonomy": taxonomy,
             })
         })
@@ -765,6 +783,263 @@ pub async fn list_taxonomy(
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?)
+}
+
+pub async fn seed_embedded_attack_catalog(pool: &SqlitePool) -> AppResult<()> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT source, source_sha256 FROM attack_catalog WHERE id='attack-catalog'",
+    )
+    .fetch_optional(pool)
+    .await?;
+    let json = embedded_slim_json();
+    if let Some((source, sha)) = &row {
+        if source == "upload" {
+            return Ok(());
+        }
+        let digest = format!("{:x}", Sha256::digest(json.as_bytes()));
+        if source == "embedded" && sha == &digest {
+            return Ok(());
+        }
+    }
+    let catalog = load_embedded_slim();
+    replace_global_attack_taxonomy(pool, &catalog, "embedded", None, json.as_bytes()).await?;
+    Ok(())
+}
+
+pub async fn replace_global_attack_taxonomy(
+    pool: &SqlitePool,
+    catalog: &SlimAttackCatalog,
+    source: &str,
+    imported_by: Option<&str>,
+    slim_bytes: &[u8],
+) -> AppResult<AttackCatalogMeta> {
+    if !catalog
+        .items
+        .iter()
+        .any(|item| item.kind == "technique" || item.kind == "subtechnique")
+    {
+        return Err(AppError::Validation(
+            "no enterprise ATT&CK techniques".into(),
+        ));
+    }
+    let tactic_count = catalog
+        .items
+        .iter()
+        .filter(|item| item.kind == "tactic")
+        .count() as i64;
+    let technique_count = catalog.items.len() as i64 - tactic_count;
+    let digest = format!("{:x}", Sha256::digest(slim_bytes));
+    let ts = now();
+    let mut tx = pool.begin().await?;
+    sqlx::query("DELETE FROM taxonomy_items WHERE scheme='ATT&CK' AND organization_id IS NULL")
+        .execute(&mut *tx)
+        .await?;
+    for item in &catalog.items {
+        let id = format!(
+            "tax-attack-{}",
+            item.key.to_ascii_lowercase().replace('.', "-")
+        );
+        let tactics_json = serde_json::to_string(&item.tactics)?;
+        sqlx::query(
+            "INSERT INTO taxonomy_items (id, organization_id, scheme, key, name, description, item_kind, parent_key, short_name, tactics_json, revoked)
+             VALUES (?, NULL, 'ATT&CK', ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&id)
+        .bind(&item.key)
+        .bind(&item.name)
+        .bind(&item.description)
+        .bind(&item.kind)
+        .bind(&item.parent_key)
+        .bind(&item.short_name)
+        .bind(&tactics_json)
+        .bind(if item.revoked { 1_i64 } else { 0 })
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("DELETE FROM attack_catalog")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(
+        "INSERT INTO attack_catalog (id, spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256)
+         VALUES ('attack-catalog', ?, 'enterprise-attack', ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&catalog.spec_version)
+    .bind(source)
+    .bind(tactic_count)
+    .bind(technique_count)
+    .bind(&ts)
+    .bind(imported_by)
+    .bind(&digest)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(AttackCatalogMeta {
+        spec_version: catalog.spec_version.clone(),
+        domain: "enterprise-attack".into(),
+        source: source.into(),
+        tactic_count,
+        technique_count,
+        imported_at: ts,
+        imported_by: imported_by.map(str::to_string),
+        source_sha256: digest,
+    })
+}
+
+pub async fn get_attack_catalog(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<AttackCatalogMeta> {
+    ctx.require(Permission::ModelRead)?;
+    sqlx::query_as::<_, AttackCatalogMeta>(
+        "SELECT spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256
+         FROM attack_catalog WHERE id='attack-catalog'",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("attack catalog".into()))
+}
+
+pub async fn put_attack_catalog(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    stix_json: &str,
+) -> AppResult<AttackCatalogMeta> {
+    ctx.require(Permission::Admin)?;
+    let catalog =
+        crate::engines::attack::extract_enterprise_stix(stix_json).map_err(AppError::Validation)?;
+    if !catalog.items.iter().any(|item| item.kind == "tactic") {
+        return Err(AppError::Validation("no enterprise ATT&CK tactics".into()));
+    }
+    let slim = serde_json::to_string(&catalog)?;
+    let meta = replace_global_attack_taxonomy(
+        pool,
+        &catalog,
+        "upload",
+        Some(&ctx.user_id),
+        slim.as_bytes(),
+    )
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "attack_catalog",
+        Some("attack-catalog"),
+        "attack_catalog_import",
+        None,
+        json!({
+            "spec_version": meta.spec_version,
+            "tactic_count": meta.tactic_count,
+            "technique_count": meta.technique_count,
+            "source_sha256": meta.source_sha256,
+        }),
+    )
+    .await?;
+    Ok(meta)
+}
+
+#[derive(sqlx::FromRow)]
+struct AttackTaxonomyRow {
+    key: String,
+    name: String,
+    description: Option<String>,
+    item_kind: Option<String>,
+    parent_key: Option<String>,
+    short_name: Option<String>,
+    tactics_json: Option<String>,
+    revoked: i64,
+}
+
+async fn load_attack_catalog_from_db(
+    pool: &SqlitePool,
+) -> AppResult<(AttackCatalogMeta, SlimAttackCatalog)> {
+    let meta = sqlx::query_as::<_, AttackCatalogMeta>(
+        "SELECT spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256
+         FROM attack_catalog WHERE id='attack-catalog'",
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("attack catalog".into()))?;
+    let rows = sqlx::query_as::<_, AttackTaxonomyRow>(
+        "SELECT key, name, description, item_kind, parent_key, short_name, tactics_json, revoked
+         FROM taxonomy_items WHERE scheme='ATT&CK' AND organization_id IS NULL
+         ORDER BY key",
+    )
+    .fetch_all(pool)
+    .await?;
+    let items = rows
+        .into_iter()
+        .map(|row| crate::engines::attack::SlimAttackItem {
+            kind: row.item_kind.unwrap_or_else(|| "technique".into()),
+            key: row.key,
+            name: row.name,
+            description: row.description,
+            short_name: row.short_name,
+            parent_key: row.parent_key,
+            tactics: serde_json::from_str(row.tactics_json.as_deref().unwrap_or("[]"))
+                .unwrap_or_default(),
+            revoked: row.revoked != 0,
+        })
+        .collect();
+    Ok((
+        meta.clone(),
+        SlimAttackCatalog {
+            spec_version: meta.spec_version,
+            domain: meta.domain,
+            items,
+        },
+    ))
+}
+
+fn mappings_from_json(raw: &str) -> Vec<crate::domain::TaxonomyMapping> {
+    serde_json::from_str(raw).unwrap_or_default()
+}
+
+pub async fn attack_coverage(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<crate::domain::AttackCoverage> {
+    let model = get_model(pool, ctx, model_id).await?;
+    let (meta, catalog) = load_attack_catalog_from_db(pool).await?;
+    let candidates: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, taxonomy_json FROM threat_candidates
+         WHERE model_id=? AND organization_id=? AND status='candidate'",
+    )
+    .bind(&model.id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let threats: Vec<(String, String)> = sqlx::query_as(
+        "SELECT id, taxonomy_json FROM threats WHERE model_id=? AND organization_id=?",
+    )
+    .bind(&model.id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let candidate_maps: Vec<(String, Vec<crate::domain::TaxonomyMapping>)> = candidates
+        .into_iter()
+        .map(|(id, raw)| (id, mappings_from_json(&raw)))
+        .collect();
+    let threat_maps: Vec<(String, Vec<crate::domain::TaxonomyMapping>)> = threats
+        .into_iter()
+        .map(|(id, raw)| (id, mappings_from_json(&raw)))
+        .collect();
+    let tactics = crate::engines::attack::rollup_coverage(&catalog, &candidate_maps, &threat_maps);
+    Ok(crate::domain::AttackCoverage {
+        spec_version: meta.spec_version,
+        domain: meta.domain,
+        tactics,
+    })
+}
+
+pub async fn attack_navigator(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Value> {
+    let coverage = attack_coverage(pool, ctx, model_id).await?;
+    Ok(crate::engines::attack::navigator_layer(&coverage))
 }
 
 #[derive(Debug, Deserialize, ToSchema)]

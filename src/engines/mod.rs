@@ -1,8 +1,11 @@
+pub mod attack;
 pub mod diagram;
 pub mod expr;
+pub mod import;
 pub mod report;
 pub mod risk;
 pub mod rule;
+pub mod sarif;
 pub mod validation;
 
 use crate::canonical::CanonicalModel;

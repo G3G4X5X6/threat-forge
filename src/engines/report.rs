@@ -66,6 +66,7 @@ pub fn render_technical(
     rule_pack_version: &str,
     format: ReportFormat,
     template_override: Option<&str>,
+    catalog: &[(String, String)],
 ) -> AppResult<String> {
     let remediation_rows = if remediations.is_empty() {
         item_list(
@@ -126,10 +127,12 @@ pub fn render_technical(
             format,
         ),
         controls => item_list(
-            controls.iter().map(|c| format!("{} ({})", c.control_id, c.status)),
+            controls
+                .iter()
+                .map(|c| control_line(c, evidence, catalog)),
             format,
         ),
-        evidence => cited_evidence(threats, evidence, format),
+        evidence => cited_evidence(threats, controls, evidence, format),
         remediation => remediation_rows,
     })
     .map_err(|e| AppError::Internal(e.to_string()))
@@ -253,6 +256,42 @@ fn architecture_boundaries(model: &CanonicalModel, format: ReportFormat) -> Stri
     item_list(model.boundaries.iter().map(|b| b.name.clone()), format)
 }
 
+fn control_line(
+    control: &ControlImplementation,
+    evidence: &[Evidence],
+    catalog: &[(String, String)],
+) -> String {
+    let mut line = format!("{} ({})", control.control_id, control.status);
+    if let Some(owner) = control.owner.as_deref().filter(|value| !value.is_empty()) {
+        line.push_str(&format!(" owner={owner}"));
+    }
+    if let Some(notes) = control
+        .notes
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        line.push_str(&format!(" — {notes}"));
+    }
+    if let Some((_, required)) = catalog
+        .iter()
+        .find(|(id, req)| id == &control.control_id && !req.trim().is_empty())
+    {
+        line.push_str(&format!(" — required: {required}"));
+    }
+    if let Some(text) = evidence
+        .iter()
+        .filter(|row| {
+            row.related_type.as_deref() == Some("control")
+                && row.related_id.as_deref() == Some(control.id.as_str())
+        })
+        .filter_map(|row| row.body.as_deref().map(evidence_text))
+        .find(|text| !text.is_empty())
+    {
+        line.push_str(&format!(" — evidence: {text}"));
+    }
+    line
+}
+
 fn evidence_text(raw: &str) -> String {
     serde_json::from_str::<serde_json::Value>(raw)
         .ok()
@@ -288,17 +327,31 @@ fn evidence_for_threat(
         })
 }
 
-fn cited_evidence(threats: &[Threat], evidence: &[Evidence], format: ReportFormat) -> String {
+fn cited_evidence(
+    threats: &[Threat],
+    controls: &[ControlImplementation],
+    evidence: &[Evidence],
+    format: ReportFormat,
+) -> String {
     let mut lines = Vec::new();
     for row in evidence {
-        if row.related_type.as_deref() != Some("threat") {
+        let related = row.related_type.as_deref().unwrap_or("");
+        if related != "threat" && related != "control" {
             continue;
         }
-        let title = threats
-            .iter()
-            .find(|threat| Some(threat.id.as_str()) == row.related_id.as_deref())
-            .map(|threat| threat.title.as_str())
-            .unwrap_or(row.title.as_str());
+        let title = if related == "control" {
+            controls
+                .iter()
+                .find(|control| Some(control.id.as_str()) == row.related_id.as_deref())
+                .map(|control| control.control_id.as_str())
+                .unwrap_or(row.title.as_str())
+        } else {
+            threats
+                .iter()
+                .find(|threat| Some(threat.id.as_str()) == row.related_id.as_deref())
+                .map(|threat| threat.title.as_str())
+                .unwrap_or(row.title.as_str())
+        };
         let text = row.body.as_deref().map(evidence_text).unwrap_or_default();
         if text.is_empty() {
             continue;
@@ -455,6 +508,7 @@ boundaries:
             status: "open".into(),
             severity: "high".into(),
             source: "accepted_candidate".into(),
+            fingerprint: None,
             created_at: "now".into(),
             updated_at: "now".into(),
         }
@@ -485,9 +539,10 @@ boundaries:
             &[],
             &[remediation()],
             None,
-            "core@1.0.0+stride@1.0.0",
+            "core@1.0.0+stride@1.0.0+attack@1.0.0",
             ReportFormat::Markdown,
             None,
+            &[],
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -496,7 +551,10 @@ boundaries:
             "{body}"
         );
         assert!(body.contains("Remediate Missing auth"), "{body}");
-        assert!(body.contains("core@1.0.0+stride@1.0.0"), "{body}");
+        assert!(
+            body.contains("core@1.0.0+stride@1.0.0+attack@1.0.0"),
+            "{body}"
+        );
     }
 
     #[test]
@@ -535,6 +593,7 @@ boundaries:
             "core@1.0.0",
             ReportFormat::Html,
             None,
+            &[],
         )
         .unwrap();
         assert!(body.contains("<!DOCTYPE html>"), "{body}");
@@ -571,10 +630,74 @@ boundaries:
             "core@1.0.0",
             ReportFormat::Markdown,
             None,
+            &[],
         )
         .unwrap();
         assert!(!body.contains("<svg"), "{body}");
         assert!(body.contains("Internet User"), "{body}");
+    }
+
+    fn control() -> ControlImplementation {
+        ControlImplementation {
+            id: "c1".into(),
+            organization_id: "org".into(),
+            model_id: "tm-1".into(),
+            control_id: "authentication-required".into(),
+            threat_id: Some("t1".into()),
+            status: "verified".into(),
+            owner: Some("edge-team".into()),
+            notes: Some("Okta on the public API".into()),
+            created_at: "now".into(),
+            updated_at: "now".into(),
+        }
+    }
+
+    fn control_evidence() -> Evidence {
+        Evidence {
+            id: "e-ctrl".into(),
+            organization_id: "org".into(),
+            model_id: "tm-1".into(),
+            kind: "note".into(),
+            title: "Login challenge".into(),
+            body: Some(r#"{"text":"login screenshot from staging"}"#.into()),
+            url: None,
+            storage_ref: None,
+            related_type: Some("control".into()),
+            related_id: Some("c1".into()),
+            created_by: "u1".into(),
+            created_at: "now".into(),
+        }
+    }
+
+    #[test]
+    fn technical_report_cites_control_evidence_and_catalog_requirements() {
+        let catalog = [(
+            "authentication-required".into(),
+            "Record the login challenge".into(),
+        )];
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[control()],
+            &[finding()],
+            &[control_evidence()],
+            &[remediation()],
+            None,
+            "core@1.0.0",
+            ReportFormat::Markdown,
+            None,
+            &catalog,
+        )
+        .unwrap();
+        assert!(
+            body.contains("authentication-required (verified)"),
+            "{body}"
+        );
+        assert!(body.contains("edge-team"), "{body}");
+        assert!(body.contains("Okta on the public API"), "{body}");
+        assert!(body.contains("Record the login challenge"), "{body}");
+        assert!(body.contains("login screenshot from staging"), "{body}");
     }
 
     #[test]

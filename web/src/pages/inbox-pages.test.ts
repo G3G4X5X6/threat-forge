@@ -44,3 +44,90 @@ describe("Workspace selected query", () => {
     expect(workspace).toContain("setSelectedId(selected)");
   });
 });
+
+describe("Workspace candidate review edits", () => {
+  it("patches severity and assignee and bulk-reviews selected rows", () => {
+    expect(workspace).toContain("patchCandidate");
+    expect(workspace).toContain("bulkReview");
+    expect(workspace).toContain("aria-label=\"Select candidate\"");
+    expect(workspace).toContain("Bulk accept");
+    expect(workspace).toContain("Assignee");
+    expect(workspace).toContain("CANDIDATE_SEVERITIES");
+  });
+});
+
+describe("Workspace analysis policy", () => {
+  it("puts policy from the Runs tab", () => {
+    expect(workspace).toContain('id="analysis-policy"');
+    expect(workspace).toContain("putAnalysisPolicy");
+    expect(workspace).toContain("Analyze on save");
+    expect(workspace).toContain("Analyze on publish");
+    expect(workspace).toContain("scheduleOptions");
+    expect(workspace).toContain("Automatic Analyze uses the same rule packs as the Analyze button");
+  });
+});
+
+describe("Workspace import draft", () => {
+  it("reviews a pending import before committing architecture", () => {
+    expect(workspace).toContain('id="import-draft"');
+    expect(workspace).toContain("commitImportDraft");
+    expect(workspace).toContain("discardImportDraft");
+    expect(workspace).toContain("Commit architecture");
+    expect(workspace).toContain("Discard draft");
+    expect(workspace).toContain("Live architecture is unchanged until you commit");
+    expect(workspace).toContain("Import draft ready to review");
+    expect(workspace).not.toContain("Architecture imported");
+    expect(workspace).toContain(
+      ".yaml,.yml,.json,.md,.markdown,.html,.htm,.pdf,text/yaml,application/json,text/markdown,text/html,application/pdf",
+    );
+  });
+});
+
+describe("Workspace SARIF import", () => {
+  it("imports scanner findings without treating them as threats", () => {
+    expect(workspace).toContain("importSarif");
+    expect(workspace).toContain("Import SARIF");
+    expect(workspace).toContain("Findings come from accepted threats or SARIF import.");
+    expect(workspace).toContain(".sarif,.json,application/json,application/sarif+json");
+  });
+});
+
+describe("Workspace ATT&CK matrix", () => {
+  it("exports Navigator coverage from the overflow tab", () => {
+    expect(workspace).toContain('id="attack-matrix"');
+    expect(workspace).toContain("attackCoverage");
+    expect(workspace).toContain("Export Navigator");
+    expect(workspace).toContain('id: "attack"');
+  });
+});
+
+describe("Workspace libraries catalog", () => {
+  it("shows catalog evidence requirements before adding a control", () => {
+    expect(workspace).toContain("Control catalog");
+    expect(workspace).toContain("Evidence required");
+    expect(workspace).toContain("createThreatFromLibrary");
+  });
+});
+
+describe("Workspace control implementations", () => {
+  it("patches documented statuses and links additional threats", () => {
+    expect(workspace).toContain("CONTROL_STATUSES");
+    expect(workspace).toContain("patchControl");
+    expect(workspace).toContain("Save control");
+    expect(workspace).toContain("linkControlThreat");
+    expect(workspace).toContain("Link threat");
+    expect(workspace).toContain("Implementation guidance");
+    expect(workspace).toContain("Verification procedure");
+    expect(workspace).toContain("Evidence required");
+  });
+});
+
+describe("Workspace risk lifecycle", () => {
+  it("records reject and advances documented risk statuses", () => {
+    expect(workspace).toContain("RISK_STATUSES");
+    expect(workspace).toContain("RISK_TREAT_STRATEGIES");
+    expect(workspace).toContain("patchRiskStatus");
+    expect(workspace).toContain("Save risk status");
+    expect(workspace).toContain("riskTreatments");
+  });
+});

@@ -1,0 +1,21 @@
+id: api.missing-authorization
+version: 1.0.0
+name: Missing Authorization on Authenticated Internet-Exposed API
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.authentication.required == true
+    - expr: element.authorization.required == false
+threat:
+  library_id: missing-authorization
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} requires authentication but does not record authorization checks."
+recommendations:
+  - control_id: authorization-required
+tags: [api, authorization]

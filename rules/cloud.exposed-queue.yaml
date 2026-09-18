@@ -1,0 +1,20 @@
+id: cloud.exposed-queue
+version: 1.0.0
+name: Exposed Unauthenticated Queue
+scope:
+  primary: queue
+match:
+  element_type: queue
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.authentication.required == false
+threat:
+  library_id: exposed-unauthenticated-queue
+  severity: high
+  stride: spoofing
+evidence:
+  template: "{{element.name}} is internet exposed and does not require authentication."
+recommendations:
+  - control_id: authentication-required
+tags: [cloud, spoofing]

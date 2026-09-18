@@ -65,6 +65,8 @@ pub struct RuleThreat {
     pub stride: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
+    pub taxonomy: Vec<crate::domain::TaxonomyMapping>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -110,9 +112,16 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/stride.dos-missing-rate-limit.yaml"),
         include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
         include_str!("../../rules/web.missing-csrf-protection.yaml"),
+        include_str!("../../rules/web.insecure-cookies.yaml"),
+        include_str!("../../rules/api.missing-authorization.yaml"),
+        include_str!("../../rules/microservice.missing-mtls.yaml"),
         include_str!("../../rules/stride.tampering-mass-assignment.yaml"),
         include_str!("../../rules/stride.disclosure-public-data-store.yaml"),
         include_str!("../../rules/stride.elevation-privileged-workload.yaml"),
+        include_str!("../../rules/cloud.unencrypted-data-store.yaml"),
+        include_str!("../../rules/cloud.exposed-queue.yaml"),
+        include_str!("../../rules/cloud.component-outside-zone.yaml"),
+        include_str!("../../rules/container.host-network.yaml"),
     ];
     FILES
         .iter()
@@ -131,11 +140,18 @@ pub fn pack_of(rule: &RuleDef) -> &str {
 pub fn packs_for_profile(profile: Option<&str>) -> Option<&'static [&'static str]> {
     match profile {
         None => None,
-        Some("sdl") => Some(&["core", "stride"]),
-        Some("web-api") => Some(&["core", "stride", "web", "api"]),
-        Some("cloud") => Some(&["core", "stride", "cloud", "container"]),
-        Some("microservice") => Some(&["core", "stride", "api", "container", "microservice"]),
-        Some(_) => Some(&["core", "stride"]),
+        Some("sdl") => Some(&["core", "stride", "attack"]),
+        Some("web-api") => Some(&["core", "stride", "web", "api", "attack"]),
+        Some("cloud") => Some(&["core", "stride", "cloud", "container", "attack"]),
+        Some("microservice") => Some(&[
+            "core",
+            "stride",
+            "api",
+            "container",
+            "microservice",
+            "attack",
+        ]),
+        Some(_) => Some(&["core", "stride", "attack"]),
     }
 }
 
@@ -308,6 +324,7 @@ fn hit_from_rule(
             "context": ctx,
             "stride": rule.threat.stride,
         }),
+        taxonomy: rule.threat.taxonomy.clone(),
     }
 }
 
@@ -910,21 +927,35 @@ boundaries: []
         assert!(!sdl.contains(&"container.privileged-workload".into()));
         assert!(!sdl.contains(&"stride.spoofing-unauthenticated-mesh".into()));
         assert!(!sdl.contains(&"api.missing-authentication".into()));
+        assert!(!sdl.contains(&"api.missing-authorization".into()));
+        assert!(!sdl.contains(&"web.insecure-cookies".into()));
+        assert!(!sdl.contains(&"microservice.missing-mtls".into()));
 
         let web = rule_ids(Some("web-api"));
         assert!(web.contains(&"api.missing-authentication".into()));
+        assert!(web.contains(&"api.missing-authorization".into()));
         assert!(web.contains(&"web.missing-csrf-protection".into()));
+        assert!(web.contains(&"web.insecure-cookies".into()));
         assert!(web.contains(&"stride.spoofing-unauthenticated-entry".into()));
         assert!(web.contains(&"stride.disclosure-public-data-store".into()));
         assert!(web.contains(&"stride.elevation-privileged-workload".into()));
         assert!(!web.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+        assert!(!web.contains(&"microservice.missing-mtls".into()));
 
         let cloud = rule_ids(Some("cloud"));
         assert!(cloud.contains(&"stride.disclosure-public-data-store".into()));
         assert!(cloud.contains(&"stride.elevation-privileged-workload".into()));
         assert!(cloud.contains(&"stride.tampering-mass-assignment".into()));
         assert!(cloud.contains(&"core.unencrypted-data-flow".into()));
+        assert!(cloud.contains(&"cloud.unencrypted-data-store".into()));
+        assert!(cloud.contains(&"cloud.exposed-queue".into()));
+        assert!(cloud.contains(&"cloud.component-outside-zone".into()));
+        assert!(cloud.contains(&"container.host-network".into()));
+        assert!(!cloud.contains(&"cloud.public-data-store".into()));
         assert!(!cloud.contains(&"web.missing-csrf-protection".into()));
+        assert!(!cloud.contains(&"api.missing-authorization".into()));
+        assert!(!cloud.contains(&"web.insecure-cookies".into()));
+        assert!(!cloud.contains(&"microservice.missing-mtls".into()));
         assert!(!cloud.contains(&"stride.spoofing-unauthenticated-mesh".into()));
 
         let services = rule_ids(Some("microservice"));
@@ -932,7 +963,12 @@ boundaries: []
         assert!(services.contains(&"stride.elevation-privileged-workload".into()));
         assert!(services.contains(&"stride.disclosure-public-data-store".into()));
         assert!(services.contains(&"api.missing-authentication".into()));
+        assert!(services.contains(&"container.host-network".into()));
+        assert!(services.contains(&"api.missing-authorization".into()));
+        assert!(services.contains(&"microservice.missing-mtls".into()));
+        assert!(!services.contains(&"cloud.unencrypted-data-store".into()));
         assert!(!services.contains(&"web.missing-csrf-protection".into()));
+        assert!(!services.contains(&"web.insecure-cookies".into()));
     }
 
     #[test]
@@ -944,6 +980,8 @@ boundaries: []
         assert!(all.contains(&"stride.elevation-privileged-workload".into()));
         assert!(all.contains(&"stride.tampering-mass-assignment".into()));
         assert!(all.contains(&"stride.spoofing-unauthenticated-mesh".into()));
+        assert!(all.contains(&"cloud.unencrypted-data-store".into()));
+        assert!(all.contains(&"container.host-network".into()));
     }
 
     #[test]
@@ -958,15 +996,25 @@ boundaries: []
             .find(|r| r.id == "stride.spoofing-unauthenticated-entry")
             .expect("entry rule");
         assert_eq!(pack_of(&entry), "stride");
+        assert!(
+            entry
+                .threat
+                .taxonomy
+                .iter()
+                .any(|mapping| mapping.scheme == "ATT&CK" && mapping.key == "T1190"),
+            "{:?}",
+            entry.threat.taxonomy
+        );
     }
 
     #[test]
     fn rule_pack_version_lists_selected_packs() {
         let sdl = rule_pack_version_for_profile(Some("sdl"));
-        assert_eq!(sdl, "core@1.0.0+stride@1.0.0");
+        assert_eq!(sdl, "core@1.0.0+stride@1.0.0+attack@1.0.0");
         let web = rule_pack_version_for_profile(Some("web-api"));
         assert!(web.contains("web@1.0.0"));
         assert!(web.contains("api@1.0.0"));
+        assert!(web.contains("attack@1.0.0"));
         assert!(!web.contains("cloud@"));
     }
 
@@ -997,6 +1045,18 @@ boundaries: []
         );
         assert!(
             cloud_ids.contains(&"stride.elevation-privileged-workload"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            cloud_ids.contains(&"cloud.unencrypted-data-store"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            cloud_ids.contains(&"cloud.component-outside-zone"),
+            "{cloud_ids:?}"
+        );
+        assert!(
+            !cloud_ids.contains(&"cloud.public-data-store"),
             "{cloud_ids:?}"
         );
         assert!(
@@ -1063,5 +1123,310 @@ boundaries: []
             !sdl_ids.contains(&"api.missing-authentication"),
             "{sdl_ids:?}"
         );
+    }
+
+    #[test]
+    fn cloud_pack_hits_unencrypted_store_exposed_queue_and_outside_zone() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-cloud-pack
+name: cloud
+elements:
+  - id: store
+    type: data_store
+    name: Bucket
+  - id: bus
+    type: queue
+    name: Bus
+    properties:
+      internet_exposed: true
+      authentication: { required: false }
+  - id: worker
+    type: microservice
+    name: Worker
+  - id: edge
+    type: api_endpoint
+    name: Gateway
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &rules_for_profile(Some("cloud"))).unwrap();
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(ids.contains(&"cloud.unencrypted-data-store"), "{ids:?}");
+        assert!(ids.contains(&"cloud.exposed-queue"), "{ids:?}");
+        assert!(ids.contains(&"cloud.component-outside-zone"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.public-data-store"), "{ids:?}");
+        let outside: Vec<_> = hits
+            .iter()
+            .filter(|h| h.rule_id == "cloud.component-outside-zone")
+            .flat_map(|h| h.affected_element_ids.iter().map(String::as_str))
+            .collect();
+        assert!(outside.contains(&"store"), "{outside:?}");
+        assert!(outside.contains(&"bus"), "{outside:?}");
+        assert!(outside.contains(&"worker"), "{outside:?}");
+        assert!(!outside.contains(&"edge"), "{outside:?}");
+        let unencrypted = hits
+            .iter()
+            .find(|h| h.rule_id == "cloud.unencrypted-data-store")
+            .expect("unencrypted store");
+        assert_eq!(
+            unencrypted.library_id.as_deref(),
+            Some("missing-encryption-at-rest")
+        );
+        assert!(unencrypted
+            .recommendations
+            .iter()
+            .any(|text| text.contains("encrypt-at-rest")));
+        assert!(
+            !unencrypted
+                .taxonomy
+                .iter()
+                .any(|mapping| mapping.scheme == "ATT&CK"),
+            "{:?}",
+            unencrypted.taxonomy
+        );
+    }
+
+    #[test]
+    fn cloud_pack_is_negative_when_encrypted_internal_and_in_zone() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-cloud-ok
+name: cloud
+elements:
+  - id: store
+    type: data_store
+    name: Bucket
+    boundary_ids: [vpc]
+    properties:
+      encryption: { at_rest: true }
+  - id: bus
+    type: queue
+    name: Bus
+    boundary_ids: [vpc]
+    properties:
+      internet_exposed: false
+      authentication: { required: false }
+  - id: worker
+    type: microservice
+    name: Worker
+    boundary_ids: [vpc]
+flows: []
+boundaries:
+  - id: vpc
+    name: VPC
+    member_ids: [store, bus, worker]
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        assert_eq!(
+            model
+                .elements
+                .iter()
+                .find(|el| el.id == "store")
+                .unwrap()
+                .boundary_ids,
+            vec!["vpc"]
+        );
+        let hits = analyze_model(&model, &rules_for_profile(Some("cloud"))).unwrap();
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(!ids.contains(&"cloud.unencrypted-data-store"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.exposed-queue"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.component-outside-zone"), "{ids:?}");
+        assert!(!ids.contains(&"container.host-network"), "{ids:?}");
+    }
+
+    #[test]
+    fn container_pack_hits_host_network_not_retired_privileged_id() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-hostnet
+name: mesh
+elements:
+  - id: worker
+    type: microservice
+    name: Worker
+    properties: { host_network: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &rules_for_profile(Some("microservice"))).unwrap();
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(ids.contains(&"container.host-network"), "{ids:?}");
+        assert!(!ids.contains(&"container.privileged-workload"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.unencrypted-data-store"), "{ids:?}");
+        let hit = hits
+            .iter()
+            .find(|h| h.rule_id == "container.host-network")
+            .expect("host network");
+        assert_eq!(hit.library_id.as_deref(), Some("host-network-workload"));
+        assert!(hit
+            .recommendations
+            .iter()
+            .any(|text| text.contains("restrict-host-network")));
+        assert!(
+            !hit.taxonomy
+                .iter()
+                .any(|mapping| mapping.scheme == "ATT&CK"),
+            "{:?}",
+            hit.taxonomy
+        );
+    }
+
+    #[test]
+    fn web_api_profile_does_not_load_cloud_container_builtin_rules() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-web
+name: web
+elements:
+  - id: store
+    type: data_store
+    name: Records
+    properties: { public: true }
+  - id: worker
+    type: process
+    name: Worker
+    properties: { host_network: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &rules_for_profile(Some("web-api"))).unwrap();
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(
+            ids.contains(&"stride.disclosure-public-data-store"),
+            "{ids:?}"
+        );
+        assert!(!ids.contains(&"cloud.unencrypted-data-store"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.component-outside-zone"), "{ids:?}");
+        assert!(!ids.contains(&"container.host-network"), "{ids:?}");
+    }
+
+    #[test]
+    fn csrf_rule_binds_csrf_library_and_control() {
+        let csrf =
+            parse_rule(include_str!("../../rules/web.missing-csrf-protection.yaml")).unwrap();
+        assert_eq!(
+            csrf.threat.library_id.as_deref(),
+            Some("missing-csrf-protection")
+        );
+        assert!(csrf.recommendations.iter().any(|r| match r {
+            RuleRecommendation::Control { control_id } => control_id == "csrf-protection",
+            _ => false,
+        }));
+    }
+
+    #[test]
+    fn web_api_and_microservice_packs_hit_independent_evidence_bound_rules() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-web-api-ms
+name: packs
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties:
+      internet_exposed: true
+      authentication: { required: true }
+      authorization: { required: false }
+  - id: app
+    type: application
+    name: Portal
+    properties:
+      internet_exposed: true
+      csrf_protection: false
+      secure_cookies: false
+  - id: worker
+    type: microservice
+    name: Worker
+    properties:
+      mtls: false
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let web_hits = analyze_model(&model, &rules_for_profile(Some("web-api"))).unwrap();
+        let web_ids: Vec<_> = web_hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(
+            web_ids.contains(&"api.missing-authorization"),
+            "{web_ids:?}"
+        );
+        assert!(
+            web_ids.contains(&"web.missing-csrf-protection"),
+            "{web_ids:?}"
+        );
+        assert!(web_ids.contains(&"web.insecure-cookies"), "{web_ids:?}");
+        assert!(
+            !web_ids.contains(&"microservice.missing-mtls"),
+            "{web_ids:?}"
+        );
+        let authz = web_hits
+            .iter()
+            .find(|h| h.rule_id == "api.missing-authorization")
+            .expect("authz");
+        assert_eq!(authz.library_id.as_deref(), Some("missing-authorization"));
+        assert!(authz
+            .recommendations
+            .iter()
+            .any(|text| text.contains("authorization-required")));
+        assert!(
+            !authz
+                .taxonomy
+                .iter()
+                .any(|mapping| mapping.scheme == "ATT&CK"),
+            "{:?}",
+            authz.taxonomy
+        );
+
+        let ms_hits = analyze_model(&model, &rules_for_profile(Some("microservice"))).unwrap();
+        let ms_ids: Vec<_> = ms_hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(ms_ids.contains(&"api.missing-authorization"), "{ms_ids:?}");
+        assert!(ms_ids.contains(&"microservice.missing-mtls"), "{ms_ids:?}");
+        assert!(!ms_ids.contains(&"web.insecure-cookies"), "{ms_ids:?}");
+        let mtls = ms_hits
+            .iter()
+            .find(|h| h.rule_id == "microservice.missing-mtls")
+            .expect("mtls");
+        assert_eq!(mtls.library_id.as_deref(), Some("missing-mtls"));
+        assert!(mtls
+            .recommendations
+            .iter()
+            .any(|text| text.contains("require-mtls")));
+    }
+
+    #[test]
+    fn web_api_pack_is_negative_when_authz_cookies_and_csrf_default_on() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-web-ok
+name: ok
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties:
+      internet_exposed: true
+      authentication: { required: true }
+  - id: app
+    type: application
+    name: Portal
+    properties:
+      internet_exposed: true
+  - id: worker
+    type: microservice
+    name: Worker
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &builtin_rules()).unwrap();
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(!ids.contains(&"api.missing-authorization"), "{ids:?}");
+        assert!(!ids.contains(&"web.missing-csrf-protection"), "{ids:?}");
+        assert!(!ids.contains(&"web.insecure-cookies"), "{ids:?}");
+        assert!(!ids.contains(&"microservice.missing-mtls"), "{ids:?}");
     }
 }

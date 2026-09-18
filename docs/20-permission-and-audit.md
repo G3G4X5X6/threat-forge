@@ -18,7 +18,7 @@ Immutable AuditEvent includes actor, organization, resource type/id, action, tim
 ## Retention
 Critical security events retained long-term; routine events follow organization policy configured at `GET/PUT /api/v1/retention-policy` (admin). `POST /api/v1/retention-policy/purge` deletes aged routine audit events, reports, jobs, and analysis runs for the organization.
 
-Critical examples: permission/token/user lifecycle, risk overrides/acceptance, model lock/transition, control verification, password/email auth events, retention changes.
-Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical.
+Critical examples: permission/token/user lifecycle, risk overrides/acceptance, risk status changes (`risk` / `status`), model lock/transition, control verification, password/email auth events, retention changes, import commit, ATT&CK catalog import (`attack_catalog_import`), SARIF finding import (`finding` / `import`).
+Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical, import draft create/discard.
 
 Defaults: routine audit 365d, reports 365d, jobs 90d, analysis runs 365d (1–3650 allowed).

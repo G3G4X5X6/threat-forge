@@ -18,10 +18,10 @@ use utoipa::OpenApi;
 use crate::application::{
     self, ArchitectureWrite, ChangePassword, CreateAsset, CreateComment, CreateControl,
     CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReport,
-    CreateThreatFromLibrary, EmailVerifyConfirm, LoginRequest, PasswordResetConfirm,
-    PasswordResetRequest, PatchAsset, PatchDataObject, PatchFinding, PatchModel, PatchProject,
-    PatchScenario, PatchThreat, ReviewAction, RiskOverride, RiskTreat, SetupRequest,
-    UploadEvidenceMeta, VerifyControl,
+    CreateThreatFromLibrary, EmailVerifyConfirm, ImportSarif, LinkControlThreat, LoginRequest,
+    PasswordResetConfirm, PasswordResetRequest, PatchAsset, PatchControl, PatchDataObject,
+    PatchFinding, PatchModel, PatchProject, PatchRiskStatus, PatchScenario, PatchThreat,
+    ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
 };
 use crate::domain::{AuthUser, Permission, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -46,6 +46,13 @@ const SESSION_COOKIE: &str = "tm_session";
         list_candidates,
         list_candidates_inbox,
         accept_candidate,
+        patch_candidate,
+        bulk_review_candidates,
+        put_analysis_policy,
+        import_model,
+        get_import_draft,
+        commit_import_draft,
+        discard_import_draft,
         dashboard,
         list_tokens,
         create_token,
@@ -58,6 +65,16 @@ const SESSION_COOKIE: &str = "tm_session";
         list_roles,
         list_risk_models,
         get_diagram,
+        get_attack_catalog,
+        put_attack_catalog,
+        attack_coverage,
+        attack_navigator,
+        import_sarif_findings,
+        patch_risk_status,
+        list_risk_treatments,
+        patch_control,
+        list_control_threats,
+        link_control_threat,
         openapi,
         job_events
     ),
@@ -107,6 +124,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/threat-models/{id}/validate", post(validate_model))
         .route("/threat-models/{id}/analyze", post(analyze_model))
+        .route(
+            "/threat-models/{id}/analysis-policy",
+            axum::routing::put(put_analysis_policy),
+        )
         .route("/threat-models/{id}/analysis-runs", get(list_runs))
         .route("/threat-models/{id}/candidates", get(list_candidates))
         .route(
@@ -214,6 +235,16 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/export", get(export_model))
         .route("/threat-models/{id}/diagram", get(get_diagram))
         .route("/threat-models/{id}/import", post(import_model))
+        .route(
+            "/threat-models/{id}/import-draft",
+            get(get_import_draft).delete(discard_import_draft),
+        )
+        .route(
+            "/threat-models/{id}/import-draft/commit",
+            post(commit_import_draft),
+        )
+        .route("/candidates/bulk", post(bulk_review_candidates))
+        .route("/candidates/{id}", axum::routing::patch(patch_candidate))
         .route("/candidates/{id}/accept", post(accept_candidate))
         .route("/candidates/{id}/reject", post(reject_candidate))
         .route("/candidates/{id}/suppress", post(suppress_candidate))
@@ -227,14 +258,48 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/risks/{id}/override", post(override_risk))
         .route("/risks/{id}/treat", post(treat_risk))
+        .route(
+            "/risks/{id}/status",
+            axum::routing::patch(patch_risk_status),
+        )
+        .route("/risks/{id}/treatments", get(list_risk_treatments))
         .route("/controls/{id}/verify", post(verify_control))
+        .route("/controls/{id}", axum::routing::patch(patch_control))
+        .route(
+            "/controls/{id}/threats",
+            get(list_control_threats).post(link_control_threat),
+        )
         .route("/analysis-runs/{id}", get(get_run))
         .route("/analysis-runs/{id}/events", get(analysis_events))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/events", get(job_events))
         .route("/reports/{id}", get(get_report));
 
-    api = api.layer(RequestBodyLimitLayer::new(2 * 1024 * 1024));
+    let attack_catalog = Router::new()
+        .route(
+            "/attack-catalog",
+            get(get_attack_catalog).post(put_attack_catalog),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(64 * 1024 * 1024));
+
+    let sarif_import = Router::new()
+        .route(
+            "/threat-models/{id}/findings/import",
+            post(import_sarif_findings),
+        )
+        .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024))
+        .layer(RequestBodyLimitLayer::new(8 * 1024 * 1024));
+
+    api = api
+        .route("/threat-models/{id}/attack-coverage", get(attack_coverage))
+        .route(
+            "/threat-models/{id}/attack-navigator",
+            get(attack_navigator),
+        )
+        .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
+        .merge(attack_catalog)
+        .merge(sarif_import);
 
     let mut app = Router::new()
         .nest("/api/v1", api)
@@ -602,8 +667,20 @@ async fn put_architecture(
     Path(id): Path<String>,
     Json(body): Json<ArchitectureWrite>,
 ) -> AppResult<Json<serde_json::Value>> {
+    let architecture = application::put_architecture(&state.pool, &ctx, &id, body).await?;
+    application::maybe_policy_analysis(&state, &ctx, &id, "save").await?;
+    Ok(Json(serde_json::to_value(architecture)?))
+}
+
+#[utoipa::path(put, path = "/api/v1/threat-models/{id}/analysis-policy")]
+async fn put_analysis_policy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<crate::domain::AnalysisPolicy>,
+) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::put_architecture(&state.pool, &ctx, &id, body).await?,
+        application::put_analysis_policy(&state, &ctx, &id, body).await?,
     )?))
 }
 
@@ -750,6 +827,18 @@ async fn list_findings(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::list_findings(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/findings/import")]
+async fn import_sarif_findings(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<ImportSarif>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::import_sarif_findings(&state.pool, &ctx, &id, body).await?,
     )?))
 }
 
@@ -1072,6 +1161,7 @@ struct ImportBody {
     content: String,
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/import")]
 async fn import_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1079,8 +1169,40 @@ async fn import_model(
     Json(body): Json<ImportBody>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::import_model(&state.pool, &ctx, &id, &body.content).await?,
+        application::create_import_draft(&state.pool, &ctx, &id, &body.content).await?,
     )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/import-draft")]
+async fn get_import_draft(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_import_draft(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/import-draft/commit")]
+async fn commit_import_draft(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::commit_import_draft(&state, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/threat-models/{id}/import-draft")]
+async fn discard_import_draft(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::discard_import_draft(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(post, path = "/api/v1/candidates/{id}/accept")]
@@ -1093,6 +1215,28 @@ async fn accept_candidate(
     Ok(Json(serde_json::to_value(
         application::review_candidate(&state.pool, &ctx, &id, "accept", body).await?,
     )?))
+}
+
+#[utoipa::path(patch, path = "/api/v1/candidates/{id}")]
+async fn patch_candidate(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<crate::application::PatchCandidate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_candidate(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/candidates/bulk")]
+async fn bulk_review_candidates(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<crate::application::BulkReview>,
+) -> AppResult<Json<serde_json::Value>> {
+    let updated = application::review_candidates_bulk(&state.pool, &ctx, body).await?;
+    Ok(Json(serde_json::json!({"updated": updated})))
 }
 
 async fn reject_candidate(
@@ -1139,6 +1283,29 @@ async fn treat_risk(
     )?))
 }
 
+#[utoipa::path(patch, path = "/api/v1/risks/{id}/status")]
+async fn patch_risk_status(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchRiskStatus>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_risk_status(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/risks/{id}/treatments")]
+async fn list_risk_treatments(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_risk_treatments(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
 async fn verify_control(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1147,6 +1314,41 @@ async fn verify_control(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::verify_control(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(patch, path = "/api/v1/controls/{id}")]
+async fn patch_control(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchControl>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_control(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/controls/{id}/threats")]
+async fn list_control_threats(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_control_threats(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/controls/{id}/threats")]
+async fn link_control_threat(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<LinkControlThreat>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::link_control_threat(&state.pool, &ctx, &id, body).await?,
     )?))
 }
 
@@ -1444,6 +1646,49 @@ async fn list_taxonomy(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/attack-catalog")]
+async fn get_attack_catalog(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::get_attack_catalog(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/attack-catalog")]
+async fn put_attack_catalog(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<serde_json::Value>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::put_attack_catalog(&state.pool, &ctx, &body.to_string()).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/attack-coverage")]
+async fn attack_coverage(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::attack_coverage(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/attack-navigator")]
+async fn attack_navigator(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::attack_navigator(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
 async fn create_taxonomy_item(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1667,9 +1912,11 @@ async fn transition_model(
     Path(id): Path<String>,
     Json(body): Json<application::v1::TransitionModel>,
 ) -> AppResult<Json<serde_json::Value>> {
-    Ok(Json(serde_json::to_value(
-        application::v1::transition_model(&state.pool, &ctx, &id, body).await?,
-    )?))
+    let model = application::v1::transition_model(&state.pool, &ctx, &id, body).await?;
+    if model.status == "published" {
+        application::maybe_policy_analysis(&state, &ctx, &id, "publish").await?;
+    }
+    Ok(Json(serde_json::to_value(model)?))
 }
 
 #[utoipa::path(get, path = "/api/v1/threat-models/{id}/remediation")]

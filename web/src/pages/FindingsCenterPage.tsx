@@ -36,7 +36,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
     return (findings.data ?? []).filter((row) => {
       if (statusFilter !== "all" && String(row.status) !== statusFilter) return false;
       if (!q) return true;
-      return [row.title, row.project_name, row.model_name, row.severity, row.status]
+      return [row.title, row.project_name, row.model_name, row.severity, row.status, row.source]
         .map((v) => String(v ?? "").toLowerCase())
         .some((v) => v.includes(q));
     });
@@ -160,6 +160,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                   <th>Finding</th>
                   <th>Severity</th>
                   <th>Status</th>
+                  <th>Source</th>
                   <th>Project</th>
                   <th>Model</th>
                   <th>Remediation</th>
@@ -170,7 +171,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
               <tbody>
                 {visibleFindings.length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="muted">
+                    <td colSpan={9} className="muted">
                       No findings match this filter.
                     </td>
                   </tr>
@@ -197,6 +198,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                           <option value="closed">closed</option>
                         </select>
                       </td>
+                      <td>{prettyStatus(String(row.source ?? ""))}</td>
                       <td>{String(row.project_name)}</td>
                       <td>
                         <Link className="model-name-link" to={`/models/${row.model_id}?tab=findings`}>
