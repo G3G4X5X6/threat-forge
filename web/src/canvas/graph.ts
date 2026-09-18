@@ -894,9 +894,9 @@ const STRIDE_PROMPTS: Record<string, string> = {
   spoofing: "Who can pretend to be this caller? Check authentication on inbound flows.",
   tampering: "What can an inbound caller rewrite? Check stores and mass assignment.",
   repudiation: "Would you know who did this? Check audit logging.",
-  "information-disclosure": "What leaves this trust zone in cleartext? Check encryption on crossing flows.",
+  "information-disclosure": "What leaves this trust zone in cleartext? Check encryption on crossing flows and whether the store is a public store.",
   "denial-of-service": "What happens if this entry is flooded? Check rate limiting.",
-  "elevation-of-privilege": "What extra authority does this workload have? Check privileged containers.",
+  "elevation-of-privilege": "What extra authority does this workload have? Check the privileged flag.",
 };
 
 export function stridePrompt(categoryId: string): string {

@@ -700,6 +700,9 @@ describe("canvas architecture projection", () => {
     expect(nextStrideStep("api", walk)?.id).toBe("db");
     expect(nextStrideStep("db", walk)?.id).toBe("api");
     expect(stridePrompt("tampering")).toMatch(/store|rewrite/i);
+    expect(stridePrompt("elevation-of-privilege")).not.toMatch(/container/i);
+    expect(stridePrompt("elevation-of-privilege")).toMatch(/privileged/i);
+    expect(stridePrompt("information-disclosure")).toMatch(/public store/i);
   });
 
   it("nests a cluster inside the smallest VPC that can hold it", () => {
