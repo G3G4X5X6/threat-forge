@@ -28,3 +28,5 @@ data/
 .vscode/
 .DS_Store
 /.superpowers
+.worktrees/
+/docs/superpowers
