@@ -1,4 +1,4 @@
-id: cloud.public-data-store
+id: stride.disclosure-public-data-store
 version: 1.0.0
 name: Publicly Exposed Data Store
 scope:
@@ -17,4 +17,4 @@ evidence:
   template: "{{element.name}} is marked public and can be reached without a trust boundary control."
 recommendations:
   - control_id: private-data-store
-tags: [cloud, storage]
+tags: [stride, disclosure]

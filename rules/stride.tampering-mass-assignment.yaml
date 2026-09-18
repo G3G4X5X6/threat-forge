@@ -1,4 +1,4 @@
-id: api.mass-assignment
+id: stride.tampering-mass-assignment
 version: 1.0.0
 name: Mass Assignment on API Surface
 scope:
@@ -17,4 +17,4 @@ evidence:
   template: "{{element.name}} accepts unbound object graphs from internet callers."
 recommendations:
   - control_id: allowlist-mass-assignment
-tags: [api, mass-assignment]
+tags: [stride, tampering]

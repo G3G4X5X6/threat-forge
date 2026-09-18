@@ -1,6 +1,6 @@
-id: container.privileged-workload
+id: stride.elevation-privileged-workload
 version: 1.0.0
-name: Privileged Container Workload
+name: Privileged Workload
 scope:
   primary: microservice
 match:
@@ -16,4 +16,4 @@ evidence:
   template: "{{element.name}} runs as a privileged workload."
 recommendations:
   - control_id: non-privileged-workload
-tags: [container, kubernetes]
+tags: [stride, elevation]

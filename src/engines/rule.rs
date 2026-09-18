@@ -110,9 +110,9 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/stride.dos-missing-rate-limit.yaml"),
         include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
         include_str!("../../rules/web.missing-csrf-protection.yaml"),
-        include_str!("../../rules/cloud.public-data-store.yaml"),
-        include_str!("../../rules/container.privileged-workload.yaml"),
-        include_str!("../../rules/api.mass-assignment.yaml"),
+        include_str!("../../rules/stride.tampering-mass-assignment.yaml"),
+        include_str!("../../rules/stride.disclosure-public-data-store.yaml"),
+        include_str!("../../rules/stride.elevation-privileged-workload.yaml"),
     ];
     FILES
         .iter()
@@ -392,11 +392,198 @@ boundaries: []
 "#;
         let model = CanonicalModel::from_yaml(yaml).unwrap();
         let rule = parse_rule(include_str!(
-            "../../rules/container.privileged-workload.yaml"
+            "../../rules/stride.elevation-privileged-workload.yaml"
         ))
         .unwrap();
         let hits = analyze_model(&model, &[rule]).unwrap();
         assert_eq!(hits.len(), 1);
+    }
+
+    #[test]
+    fn public_store_is_information_disclosure() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: store
+    type: data_store
+    name: Records
+    properties: { public: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.disclosure-public-data-store.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "information-disclosure");
+        assert_eq!(hits[0].library_id.as_deref(), Some("public-data-store"));
+        assert!(hits[0].recommendations.iter().any(|t| t.contains("private-data-store")));
+    }
+
+    #[test]
+    fn private_store_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: store
+    type: data_store
+    name: Records
+    properties: { public: false }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.disclosure-public-data-store.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn privileged_process_is_elevation() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: proc
+    type: process
+    name: Worker
+    properties: { privileged: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.elevation-privileged-workload.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "elevation-of-privilege");
+        assert_eq!(hits[0].library_id.as_deref(), Some("privileged-workload"));
+        assert!(hits[0]
+            .recommendations
+            .iter()
+            .any(|t| t.contains("non-privileged-workload")));
+    }
+
+    #[test]
+    fn unprivileged_process_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: proc
+    type: process
+    name: Worker
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.elevation-privileged-workload.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn internet_mass_assignment_is_tampering() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: proc
+    type: process
+    name: API
+    properties: { internet_exposed: true, mass_assignment: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.tampering-mass-assignment.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].explanation["stride"], "tampering");
+        assert_eq!(hits[0].library_id.as_deref(), Some("mass-assignment"));
+        assert!(hits[0]
+            .recommendations
+            .iter()
+            .any(|t| t.contains("allowlist-mass-assignment")));
+    }
+
+    #[test]
+    fn mass_assignment_without_internet_is_negative() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: sdl
+elements:
+  - id: proc
+    type: process
+    name: API
+    properties: { mass_assignment: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.tampering-mass-assignment.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&model, &[rule]).unwrap();
+        assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn web_api_profile_does_not_double_count_stride_tie_library_ids() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: web
+elements:
+  - id: proc
+    type: process
+    name: API
+    properties: { internet_exposed: true, mass_assignment: true, privileged: true }
+  - id: store
+    type: data_store
+    name: Records
+    properties: { public: true }
+flows: []
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &rules_for_profile(Some("web-api"))).unwrap();
+        let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+        for hit in &hits {
+            if let Some(id) = hit.library_id.as_deref() {
+                *counts.entry(id).or_default() += 1;
+            }
+        }
+        assert_eq!(counts.get("mass-assignment").copied(), Some(1), "{counts:?}");
+        assert_eq!(counts.get("public-data-store").copied(), Some(1), "{counts:?}");
+        assert_eq!(counts.get("privileged-workload").copied(), Some(1), "{counts:?}");
+        let ids: Vec<_> = hits.iter().map(|h| h.rule_id.as_str()).collect();
+        assert!(!ids.contains(&"api.mass-assignment"), "{ids:?}");
+        assert!(!ids.contains(&"cloud.public-data-store"), "{ids:?}");
+        assert!(!ids.contains(&"container.privileged-workload"), "{ids:?}");
     }
 
     #[test]
@@ -641,7 +828,10 @@ boundaries: []
 
     #[test]
     fn tie_rules_bind_matching_library_and_controls() {
-        let public = parse_rule(include_str!("../../rules/cloud.public-data-store.yaml")).unwrap();
+        let public = parse_rule(include_str!(
+            "../../rules/stride.disclosure-public-data-store.yaml"
+        ))
+        .unwrap();
         assert_eq!(
             public.threat.library_id.as_deref(),
             Some("public-data-store")
@@ -656,7 +846,7 @@ boundaries: []
         }));
 
         let privileged = parse_rule(include_str!(
-            "../../rules/container.privileged-workload.yaml"
+            "../../rules/stride.elevation-privileged-workload.yaml"
         ))
         .unwrap();
         assert_eq!(
@@ -672,7 +862,10 @@ boundaries: []
             _ => false,
         }));
 
-        let mass = parse_rule(include_str!("../../rules/api.mass-assignment.yaml")).unwrap();
+        let mass = parse_rule(include_str!(
+            "../../rules/stride.tampering-mass-assignment.yaml"
+        ))
+        .unwrap();
         assert_eq!(mass.threat.library_id.as_deref(), Some("mass-assignment"));
         assert_eq!(mass.threat.stride.as_deref(), Some("tampering"));
         assert!(mass.recommendations.iter().any(|r| match r {
@@ -694,7 +887,12 @@ boundaries: []
         assert!(sdl.contains(&"core.trust-boundary-crossing-unencrypted".into()));
         assert!(sdl.contains(&"stride.spoofing-unauthenticated-entry".into()));
         assert!(!sdl.contains(&"web.missing-csrf-protection".into()));
+        assert!(sdl.contains(&"stride.tampering-mass-assignment".into()));
+        assert!(sdl.contains(&"stride.disclosure-public-data-store".into()));
+        assert!(sdl.contains(&"stride.elevation-privileged-workload".into()));
         assert!(!sdl.contains(&"cloud.public-data-store".into()));
+        assert!(!sdl.contains(&"api.mass-assignment".into()));
+        assert!(!sdl.contains(&"container.privileged-workload".into()));
         assert!(!sdl.contains(&"stride.spoofing-unauthenticated-mesh".into()));
         assert!(!sdl.contains(&"api.missing-authentication".into()));
 
@@ -702,22 +900,24 @@ boundaries: []
         assert!(web.contains(&"api.missing-authentication".into()));
         assert!(web.contains(&"web.missing-csrf-protection".into()));
         assert!(web.contains(&"stride.spoofing-unauthenticated-entry".into()));
-        assert!(!web.contains(&"cloud.public-data-store".into()));
+        assert!(web.contains(&"stride.disclosure-public-data-store".into()));
+        assert!(web.contains(&"stride.elevation-privileged-workload".into()));
         assert!(!web.contains(&"stride.spoofing-unauthenticated-mesh".into()));
 
         let cloud = rule_ids(Some("cloud"));
-        assert!(cloud.contains(&"cloud.public-data-store".into()));
-        assert!(cloud.contains(&"container.privileged-workload".into()));
+        assert!(cloud.contains(&"stride.disclosure-public-data-store".into()));
+        assert!(cloud.contains(&"stride.elevation-privileged-workload".into()));
+        assert!(cloud.contains(&"stride.tampering-mass-assignment".into()));
         assert!(cloud.contains(&"core.unencrypted-data-flow".into()));
         assert!(!cloud.contains(&"web.missing-csrf-protection".into()));
         assert!(!cloud.contains(&"stride.spoofing-unauthenticated-mesh".into()));
 
         let services = rule_ids(Some("microservice"));
         assert!(services.contains(&"stride.spoofing-unauthenticated-mesh".into()));
-        assert!(services.contains(&"container.privileged-workload".into()));
+        assert!(services.contains(&"stride.elevation-privileged-workload".into()));
+        assert!(services.contains(&"stride.disclosure-public-data-store".into()));
         assert!(services.contains(&"api.missing-authentication".into()));
         assert!(!services.contains(&"web.missing-csrf-protection".into()));
-        assert!(!services.contains(&"cloud.public-data-store".into()));
     }
 
     #[test]
@@ -725,7 +925,9 @@ boundaries: []
         let all = rule_ids(None);
         assert_eq!(all.len(), builtin_rules().len());
         assert!(all.contains(&"web.missing-csrf-protection".into()));
-        assert!(all.contains(&"cloud.public-data-store".into()));
+        assert!(all.contains(&"stride.disclosure-public-data-store".into()));
+        assert!(all.contains(&"stride.elevation-privileged-workload".into()));
+        assert!(all.contains(&"stride.tampering-mass-assignment".into()));
         assert!(all.contains(&"stride.spoofing-unauthenticated-mesh".into()));
     }
 
@@ -775,11 +977,11 @@ boundaries: []
         let cloud_hits = analyze_model(&cloud, &rules_for_profile(Some("cloud"))).unwrap();
         let cloud_ids: Vec<_> = cloud_hits.iter().map(|h| h.rule_id.as_str()).collect();
         assert!(
-            cloud_ids.contains(&"cloud.public-data-store"),
+            cloud_ids.contains(&"stride.disclosure-public-data-store"),
             "{cloud_ids:?}"
         );
         assert!(
-            cloud_ids.contains(&"container.privileged-workload"),
+            cloud_ids.contains(&"stride.elevation-privileged-workload"),
             "{cloud_ids:?}"
         );
         assert!(
@@ -828,7 +1030,7 @@ boundaries: []
             "{mesh_ids:?}"
         );
         assert!(
-            !mesh_ids.contains(&"cloud.public-data-store"),
+            !mesh_ids.contains(&"stride.disclosure-public-data-store"),
             "{mesh_ids:?}"
         );
         assert!(
