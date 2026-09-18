@@ -1,3 +1,4 @@
+pub mod diagram;
 pub mod expr;
 pub mod report;
 pub mod risk;

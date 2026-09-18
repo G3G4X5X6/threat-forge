@@ -3455,6 +3455,37 @@ pub async fn export_model(
     }
 }
 
+pub async fn export_diagram(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    format: &str,
+) -> AppResult<(String, &'static str, Vec<u8>)> {
+    let model = canonical_for_model(pool, ctx, model_id).await?;
+    match format {
+        "png" => {
+            let svg = engines::diagram::render_svg(&model);
+            let png = engines::diagram::render_png(&svg)?;
+            Ok((
+                engines::diagram::filename(&model.name, "png"),
+                "image/png",
+                png,
+            ))
+        }
+        "svg" | "" => {
+            let svg = engines::diagram::render_svg(&model);
+            Ok((
+                engines::diagram::filename(&model.name, "svg"),
+                "image/svg+xml",
+                svg.into_bytes(),
+            ))
+        }
+        other => Err(AppError::Validation(format!(
+            "unsupported diagram format: {other}"
+        ))),
+    }
+}
+
 pub async fn import_model(
     pool: &SqlitePool,
     ctx: &TenantCtx,

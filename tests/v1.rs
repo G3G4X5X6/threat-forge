@@ -1,5 +1,5 @@
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{header, HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tempfile::TempDir;
@@ -66,6 +66,24 @@ impl TestApp {
         let bytes = response.into_body().collect().await.unwrap().to_bytes();
         let json = serde_json::from_slice(&bytes).unwrap_or(json!({}));
         (status, json)
+    }
+
+    async fn bytes(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+    ) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut builder = Request::builder().method(method).uri(path);
+        if let Some(token) = token {
+            builder = builder.header("authorization", format!("Bearer {token}"));
+        }
+        let req = builder.body(Body::empty()).unwrap();
+        let response = self.router.clone().oneshot(req).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, bytes.to_vec())
     }
 
     async fn multipart(
@@ -2029,6 +2047,138 @@ async fn reports_can_be_generated_as_html() {
     assert!(report.contains("<!DOCTYPE html>"), "{report}");
     assert!(report.contains("Executive Security Report"), "{report}");
     assert!(report.contains("Security Posture"), "{report}");
+}
+
+#[tokio::test]
+async fn architecture_diagram_can_be_downloaded_as_svg_and_png() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Diagram Project", "description": null})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Checkout API", "environment": "production"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (status, body) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "api", "type": "process", "name": "API Service", "position": {"x": 40, "y": 40}}
+                ],
+                "flows": [],
+                "boundaries": []
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, headers, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diagram"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/svg+xml")
+    );
+    let svg = String::from_utf8(bytes).unwrap();
+    assert!(svg.contains("<svg"), "{svg}");
+    assert!(svg.contains("API Service"), "{svg}");
+
+    let (status, headers, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diagram?format=png"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+        Some("image/png")
+    );
+    assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+    let (status, err) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diagram?format=gif"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{err}");
+}
+
+#[tokio::test]
+async fn html_report_embeds_diagram_and_markdown_does_not() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Report Diagram", "description": null})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Report Model", "environment": "production"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (status, html) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "html"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{html}");
+    let body = html["body"].as_str().unwrap();
+    assert!(body.contains("<svg"), "{body}");
+
+    let (status, md) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{md}");
+    let body = md["body"].as_str().unwrap();
+    assert!(!body.contains("<svg"), "{body}");
 }
 
 #[tokio::test]

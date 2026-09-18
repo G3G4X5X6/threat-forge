@@ -56,6 +56,7 @@ const SESSION_COOKIE: &str = "tm_session";
         list_remediation,
         list_roles,
         list_risk_models,
+        get_diagram,
         openapi,
         job_events
     ),
@@ -209,6 +210,7 @@ pub fn router(state: AppState) -> Router {
         .route("/snapshots/{id}/restore", post(restore_snapshot))
         .route("/remediation/{id}", axum::routing::patch(patch_remediation))
         .route("/threat-models/{id}/export", get(export_model))
+        .route("/threat-models/{id}/diagram", get(get_diagram))
         .route("/threat-models/{id}/import", post(import_model))
         .route("/candidates/{id}/accept", post(accept_candidate))
         .route("/candidates/{id}/reject", post(reject_candidate))
@@ -1027,6 +1029,30 @@ async fn export_model(
         "application/json"
     };
     Ok(([(header::CONTENT_TYPE, ctype)], body))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/diagram")]
+async fn get_diagram(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<ExportQuery>,
+) -> AppResult<Response> {
+    let format = q.format.unwrap_or_else(|| "svg".into());
+    let (filename, content_type, bytes) =
+        application::export_diagram(&state.pool, &ctx, &id, &format).await?;
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_str(content_type)
+            .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+    );
+    let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', "_"));
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
 }
 
 #[derive(Deserialize)]

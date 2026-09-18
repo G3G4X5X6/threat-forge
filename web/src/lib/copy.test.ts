@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -19,6 +19,27 @@ describe("downloadText", () => {
     expect(create).toHaveBeenCalled();
     expect(click).toHaveBeenCalled();
     expect(revoke).toHaveBeenCalledWith("blob:test");
+    vi.restoreAllMocks();
+  });
+
+  it("downloads a blob with the given filename", () => {
+    const click = vi.fn();
+    const revoke = vi.fn();
+    const create = vi.fn(() => "blob:diagram");
+    vi.stubGlobal("URL", { createObjectURL: create, revokeObjectURL: revoke });
+    const originalCreate = document.createElement.bind(document);
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = originalCreate(tag);
+      if (tag === "a") {
+        Object.defineProperty(el, "click", { value: click });
+      }
+      return el;
+    });
+    const blob = new Blob(["<svg/>"], { type: "image/svg+xml" });
+    downloadBlob("checkout-api.svg", blob);
+    expect(create).toHaveBeenCalledWith(blob);
+    expect(click).toHaveBeenCalled();
+    expect(revoke).toHaveBeenCalledWith("blob:diagram");
     vi.restoreAllMocks();
   });
 });

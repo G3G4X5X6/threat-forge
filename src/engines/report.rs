@@ -97,6 +97,11 @@ pub fn render_technical(
     let tmpl = env
         .get_template(template_name)
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    let diagram = if format == ReportFormat::Html {
+        crate::engines::diagram::render_svg(model)
+    } else {
+        String::new()
+    };
     tmpl.render(context! {
         model => context! { name => model.name, id => model.id },
         revision => context! { id => "current" },
@@ -110,6 +115,7 @@ pub fn render_technical(
             elements => architecture_elements(model, format),
             flows => architecture_flows(model, format),
             boundaries => architecture_boundaries(model, format),
+            diagram => diagram,
         },
         threats => item_list(
             threats.iter().map(|t| format!("[{}] {} ({})", t.severity, t.title, t.status)),
@@ -165,6 +171,11 @@ pub fn render_executive(
     let tmpl = env
         .get_template(template_name)
         .map_err(|e| AppError::Internal(e.to_string()))?;
+    let diagram = if format == ReportFormat::Html {
+        crate::engines::diagram::render_svg(model)
+    } else {
+        String::new()
+    };
     tmpl.render(context! {
         posture => if open_high == 0 { "Acceptable pending remaining treatments" } else { "Elevated — high risks remain open" },
         risk_overview => format!("{} risks, {} open high/critical", risks.len(), open_high),
@@ -182,6 +193,7 @@ pub fn render_executive(
             analysis_id.unwrap_or("n/a"),
             rule_pack_version
         ),
+        architecture => context! { diagram => diagram },
     })
     .map_err(|e| AppError::Internal(e.to_string()))
 }
@@ -538,5 +550,49 @@ boundaries:
         );
         assert!(body.contains("Edge Zone"), "{body}");
         assert!(body.contains("@media print"), "{body}");
+        assert!(body.contains("<svg"), "{body}");
+        assert!(
+            body.contains("No architecture to draw.") || body.contains("<rect"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn technical_markdown_does_not_inline_svg() {
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[finding()],
+            &[],
+            &[remediation()],
+            None,
+            "core@1.0.0",
+            ReportFormat::Markdown,
+            None,
+        )
+        .unwrap();
+        assert!(!body.contains("<svg"), "{body}");
+        assert!(body.contains("Internet User"), "{body}");
+    }
+
+    #[test]
+    fn executive_html_embeds_architecture_svg() {
+        let body = render_executive(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[],
+            &[],
+            None,
+            "core@1.0.0",
+            ReportFormat::Html,
+            None,
+        )
+        .unwrap();
+        assert!(body.contains("<svg"), "{body}");
+        assert!(body.contains("Architecture"), "{body}");
     }
 }

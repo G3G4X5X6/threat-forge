@@ -381,6 +381,29 @@ export const client = {
     api<Architecture>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
   exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
     apiText(`/threat-models/${id}/export?format=${format}`),
+  downloadDiagram: async (id: string, format: "svg" | "png" = "svg") => {
+    const headers = new Headers();
+    const t = token();
+    if (t) headers.set("authorization", `Bearer ${t}`);
+    const res = await fetch(`/api/v1/threat-models/${id}/diagram?format=${format}`, {
+      headers,
+      credentials: "include",
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let message = res.statusText;
+      try {
+        message = JSON.parse(text)?.error?.message ?? message;
+      } catch {
+        /* keep */
+      }
+      throw new ApiError(res.status, "ERROR", message);
+    }
+    const blob = await res.blob();
+    const disposition = res.headers.get("content-disposition") ?? "";
+    const match = /filename="([^"]+)"/.exec(disposition);
+    return { blob, filename: match?.[1] ?? `architecture.${format}` };
+  },
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),

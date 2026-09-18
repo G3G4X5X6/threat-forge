@@ -21,4 +21,4 @@ Report Request → Structured Report Model → Template Engine → Markdown or H
 Built-in templates ship in `templates/report-*.md|html`. Organizations can override any kind/format pair via `GET/PUT/DELETE /api/v1/report-templates`. Rendering stays MiniJinja and independent from domain object structs. Invalid template syntax is rejected on save.
 
 ## Outputs
-Markdown and HTML are generated in-process. HTML includes architecture inventories (elements, flows, boundaries) and print CSS for browser print-to-PDF. Native PDF rendering remains deferred.
+Markdown and HTML are generated in-process. HTML includes an inline architecture SVG (same renderer as diagram download), architecture inventories (elements, flows, boundaries) and print CSS for browser print-to-PDF. Markdown keeps the text inventory only. Native PDF rendering remains deferred.

@@ -17,7 +17,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, CONTROL_VERIFY_RESULTS, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, assetElementIds } from "../lib/copy";
 import { useUi, type WorkspaceTab } from "../store";
 
 function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
@@ -135,6 +135,14 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const downloadDiagram = useMutation({
+    mutationFn: (format: "svg" | "png") => client.downloadDiagram(modelId, format),
+    onSuccess: ({ blob, filename }) => {
+      downloadBlob(filename, blob);
+      toast(`Downloaded ${filename}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const importFile = useMutation({
     mutationFn: (content: string) => client.importModel(modelId, content),
     onSuccess: () => {
@@ -191,6 +199,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
   const exportRun = exportYaml.mutate;
+  const diagramRun = downloadDiagram.mutate;
   const lockRun = lock.mutate;
   const templateList = templates.data ?? [];
   const applyTemplateRun = applyTemplate.mutate;
@@ -200,6 +209,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
       { id: "validate", label: "Validate this model", run: () => validateRun() },
       { id: "export", label: "Export architecture as YAML", run: () => exportRun() },
+      { id: "diagram-svg", label: "Download diagram SVG", run: () => diagramRun("svg") },
+      { id: "diagram-png", label: "Download diagram PNG", run: () => diagramRun("png") },
       { id: "import", label: "Import architecture from file", run: pickImportFile },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
       ...list.map((t) => ({
@@ -214,7 +225,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, applyTemplateRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templates.data, validateRun]);
+  }, [analyzeRun, applyTemplateRun, diagramRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templates.data, validateRun]);
 
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>

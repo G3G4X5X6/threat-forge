@@ -17,7 +17,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Libraries
 - Rule Packs
 - Analysis Runs
-- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, print CSS for PDF). Administration can override organization report templates; native PDF remains deferred.
+- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory, **inline architecture SVG**, print CSS for PDF). Administration can override organization report templates; native PDF remains deferred.
 - Administration includes a Rule Packs catalog (filterable published versions), Rule Versions (draft + publish), a Taxonomy catalog (STRIDE/CWE/CAPEC/OWASP/NIST/ISO + Custom), Control Packs, report template overrides, and plugin capability listing.
 - Audit
 - Activity (`/models/:id` Activity tab) posts and lists model comments and merges model-scoped audit events for collaboration without real-time co-editing.
@@ -59,9 +59,9 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Minimap for orientation on larger diagrams.
 - Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete. Mod+Z / Mod+Y undo and redo the last architecture persist in this canvas session. Mod+C copies the selection; Mod+V pastes a clone offset by one grid cell. Bare C/V stay Connect/Select.
 - Right-click empty sheet opens a context menu: add the shared Text stamp, current-kit stamps, or zones at the snapped cursor (top-left), or Delete selection / Arrange / Next STRIDE. Add and Delete are disabled while locked; Arrange and Next STRIDE remain available.
-- Command Palette lists Undo, Redo, and Paste for the open canvas (same rules as the shortcuts).
+- Command Palette lists Undo, Redo, and Paste for the open canvas (same rules as the shortcuts). Workspace commands include Download diagram SVG and Download diagram PNG.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
-- Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions.
+- Workspace Export downloads the canonical architecture as YAML; Import replaces architecture from a YAML/JSON file (disabled while locked). Command Palette mirrors both actions and adds diagram SVG/PNG download (`GET /threat-models/{id}/diagram`). Locked models can still download the diagram.
 - Evidence tab lists model evidence and creates note/URL/file citations optionally linked to a threat or control. File uploads use local attachment storage (`storage_ref`) with download. Inspectors can still add notes on a selected record.
 - Projects page can manage project membership role overrides (grant/revoke) so organization-scoped roles can be elevated only within a project.
 - Assets and Data object rows can be removed from the inventory (tenant-scoped delete).
