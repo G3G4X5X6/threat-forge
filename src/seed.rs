@@ -282,12 +282,14 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "missing-authentication",
             "Missing Authentication",
+            "Missing Authentication",
             "high",
             "spoofing",
             r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A07:2021"}]"#,
         ),
         (
             "missing-encryption",
+            "Missing Encryption in Transit",
             "Missing Encryption in Transit",
             "medium",
             "information-disclosure",
@@ -296,12 +298,14 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "spoofing-entry",
             "Spoofing at System Entry",
+            "Spoofing at System Entry",
             "high",
             "spoofing",
             r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-287"},{"scheme":"CAPEC","key":"CAPEC-151"}]"#,
         ),
         (
             "boundary-crossing-unencrypted",
+            "Unencrypted Trust Boundary Crossing",
             "Unencrypted Trust Boundary Crossing",
             "high",
             "information-disclosure",
@@ -310,6 +314,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "missing-csrf-protection",
             "Missing CSRF Protection",
+            "Missing CSRF Protection",
             "medium",
             "tampering",
             r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-352"},{"scheme":"CAPEC","key":"CAPEC-62"}]"#,
@@ -317,19 +322,22 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "public-data-store",
             "Public Data Store",
+            "Public Data Store",
             "high",
             "information-disclosure",
             r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
         (
             "privileged-workload",
-            "Privileged Container Workload",
+            "Privileged Workload",
+            "Process or workload running with extra authority.",
             "high",
             "elevation-of-privilege",
             r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-250"},{"scheme":"CAPEC","key":"CAPEC-233"}]"#,
         ),
         (
             "mass-assignment",
+            "Mass Assignment",
             "Mass Assignment",
             "medium",
             "tampering",
@@ -338,6 +346,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "missing-audit",
             "Missing Audit Logging",
+            "Missing Audit Logging",
             "medium",
             "repudiation",
             r#"[{"scheme":"STRIDE","key":"repudiation"},{"scheme":"CWE","key":"CWE-778"}]"#,
@@ -345,12 +354,13 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "missing-rate-limit",
             "Missing Rate Limiting",
+            "Missing Rate Limiting",
             "medium",
             "denial-of-service",
             r#"[{"scheme":"STRIDE","key":"denial-of-service"},{"scheme":"CWE","key":"CWE-770"}]"#,
         ),
     ];
-    for (library_id, name, severity, stride, taxonomy_json) in library {
+    for (library_id, name, description, severity, stride, taxonomy_json) in library {
         sqlx::query(
             "INSERT OR IGNORE INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
              VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
@@ -358,15 +368,17 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(library_id)
         .bind(library_id)
         .bind(name)
-        .bind(name)
+        .bind(description)
         .bind(severity)
         .bind(stride)
         .bind(taxonomy_json)
         .execute(pool)
         .await?;
         sqlx::query(
-            "UPDATE threat_library_items SET taxonomy_json=? WHERE library_id=? AND organization_id IS NULL",
+            "UPDATE threat_library_items SET name=?, description=?, taxonomy_json=? WHERE library_id=? AND organization_id IS NULL",
         )
+        .bind(name)
+        .bind(description)
         .bind(taxonomy_json)
         .bind(library_id)
         .execute(pool)
@@ -409,7 +421,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         (
             "non-privileged-workload",
             "Non-privileged Workload",
-            "Run containers without privileged mode or host namespace access.",
+            "Do not run processes or workloads with extra authority or host-level capability.",
             r#"[{"scheme":"CWE","key":"CWE-250"}]"#,
         ),
         (
@@ -448,8 +460,10 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .execute(pool)
         .await?;
         sqlx::query(
-            "UPDATE controls SET taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
+            "UPDATE controls SET name=?, description=?, taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
         )
+        .bind(name)
+        .bind(description)
         .bind(taxonomy_json)
         .bind(control_id)
         .execute(pool)

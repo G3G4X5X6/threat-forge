@@ -2671,6 +2671,14 @@ async fn taxonomy_catalog_and_threat_mapping() {
         .expect("csrf library item");
     assert!(csrf["taxonomy"].as_array().unwrap().len() >= 2, "{csrf}");
 
+    let privileged = libraries
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["library_id"] == "privileged-workload")
+        .expect("privileged library item");
+    assert_eq!(privileged["name"], "Privileged Workload", "{privileged}");
+
     let (_, project) = app
         .json(
             "POST",
