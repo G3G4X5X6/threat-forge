@@ -34,9 +34,9 @@ Configurable maximum depth; default 3. Expression evaluation has no arbitrary da
 Manual, save, publish, scheduled, API and CLI triggers are configurable by Analysis Policy.
 
 ## Rule packs
-Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, and denial of service when rate limiting is missing on internet-facing processes.
+Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, denial of service when rate limiting is missing on internet-facing processes, tampering when an internet-facing process allows mass assignment, information disclosure when a data store is public, and elevation of privilege when a process or workload is privileged.
 
-Cloud, Container and API packs bind public stores, privileged workloads, and mass assignment to matching library items and controls so accepted candidates keep Threat / Control identity.
+`stride.tampering-mass-assignment`, `stride.disclosure-public-data-store`, and `stride.elevation-privileged-workload` live in the stride pack (formerly `api.mass-assignment`, `cloud.public-data-store`, `container.privileged-workload`). Kits that already load stride therefore also match those flags: Web/API gains public stores and privileged processes; Cloud gains mass assignment; Microservice gains public stores. Each switch still yields one Candidate. `cloud` and `container` remain in profile pack version strings for org-published rules even when they have no remaining builtin YAML.
 
 ## Modeling profiles
 Analyze selects embedded rule packs from the threat model `profile` (modeling kit):
