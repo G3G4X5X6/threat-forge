@@ -11,6 +11,7 @@ import {
   draftFlow,
   flowCrossesTrustBoundary,
   isElementPair,
+  isFlowStamp,
   issuesBySubject,
   kitFromProfile,
   kitOf,
@@ -42,7 +43,9 @@ import {
   graphNodeRect,
   handlesFacingRects,
   shouldFitCanvas,
+  sharedStamps,
   stampDefaults,
+  stampSizeFor,
   strideCoverage,
   stridePrompt,
   strideWalk,
@@ -463,6 +466,40 @@ describe("canvas architecture projection", () => {
     expect(kitOf("microservice").stamps.map((stamp) => stamp.type)).toContain("microservice");
     expect(kitOf("microservice").method).toMatch(/gateway/i);
     expect(kitOf("microservice").packs).toEqual(["core", "stride", "api", "container", "microservice"]);
+  });
+
+  it("exposes a kit-agnostic text stamp that is not part of any modeling kit", () => {
+    expect(sharedStamps()).toEqual([{ type: "text", label: "Text" }]);
+    for (const kit of kits()) {
+      expect(kit.stamps.map((stamp) => stamp.type)).not.toContain("text");
+    }
+    expect(isFlowStamp("text")).toBe(false);
+    expect(isFlowStamp("process")).toBe(true);
+    expect(ruleFlagsFor("text")).toEqual([]);
+    expect(stampSizeFor("text")).toEqual({ width: 220, height: 100 });
+    expect(stampSizeFor("process")).toEqual({ width: 180, height: 72 });
+    expect(stampDefaults("text")).toBe("{}");
+  });
+
+  it("does not start or complete data flows on a text stamp", () => {
+    const kinds = { note: "text", api: "process" };
+    expect(clickConnect(null, "note", kinds)).toEqual({ pending: null });
+    expect(clickConnect("api", "note", kinds)).toEqual({ pending: "api" });
+    expect(clickConnect("note", "api", kinds)).toEqual({ pending: "api" });
+  });
+
+  it("leaves text stamps in place when arranging the DFD", () => {
+    const next = applyLayout({
+      elements: [
+        { id: "note", type: "text", position_x: 40, position_y: 320, width: 220, height: 100 },
+        { id: "api", type: "process", position_x: 0, position_y: 400, width: 180, height: 72 },
+      ],
+      boundaries: [],
+      memberships: [],
+    });
+    const byId = Object.fromEntries(next.elements.map((el) => [el.id, el]));
+    expect(byId.note).toMatchObject({ position_x: 40, position_y: 320 });
+    expect(byId.api!.position_x).not.toBe(0);
   });
 
   it("exposes STRIDE T/I/E rule flags on store, process, API, and workload types", () => {

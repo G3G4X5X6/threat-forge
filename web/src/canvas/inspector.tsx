@@ -259,16 +259,27 @@ function ElementEditor({
     setProps(next);
     commit(name, next);
   };
+  const isText = element.type === "text";
   return (
     <>
       <label className="field">
-        <span>Name</span>
-        <input
-          disabled={locked}
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => commit()}
-        />
+        <span>{isText ? "Text" : "Name"}</span>
+        {isText ? (
+          <textarea
+            disabled={locked}
+            rows={5}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => commit()}
+          />
+        ) : (
+          <input
+            disabled={locked}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={() => commit()}
+          />
+        )}
       </label>
       {ruleFlagsFor(element.type).map((flag) => (
         <label key={flag.path.join(".")} className="check">

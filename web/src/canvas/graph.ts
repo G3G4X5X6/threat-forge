@@ -1,7 +1,16 @@
 import type { Architecture } from "../api";
 
 export const ELEMENT_SIZE = { width: 180, height: 72 };
+export const TEXT_STAMP_SIZE = { width: 220, height: 100 };
 export const BOUNDARY_SIZE = { width: 480, height: 280 };
+
+export function stampSizeFor(type: string): { width: number; height: number } {
+  return type === "text" ? TEXT_STAMP_SIZE : ELEMENT_SIZE;
+}
+
+export function isFlowStamp(type?: string | null): boolean {
+  return type !== "text";
+}
 
 export type Rect = {
   id: string;
@@ -1013,6 +1022,7 @@ export function stampDefaults(type: string): string {
 export type RuleFlag = { path: string[]; label: string; fallback?: boolean };
 
 export function ruleFlagsFor(type: string): RuleFlag[] {
+  if (type === "text") return [];
   const flags: RuleFlag[] = [
     { path: ["internet_exposed"], label: "Internet exposed" },
     { path: ["authentication", "required"], label: "Authentication required" },
@@ -1069,7 +1079,7 @@ export function layoutGraph(
   boundaries: Array<{ id: string; x: number; y: number; width: number; height: number }>;
 } {
   const rows = [0, 0, 0];
-  const placed = elements.map((el) => {
+  const placed = elements.filter((el) => isFlowStamp(el.type)).map((el) => {
     const col = columnFor(el.type);
     const x = LAYOUT_X[col] ?? LAYOUT_X[1];
     const y = LAYOUT_Y + rows[col] * LAYOUT_ROW;
@@ -1140,7 +1150,9 @@ export function clickConnect(
   kinds: Record<string, string>,
 ): { pending: string | null; flow?: ReturnType<typeof draftFlow> } {
   if (!clickedId) return { pending: pendingSource };
+  if (!isFlowStamp(kinds[clickedId])) return { pending: pendingSource };
   if (!pendingSource || pendingSource === clickedId) return { pending: clickedId };
+  if (!isFlowStamp(kinds[pendingSource])) return { pending: clickedId };
   return {
     pending: null,
     flow: draftFlow(pendingSource, clickedId, kinds[pendingSource], kinds[clickedId]),
@@ -1158,6 +1170,12 @@ export type ModelingKitId = "sdl" | "web-api" | "cloud" | "microservice";
 
 export type Stamp = { type: string; label: string };
 export type ZoneStamp = { label: string; width: number; height: number; shape?: "box" | "line" };
+
+const SHARED_STAMPS: Stamp[] = [{ type: "text", label: "Text" }];
+
+export function sharedStamps(): Stamp[] {
+  return SHARED_STAMPS;
+}
 
 export type ModelingKit = {
   id: ModelingKitId;

@@ -113,6 +113,12 @@ describe("canvas element chrome", () => {
     expect(css).not.toMatch(/\.palette-method/);
     expect(css).not.toMatch(/\.palette-hint/);
   });
+
+  it("styles a sheet text stamp as wrapping annotation, not a DFD process", () => {
+    expect(css).toMatch(/\.canvas-desk \.node-text[\s\S]*?white-space:\s*pre-wrap/);
+    expect(css).toMatch(/\.canvas-desk \.node-text\.node-selected[\s\S]*?box-shadow:\s*none/);
+    expect(css).toMatch(/\.canvas-desk \.stamp-text/);
+  });
 });
 
 describe("workspace overflow tabs", () => {

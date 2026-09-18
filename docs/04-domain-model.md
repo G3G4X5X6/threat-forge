@@ -6,6 +6,7 @@ Organization, User, Team, Role, Permission, Project, ThreatModel, Revision, Snap
 ## ArchitectureElement
 Core structured fields: id, model_id, type, subtype, name, description, position, dimensions, tags, properties_json, timestamps.
 Properties are extensible JSON; security-critical rule inputs should be normalized/stable.
+`type` is a string: DFD stamps (`external_entity`, `process`, `application`, `api_endpoint`, `microservice`, `data_store`, `queue`) plus a kit-agnostic `text` annotation. Text elements display `name` on the canvas and are not data-flow or STRIDE subjects.
 
 ## DataFlow
 Always directed. Fields include source, target, protocol, authentication, encryption, data references, trust-boundary crossing, classification/sensitivity, CIA properties and custom properties.

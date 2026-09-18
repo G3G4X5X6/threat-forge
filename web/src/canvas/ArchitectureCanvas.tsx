@@ -30,7 +30,6 @@ import {
   boundaryDepth,
   clickConnect,
   draftFlow,
-  ELEMENT_SIZE,
   GRID_SIZE,
   defaultLineBoundaryPoints,
   isLineBoundary,
@@ -40,6 +39,7 @@ import {
   handlesFacingRects,
   flowHandlesFromDrop,
   isElementPair,
+  isFlowStamp,
   issuesBySubject,
   kitFromProfile,
   kitOf,
@@ -51,11 +51,13 @@ import {
   placeStampInZone,
   resolveStampPosition,
   shouldFitCanvas,
+  sharedStamps,
   snapFlowPoint,
   projectBoundaries,
   projectFlows,
   riskHeatByElement,
   stampDefaults,
+  stampSizeFor,
   strideCoverage,
   strideWalk,
   nextStrideStep,
@@ -452,6 +454,7 @@ function CanvasInner({
         const start = connectPointer.current.start ?? connectPointer.current.last ?? drop;
         const sourceKind = String((fromNode.data as { type?: string } | undefined)?.type ?? "");
         const targetKind = String((toNode.data as { type?: string } | undefined)?.type ?? "");
+        if (!isFlowStamp(sourceKind) || !isFlowStamp(targetKind)) return;
         commitDraft(draftFlow(fromNode.id, toNode.id, sourceKind, targetKind), flowHandlesFromDrop(
           graphNodeRect(fromNode),
           graphNodeRect(toNode),
@@ -512,13 +515,14 @@ function CanvasInner({
     const zones = getNodes().filter((n) => n.type === "boundary").map(graphNodeRect);
     const occupied = getNodes().filter((n) => n.type === "element").map(graphNodeRect);
     const preferred = selected?.kind === "boundary" ? selected.id : null;
-    const auto = placeStampInZone(zones, preferred, ELEMENT_SIZE, occupied);
+    const size = stampSizeFor(type);
+    const auto = placeStampInZone(zones, preferred, size, occupied);
     const position = resolveStampPosition(at, auto);
     const node: Node = {
       id,
       type: "element",
       position,
-      style: { width: ELEMENT_SIZE.width, height: ELEMENT_SIZE.height },
+      style: { width: size.width, height: size.height },
       data: { label, type },
       zIndex: 10,
     };
@@ -649,6 +653,12 @@ function CanvasInner({
         <span className="palette-rule" />
         <div className="palette-group">
           <p className="palette-label">Stamps</p>
+          {sharedStamps().map((stamp) => (
+            <button key={stamp.type} className="btn stamp-btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
+              <StampGlyph type={stamp.type} />
+              {stamp.label}
+            </button>
+          ))}
           {kit.stamps.map((stamp) => (
             <button key={stamp.type} className="btn stamp-btn" disabled={locked} onClick={() => addNode(stamp.type, stamp.label)}>
               <StampGlyph type={stamp.type} />
@@ -740,7 +750,14 @@ function CanvasInner({
                   const current = getNodes();
                   const source = current.find((n) => n.id === conn.source);
                   const target = current.find((n) => n.id === conn.target);
-                  return isElementPair(source?.type, target?.type) && conn.source !== conn.target;
+                  const sourceKind = String((source?.data as { type?: string } | undefined)?.type ?? "");
+                  const targetKind = String((target?.data as { type?: string } | undefined)?.type ?? "");
+                  return (
+                    isElementPair(source?.type, target?.type) &&
+                    conn.source !== conn.target &&
+                    isFlowStamp(sourceKind) &&
+                    isFlowStamp(targetKind)
+                  );
                 }}
                 nodeTypes={nodeTypes}
                 edgeTypes={edgeTypes}
@@ -829,6 +846,20 @@ function CanvasInner({
             <DropdownMenu.Portal>
               <DropdownMenu.Content className="menu canvas-context-menu" side="bottom" align="start" sideOffset={0}>
                 <DropdownMenu.Label className="menu-meta">Add</DropdownMenu.Label>
+                {sharedStamps().map((stamp) => (
+                  <DropdownMenu.Item
+                    key={stamp.type}
+                    className="menu-item"
+                    disabled={locked}
+                    onSelect={() => {
+                      const at = panePointRef.current;
+                      if (!at) return;
+                      addNode(stamp.type, stamp.label, at);
+                    }}
+                  >
+                    <StampGlyph type={stamp.type} /> {stamp.label}
+                  </DropdownMenu.Item>
+                ))}
                 {kit.stamps.map((stamp) => (
                   <DropdownMenu.Item
                     key={stamp.type}
@@ -885,9 +916,12 @@ function CanvasInner({
           selection={selected}
           linked={selected && selected.kind !== "many" ? linkedRecordsFor(selected.id, catalog) : []}
           stride={
-            selected && (selected.kind === "element" || selected.kind === "flow")
+            selected?.kind === "flow"
               ? (strideById.get(selected.id) ?? [])
-              : []
+              : selected?.kind === "element" &&
+                  isFlowStamp(model.elements.find((el) => el.id === selected.id)?.type)
+                ? (strideById.get(selected.id) ?? [])
+                : []
           }
           onJump={(row) => {
             setSelectedId(row.id);
@@ -1005,8 +1039,8 @@ function toNodes(
     type: "element",
     position: { x: el.position_x, y: el.position_y },
     style: {
-      width: el.width > 0 ? el.width : ELEMENT_SIZE.width,
-      height: el.height > 0 ? el.height : ELEMENT_SIZE.height,
+      width: el.width > 0 ? el.width : stampSizeFor(el.type).width,
+      height: el.height > 0 ? el.height : stampSizeFor(el.type).height,
     },
     data: {
       label: el.name,
@@ -1014,7 +1048,7 @@ function toNodes(
       overlay: marks.get(el.id),
       issue: issueMarks.get(el.id),
       focused: focused.has(el.id),
-      stride: strideById.get(el.id),
+      stride: isFlowStamp(el.type) ? strideById.get(el.id) : undefined,
     },
     zIndex: 10,
     selected: selected.has(el.id) || focused.has(el.id),

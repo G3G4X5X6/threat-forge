@@ -70,6 +70,7 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
   const updateNodeInternals = useUpdateNodeInternals();
   const pinHandles = uniquePinHandles(id, edges);
   const pinKey = pinHandles.map((pin) => formatFlowHandle(pin)).join("|");
+  const isText = data.type === "text";
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -79,19 +80,19 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
     <>
       <NodeResizer
         isVisible={selected}
-        minWidth={120}
-        minHeight={56}
+        minWidth={isText ? 80 : 120}
+        minHeight={isText ? 36 : 56}
         keepAspectRatio={false}
       />
       <div
-        className={`node node-dfd ${shape}${data.focused ? " node-focus" : ""}${selected ? " node-selected" : ""}`}
+        className={`node ${isText ? "node-text" : `node-dfd ${shape}`}${data.focused ? " node-focus" : ""}${selected ? " node-selected" : ""}`}
         role="button"
         aria-label={`${kindLabel(data.type)} ${data.label}`}
       >
-        {data.type === "api_endpoint" && <span className="node-bar" aria-hidden="true" />}
-        <div className="kind">{kindLabel(data.type)}</div>
+        {!isText && data.type === "api_endpoint" && <span className="node-bar" aria-hidden="true" />}
+        {!isText && <div className="kind">{kindLabel(data.type)}</div>}
         <strong>{data.label}</strong>
-        {data.stride && data.stride.length > 0 && (
+        {!isText && data.stride && data.stride.length > 0 && (
           <span className="stride-strip" aria-label="STRIDE coverage">
             {data.stride.map((bucket) => (
               <span key={bucket.id} data-hit={bucket.count > 0 ? "true" : "false"} title={bucket.label}>
@@ -111,29 +112,31 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
           {data.issue.count}
         </span>
       )}
-      {SIDE_HANDLES.map((side) => (
-        <Handle
-          key={side.id}
-          id={`rail-${side.id}`}
-          type="source"
-          position={side.position}
-          className="node-handle node-handle-magnet"
-        />
-      ))}
-      {pinHandles.map((pin) => {
-        const handleId = formatFlowHandle(pin);
-        return (
+      {!isText &&
+        SIDE_HANDLES.map((side) => (
           <Handle
-            key={handleId}
-            id={handleId}
+            key={side.id}
+            id={`rail-${side.id}`}
             type="source"
-            position={SIDE_POSITION[pin.side]}
-            className="node-handle node-handle-pin"
-            style={pinStyle(pin.side, pin.offset)}
-            isConnectable={false}
+            position={side.position}
+            className="node-handle node-handle-magnet"
           />
-        );
-      })}
+        ))}
+      {!isText &&
+        pinHandles.map((pin) => {
+          const handleId = formatFlowHandle(pin);
+          return (
+            <Handle
+              key={handleId}
+              id={handleId}
+              type="source"
+              position={SIDE_POSITION[pin.side]}
+              className="node-handle node-handle-pin"
+              style={pinStyle(pin.side, pin.offset)}
+              isConnectable={false}
+            />
+          );
+        })}
     </>
   );
 }
@@ -173,6 +176,8 @@ function shapeClass(type: string): string {
       return "node-store";
     case "queue":
       return "node-queue";
+    case "text":
+      return "node-text";
     default:
       return "node-app";
   }
