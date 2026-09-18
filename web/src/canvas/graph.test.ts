@@ -35,7 +35,12 @@ import {
   ruleFlagsFor,
   resolveStampPosition,
   snapFlowPoint,
+  snapHandleOnRect,
   snapPoint,
+  attachmentHandle,
+  flowHandlesFromDrop,
+  graphNodeRect,
+  handlesFacingRects,
   stampDefaults,
   strideCoverage,
   stridePrompt,
@@ -48,6 +53,11 @@ import {
   shouldRemoveWaypoint,
   removeLineBoundaryVertex,
   dropLineBoundaryPoint,
+  closestPointOnRect,
+  formatFlowHandle,
+  handleIdFromPoint,
+  parseFlowHandle,
+  pointFromHandle,
   smoothFlowPath,
   defaultLineBoundaryPoints,
   lineBoundaryPath,
@@ -979,6 +989,121 @@ describe("canvas architecture projection", () => {
       target: "api",
       sourceHandle: "right",
       targetHandle: "left",
+    });
+  });
+
+  it("parses side-only handles as the midpoint and offset ids along that side", () => {
+    expect(parseFlowHandle("right")).toEqual({ side: "right", offset: 0.5 });
+    expect(parseFlowHandle("top:0.25")).toEqual({ side: "top", offset: 0.25 });
+    expect(parseFlowHandle("left:1.4")).toEqual({ side: "left", offset: 1 });
+    expect(parseFlowHandle("bottom:-0.2")).toEqual({ side: "bottom", offset: 0 });
+    expect(parseFlowHandle("nope")).toBeUndefined();
+    expect(parseFlowHandle("right:foo")).toEqual({ side: "right", offset: 0.5 });
+  });
+
+  it("formats midpoints as bare sides so existing flows stay compatible", () => {
+    expect(formatFlowHandle({ side: "left", offset: 0.5 })).toBe("left");
+    expect(formatFlowHandle({ side: "top", offset: 0.25 })).toBe("top:0.25");
+    expect(formatFlowHandle({ side: "right", offset: 0.5004 })).toBe("right");
+  });
+
+  it("projects a pointer onto the closest point on a stamp rectangle", () => {
+    const rect = { id: "n", x: 0, y: 0, width: 180, height: 72 };
+    expect(closestPointOnRect(rect, 200, 36)).toEqual({ side: "right", offset: 0.5, x: 180, y: 36 });
+    expect(closestPointOnRect(rect, 45, -10)).toEqual({ side: "top", offset: 0.25, x: 45, y: 0 });
+    expect(closestPointOnRect(rect, 90, 10)).toMatchObject({ side: "top", offset: 0.5, x: 90, y: 0 });
+    expect(closestPointOnRect(rect, 170, 60)).toMatchObject({ side: "right", x: 180 });
+  });
+
+  it("encodes and decodes a sheet point as a persistable handle id", () => {
+    const rect = { id: "n", x: 100, y: 50, width: 180, height: 72 };
+    expect(handleIdFromPoint(rect, 280, 68)).toBe("right:0.25");
+    expect(handleIdFromPoint(rect, 190, 50)).toBe("top");
+    expect(pointFromHandle(rect, { side: "right", offset: 0.25 })).toEqual({ x: 280, y: 68 });
+    expect(pointFromHandle(rect, { side: "top", offset: 0.5 })).toEqual({ x: 190, y: 50 });
+  });
+
+  it("keeps a small drag along a stamp edge instead of snapping back to the grid", () => {
+    const rect = { id: "n", x: 100, y: 40, width: 180, height: 72 };
+    expect(snapHandleOnRect(rect, 190, 40)).toBe("top");
+    expect(snapHandleOnRect(rect, 198, 40)).toBe("top:0.544");
+    expect(snapHandleOnRect(rect, 280, 44)).toBe("right:0.056");
+  });
+
+  it("treats connect-rail ids as the midpoint of that side", () => {
+    expect(parseFlowHandle("rail-right")).toEqual({ side: "right", offset: 0.5 });
+    expect(formatFlowHandle({ side: "right", offset: 0.5 })).toBe("right");
+  });
+
+  it("commits a drop from pointer coordinates instead of XYFlow's rail midpoint", () => {
+    const source = { id: "a", x: 0, y: 0, width: 180, height: 72 };
+    const target = { id: "b", x: 300, y: 0, width: 180, height: 72 };
+    expect(attachmentHandle(source, { x: 20, y: -4 }, "rail-top")).toBe("top:0.111");
+    expect(attachmentHandle(source, null, "rail-top")).toBe("top");
+    expect(flowHandlesFromDrop(source, target, { x: 45, y: -8 }, { x: 310, y: 60 })).toEqual({
+      sourceHandle: "top:0.25",
+      targetHandle: "left:0.833",
+    });
+  });
+
+  it("places click-connect handles on the facing sides, not default midpoints", () => {
+    const source = { id: "a", x: 0, y: 0, width: 180, height: 72 };
+    const target = { id: "b", x: 300, y: 0, width: 180, height: 72 };
+    expect(handlesFacingRects(source, target)).toEqual({
+      sourceHandle: "right",
+      targetHandle: "left",
+    });
+  });
+
+  it("uses an internal node's absolute position for edge attachment", () => {
+    expect(
+      graphNodeRect({
+        id: "n",
+        position: { x: 10, y: 10 },
+        internals: { positionAbsolute: { x: 100, y: 80 } },
+        style: { width: 180, height: 72 },
+      }),
+    ).toMatchObject({ id: "n", x: 100, y: 80, width: 180, height: 72 });
+  });
+
+  it("persists and projects offset handle ids beside waypoints", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          sourceHandle: "right:0.25",
+          targetHandle: "left:0.75",
+          label: "HTTPS",
+          data: { authentication_json: '{"required":false}', encryption_json: '{"enabled":true}' },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(next.flows[0]!.properties_json)).toMatchObject({
+      source_handle: "right:0.25",
+      target_handle: "left:0.75",
+    });
+    const projected = projectFlows(next.flows, new Map(), new Map());
+    expect(projected[0]).toMatchObject({
+      sourceHandle: "right:0.25",
+      targetHandle: "left:0.75",
     });
   });
 

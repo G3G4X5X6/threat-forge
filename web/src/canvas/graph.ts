@@ -1344,6 +1344,7 @@ export type GraphNode = {
   };
   style?: { width?: number | string; height?: number | string };
   measured?: { width?: number; height?: number };
+  internals?: { positionAbsolute?: { x: number; y: number } };
 };
 
 export type GraphEdge = {
@@ -1375,19 +1376,156 @@ export type ProjectedFlow = {
   waypoints?: FlowWaypoint[];
 };
 
-const FLOW_HANDLE_SIDES = new Set(["top", "right", "bottom", "left"]);
+export const FLOW_HANDLE_SIDES = ["top", "right", "bottom", "left"] as const;
+export type FlowHandleSide = (typeof FLOW_HANDLE_SIDES)[number];
+export type ParsedFlowHandle = { side: FlowHandleSide; offset: number };
+
+const FLOW_HANDLE_SIDE_SET = new Set<string>(FLOW_HANDLE_SIDES);
+
+function isFlowHandleSide(value: string): value is FlowHandleSide {
+  return FLOW_HANDLE_SIDE_SET.has(value);
+}
+
+export function parseFlowHandle(value: unknown): ParsedFlowHandle | undefined {
+  if (typeof value !== "string") return undefined;
+  const raw = value.startsWith("rail-") ? value.slice(5) : value;
+  const [sideRaw, offsetRaw] = raw.split(":");
+  if (!sideRaw || !isFlowHandleSide(sideRaw)) return undefined;
+  if (offsetRaw === undefined || offsetRaw === "") return { side: sideRaw, offset: 0.5 };
+  const offset = Number(offsetRaw);
+  if (!Number.isFinite(offset)) return { side: sideRaw, offset: 0.5 };
+  return { side: sideRaw, offset: clampUnit(offset) };
+}
+
+export function formatFlowHandle(handle: ParsedFlowHandle): string {
+  const offset = Math.round(clampUnit(handle.offset) * 1000) / 1000;
+  if (Math.abs(offset - 0.5) < 0.001) return handle.side;
+  return `${handle.side}:${offset}`;
+}
 
 export function normalizeFlowHandle(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  return FLOW_HANDLE_SIDES.has(value) ? value : undefined;
+  const parsed = parseFlowHandle(value);
+  return parsed ? formatFlowHandle(parsed) : undefined;
+}
+
+export function pointFromHandle(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  handle: ParsedFlowHandle,
+): FlowWaypoint {
+  const offset = clampUnit(handle.offset);
+  switch (handle.side) {
+    case "top":
+      return { x: rect.x + offset * rect.width, y: rect.y };
+    case "bottom":
+      return { x: rect.x + offset * rect.width, y: rect.y + rect.height };
+    case "left":
+      return { x: rect.x, y: rect.y + offset * rect.height };
+    case "right":
+      return { x: rect.x + rect.width, y: rect.y + offset * rect.height };
+  }
+}
+
+export function closestPointOnRect(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  x: number,
+  y: number,
+): ParsedFlowHandle & FlowWaypoint {
+  const left = rect.x;
+  const right = rect.x + rect.width;
+  const top = rect.y;
+  const bottom = rect.y + rect.height;
+  const width = rect.width <= 0 ? 1 : rect.width;
+  const height = rect.height <= 0 ? 1 : rect.height;
+  const clampX = Math.max(left, Math.min(right, x));
+  const clampY = Math.max(top, Math.min(bottom, y));
+  const inside = x >= left && x <= right && y >= top && y <= bottom;
+
+  const at = (side: FlowHandleSide, px: number, py: number): ParsedFlowHandle & FlowWaypoint => {
+    const offset = side === "top" || side === "bottom" ? (px - left) / width : (py - top) / height;
+    return { side, offset: clampUnit(offset), x: px, y: py };
+  };
+
+  if (inside) {
+    const dTop = y - top;
+    const dBottom = bottom - y;
+    const dLeft = x - left;
+    const dRight = right - x;
+    const min = Math.min(dTop, dBottom, dLeft, dRight);
+    if (min === dTop) return at("top", clampX, top);
+    if (min === dRight) return at("right", right, clampY);
+    if (min === dBottom) return at("bottom", clampX, bottom);
+    return at("left", left, clampY);
+  }
+
+  const onLeft = clampX === left;
+  const onRight = clampX === right;
+  const onTop = clampY === top;
+  const onBottom = clampY === bottom;
+  if (onLeft && onRight && onTop && onBottom) return at("top", left, top);
+  if (onLeft !== onRight && onTop === onBottom) {
+    return onLeft ? at("left", left, clampY) : at("right", right, clampY);
+  }
+  if (onTop !== onBottom && onLeft === onRight) {
+    return onTop ? at("top", clampX, top) : at("bottom", clampX, bottom);
+  }
+  // Corner: prefer the side the pointer overshot.
+  if (x < left || x > right) {
+    return x < left ? at("left", left, clampY) : at("right", right, clampY);
+  }
+  return y < top ? at("top", clampX, top) : at("bottom", clampX, bottom);
+}
+
+export function handleIdFromPoint(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  x: number,
+  y: number,
+): string {
+  return formatFlowHandle(closestPointOnRect(rect, x, y));
+}
+
+export function snapHandleOnRect(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  x: number,
+  y: number,
+): string {
+  return handleIdFromPoint(rect, x, y);
+}
+
+/** Prefer the pointer on the stamp edge; never keep XYFlow's rail/pin center id. */
+export function attachmentHandle(
+  rect: Pick<Rect, "x" | "y" | "width" | "height">,
+  pointer: { x: number; y: number } | null | undefined,
+  snappedHandle?: string | null,
+): string | undefined {
+  if (pointer) return handleIdFromPoint(rect, pointer.x, pointer.y);
+  return normalizeFlowHandle(snappedHandle);
+}
+
+export function flowHandlesFromDrop(
+  source: Pick<Rect, "x" | "y" | "width" | "height">,
+  target: Pick<Rect, "x" | "y" | "width" | "height">,
+  start: { x: number; y: number },
+  end: { x: number; y: number },
+): { sourceHandle: string; targetHandle: string } {
+  return {
+    sourceHandle: handleIdFromPoint(source, start.x, start.y),
+    targetHandle: handleIdFromPoint(target, end.x, end.y),
+  };
+}
+
+export function handlesFacingRects(
+  source: Pick<Rect, "x" | "y" | "width" | "height">,
+  target: Pick<Rect, "x" | "y" | "width" | "height">,
+): { sourceHandle: string; targetHandle: string } {
+  return flowHandlesFromDrop(source, target, centerOf(target), centerOf(source));
 }
 
 export function graphNodeRect(node: GraphNode): Rect {
   const isBoundary = node.type === "boundary";
   return {
     id: node.id,
-    x: node.position.x,
-    y: node.position.y,
+    x: node.internals?.positionAbsolute?.x ?? node.position.x,
+    y: node.internals?.positionAbsolute?.y ?? node.position.y,
     width: Number(
       node.measured?.width ?? node.style?.width ?? (isBoundary ? BOUNDARY_SIZE.width : ELEMENT_SIZE.width),
     ),

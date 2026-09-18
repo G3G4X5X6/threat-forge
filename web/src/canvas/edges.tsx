@@ -3,19 +3,29 @@ import {
   EdgeLabelRenderer,
   getBezierPath,
   MarkerType,
+  Position,
   useReactFlow,
+  useUpdateNodeInternals,
+  type ConnectionLineComponentProps,
   type Edge,
   type EdgeProps,
   type EdgeTypes,
 } from "@xyflow/react";
-import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { useCanvasSheet } from "./canvas-context";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { connectStartRef, connectPointerLastRef, endpointDragRef, useCanvasSheet } from "./canvas-context";
 import {
+  closestPointOnRect,
+  graphNodeRect,
+  handleIdFromPoint,
   insertWaypoint,
   normalizeWaypoints,
+  parseFlowHandle,
+  pointFromHandle,
   shouldRemoveWaypoint,
+  snapHandleOnRect,
   snapPoint,
   smoothFlowPath,
+  type FlowHandleSide,
   type FlowWaypoint,
   type IssueMark,
   type OverlayMark,
@@ -32,8 +42,48 @@ export type FlowEdgeData = {
 
 export type FlowEdge = Edge<FlowEdgeData, "flow">;
 
+const SIDE_POSITION: Record<FlowHandleSide, Position> = {
+  top: Position.Top,
+  right: Position.Right,
+  bottom: Position.Bottom,
+  left: Position.Left,
+};
+
+export function FlowConnectionLine({
+  fromX,
+  fromY,
+  fromPosition,
+  toX,
+  toY,
+  fromNode,
+  toNode,
+  pointer,
+}: ConnectionLineComponentProps) {
+  const start = connectStartRef.current;
+  const live = connectPointerLastRef.current ?? pointer ?? { x: toX, y: toY };
+  const fromRect = fromNode ? graphNodeRect(fromNode) : null;
+  const from = fromRect
+    ? closestPointOnRect(fromRect, start?.x ?? fromX, start?.y ?? fromY)
+    : { x: fromX, y: fromY, side: "right" as const };
+  const toRect = toNode ? graphNodeRect(toNode) : null;
+  const to = toRect ? closestPointOnRect(toRect, live.x, live.y) : { x: live.x, y: live.y, side: "left" as const };
+  const [path] = getBezierPath({
+    sourceX: from.x,
+    sourceY: from.y,
+    targetX: to.x,
+    targetY: to.y,
+    sourcePosition: SIDE_POSITION[from.side] ?? fromPosition,
+    targetPosition: SIDE_POSITION[to.side] ?? Position.Left,
+  });
+  return <path d={path} className="flow-connection-line" fill="none" />;
+}
+
 export function FlowEdgeView({
   id,
+  source,
+  target,
+  sourceHandleId,
+  targetHandleId,
   sourceX,
   sourceY,
   targetX,
@@ -47,8 +97,11 @@ export function FlowEdgeView({
   selected,
 }: EdgeProps<FlowEdge>) {
   const { locked, persistView } = useCanvasSheet();
-  const { setEdges, setNodes, screenToFlowPosition, getEdges } = useReactFlow();
+  const { setEdges, setNodes, screenToFlowPosition, getEdges, getNode, getInternalNode } = useReactFlow();
+  const updateNodeInternals = useUpdateNodeInternals();
   const dragCleanup = useRef<(() => void) | null>(null);
+  const [liveEnds, setLiveEnds] = useState<{ source?: FlowWaypoint; target?: FlowWaypoint }>({});
+  const [hovered, setHovered] = useState(false);
   // Prefer live (possibly unsnapped) points from edge.data while dragging.
   const liveWaypoints: FlowWaypoint[] = Array.isArray(data?.waypoints)
     ? data.waypoints.filter(
@@ -56,23 +109,31 @@ export function FlowEdgeView({
           Boolean(row) && Number.isFinite(row.x) && Number.isFinite(row.y),
       )
     : [];
-  const chain: FlowWaypoint[] = [
-    { x: sourceX, y: sourceY },
-    ...liveWaypoints,
-    { x: targetX, y: targetY },
-  ];
+  const sourceNode = getInternalNode(source) ?? getNode(source);
+  const targetNode = getInternalNode(target) ?? getNode(target);
+  const sourceRect = sourceNode ? graphNodeRect(sourceNode) : null;
+  const targetRect = targetNode ? graphNodeRect(targetNode) : null;
+  const sourceParsed = parseFlowHandle(sourceHandleId);
+  const targetParsed = parseFlowHandle(targetHandleId);
+  const origin =
+    liveEnds.source ??
+    (sourceRect && sourceParsed ? pointFromHandle(sourceRect, sourceParsed) : { x: sourceX, y: sourceY });
+  const dest =
+    liveEnds.target ??
+    (targetRect && targetParsed ? pointFromHandle(targetRect, targetParsed) : { x: targetX, y: targetY });
+  const chain: FlowWaypoint[] = [origin, ...liveWaypoints, dest];
 
   let path: string;
   let labelX: number;
   let labelY: number;
   if (liveWaypoints.length === 0) {
     [path, labelX, labelY] = getBezierPath({
-      sourceX,
-      sourceY,
-      targetX,
-      targetY,
-      sourcePosition,
-      targetPosition,
+      sourceX: origin.x,
+      sourceY: origin.y,
+      targetX: dest.x,
+      targetY: dest.y,
+      sourcePosition: sourceParsed ? SIDE_POSITION[sourceParsed.side] : sourcePosition,
+      targetPosition: targetParsed ? SIDE_POSITION[targetParsed.side] : targetPosition,
     });
   } else {
     const smooth = smoothFlowPath(chain);
@@ -83,7 +144,7 @@ export function FlowEdgeView({
 
   const crosses = Boolean(data?.crosses);
   const protocol = typeof label === "string" ? label : "";
-  const showHandles = Boolean(selected) && !locked;
+  const showHandles = Boolean((selected || hovered || liveEnds.source || liveEnds.target) && !locked);
 
   useEffect(
     () => () => {
@@ -126,8 +187,8 @@ export function FlowEdgeView({
     event.stopPropagation();
     event.preventDefault();
 
-    const source = { x: sourceX, y: sourceY };
-    const target = { x: targetX, y: targetY };
+    const startSource = origin;
+    const startTarget = dest;
     const startWaypoints = [...liveWaypoints];
 
     const onMove = (move: PointerEvent) => {
@@ -169,7 +230,7 @@ export function FlowEdgeView({
         if (index >= 0 && index < next.length) next[index] = snapped;
       }
 
-      if (shouldRemoveWaypoint(snapped, source, target)) {
+      if (shouldRemoveWaypoint(snapped, startSource, startTarget)) {
         if (index === "ghost" && typeof insertAt !== "number") {
           next = [];
         } else if (index === "ghost" && typeof insertAt === "number") {
@@ -190,6 +251,73 @@ export function FlowEdgeView({
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
       window.removeEventListener("pointercancel", onUp);
+    };
+  };
+
+  const onEndpointPointerDown = (event: ReactPointerEvent, which: "source" | "target") => {
+    if (locked) return;
+    event.stopPropagation();
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const nodeId = which === "source" ? source : target;
+    endpointDragRef.current = true;
+
+    const nodeRect = () => {
+      const node = getInternalNode(nodeId) ?? getNode(nodeId);
+      return node ? graphNodeRect(node) : null;
+    };
+
+    const applyHandle = (handleId: string, commit: boolean, live: FlowWaypoint) => {
+      const nextEdges = getEdges().map((edge) =>
+        edge.id === id
+          ? {
+              ...edge,
+              sourceHandle: which === "source" ? handleId : edge.sourceHandle,
+              targetHandle: which === "target" ? handleId : edge.targetHandle,
+            }
+          : edge,
+      );
+      setLiveEnds((prev) => ({ ...prev, [which]: live }));
+      setEdges(nextEdges);
+      if (commit) {
+        persistView({ edges: nextEdges });
+        updateNodeInternals(nodeId);
+        setLiveEnds((prev) => ({ ...prev, [which]: undefined }));
+        endpointDragRef.current = false;
+      }
+    };
+
+    const onMove = (move: PointerEvent) => {
+      const rect = nodeRect();
+      if (!rect) return;
+      const p = screenToFlowPosition({ x: move.clientX, y: move.clientY });
+      const closest = closestPointOnRect(rect, p.x, p.y);
+      applyHandle(handleIdFromPoint(rect, p.x, p.y), false, closest);
+    };
+
+    const onUp = (up: PointerEvent) => {
+      dragCleanup.current?.();
+      dragCleanup.current = null;
+      const rect = nodeRect();
+      if (!rect) {
+        setLiveEnds((prev) => ({ ...prev, [which]: undefined }));
+        endpointDragRef.current = false;
+        return;
+      }
+      const p = screenToFlowPosition({ x: up.clientX, y: up.clientY });
+      const handleId = snapHandleOnRect(rect, p.x, p.y);
+      const parsed = parseFlowHandle(handleId);
+      applyHandle(handleId, true, parsed ? pointFromHandle(rect, parsed) : closestPointOnRect(rect, p.x, p.y));
+    };
+
+    dragCleanup.current?.();
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onUp, true);
+    dragCleanup.current = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onUp, true);
     };
   };
 
@@ -217,6 +345,8 @@ export function FlowEdgeView({
         strokeWidth={24}
         className="flow-edge-hit"
         onDoubleClick={onPathDoubleClick}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
       />
       <EdgeLabelRenderer>
         {protocol ? (
@@ -263,6 +393,28 @@ export function FlowEdgeView({
               onPointerDown={(event) => onHandlePointerDown(event, index)}
             />
           ))}
+        {showHandles ? (
+          <>
+            <div
+              className="flow-endpoint nodrag nopan"
+              draggable={false}
+              style={{ transform: `translate(${origin.x}px, ${origin.y}px)` }}
+              title="Drag along the stamp edge"
+              role="button"
+              aria-label="Move source endpoint"
+              onPointerDown={(event) => onEndpointPointerDown(event, "source")}
+            />
+            <div
+              className="flow-endpoint nodrag nopan"
+              draggable={false}
+              style={{ transform: `translate(${dest.x}px, ${dest.y}px)` }}
+              title="Drag along the stamp edge"
+              role="button"
+              aria-label="Move target endpoint"
+              onPointerDown={(event) => onEndpointPointerDown(event, "target")}
+            />
+          </>
+        ) : null}
       </EdgeLabelRenderer>
     </>
   );

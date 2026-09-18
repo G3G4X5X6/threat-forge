@@ -7,6 +7,19 @@ export type CanvasSheetContextValue = {
   persistView: (snapshot?: { nodes?: Node[]; edges?: Edge[] }) => void;
 };
 
+/** Sheet point where the in-progress data-flow drag started (stamp-edge attachment). */
+export const connectStartRef: { current: { nodeId: string; x: number; y: number } | null } = {
+  current: null,
+};
+
+/** Latest pointer in flow space while a connection is in progress. */
+export const connectPointerLastRef: { current: { x: number; y: number } | null } = {
+  current: null,
+};
+
+/** True while a selected flow endpoint is being dragged along a stamp edge. */
+export const endpointDragRef: { current: boolean } = { current: false };
+
 const CanvasSheetContext = createContext<CanvasSheetContextValue>({
   locked: false,
   persistView: () => {},

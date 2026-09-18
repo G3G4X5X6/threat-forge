@@ -71,6 +71,16 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(/\.canvas-desk \.node-selected/);
   });
 
+  it("stretches stamp connection rails along each edge and styles flow endpoints", () => {
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.node-handle-magnet/);
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.node-handle-pin/);
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-endpoint/);
+    expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-connection-line/);
+    expect(css).toMatch(
+      /data-tool="connect"[\s\S]*?\.react-flow__handle\.node-handle-pin[\s\S]*?pointer-events:\s*none/,
+    );
+  });
+
   it("forces trust-boundary shells to ignore pointer events so flows underneath stay selectable", () => {
     expect(css).toMatch(
       /\.canvas-desk \.react-flow__node-boundary\s*\{[^}]*pointer-events:\s*none\s*!important/,

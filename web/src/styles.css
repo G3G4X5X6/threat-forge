@@ -861,10 +861,89 @@ select:disabled {
   transition: opacity 80ms ease;
 }
 .canvas-desk .react-flow__node:hover .react-flow__handle,
-.canvas-desk .react-flow__node.selected .react-flow__handle,
+.canvas-desk .react-flow__node.selected .react-flow__handle {
+  opacity: 1;
+}
 .canvas-desk .canvas-wrap[data-tool="connect"] .react-flow__handle {
   opacity: 1;
   pointer-events: auto;
+}
+.canvas-desk .canvas-wrap[data-tool="connect"] .react-flow__handle.node-handle-pin {
+  pointer-events: none;
+}
+.canvas-desk .react-flow__node-element .node-handle-magnet {
+  border: none;
+  background: transparent;
+  border-radius: 0;
+}
+.canvas-desk .react-flow__node-element .node-handle-magnet::after {
+  content: "";
+  position: absolute;
+  background: var(--ink);
+  opacity: 0.45;
+  pointer-events: none;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-top.node-handle-magnet {
+  top: -8px;
+  left: 0;
+  width: 100%;
+  height: 16px;
+  transform: none;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-top.node-handle-magnet::after {
+  left: 0;
+  right: 0;
+  top: 7px;
+  height: 2px;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-bottom.node-handle-magnet {
+  bottom: -8px;
+  left: 0;
+  width: 100%;
+  height: 16px;
+  transform: none;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-bottom.node-handle-magnet::after {
+  left: 0;
+  right: 0;
+  bottom: 7px;
+  height: 2px;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-left.node-handle-magnet {
+  left: -8px;
+  top: 0;
+  width: 16px;
+  height: 100%;
+  transform: none;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-left.node-handle-magnet::after {
+  top: 0;
+  bottom: 0;
+  left: 7px;
+  width: 2px;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-right.node-handle-magnet {
+  right: -8px;
+  top: 0;
+  width: 16px;
+  height: 100%;
+  transform: none;
+}
+.canvas-desk .react-flow__node-element .react-flow__handle-right.node-handle-magnet::after {
+  top: 0;
+  bottom: 0;
+  right: 7px;
+  width: 2px;
+}
+.canvas-desk .react-flow__node-element .node-handle-pin {
+  width: 9px;
+  height: 9px;
+  z-index: 6;
+  pointer-events: none;
+}
+.canvas-desk .flow-connection-line {
+  stroke: var(--ink);
+  stroke-width: 1.5;
 }
 .canvas-desk .react-flow__node-element .react-flow__handle-top {
   top: -5px;
@@ -1044,6 +1123,22 @@ select:disabled {
   opacity: 0.45;
 }
 .canvas-desk .flow-waypoint:active {
+  cursor: grabbing;
+}
+.canvas-desk .flow-endpoint {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  margin-top: -7px;
+  border: 1.5px solid var(--ink);
+  background: var(--sheet);
+  pointer-events: all;
+  cursor: grab;
+  z-index: 8;
+  touch-action: none;
+}
+.canvas-desk .flow-endpoint:active {
   cursor: grabbing;
 }
 .canvas-desk .react-flow__edge.flow-crossing .react-flow__edge-text {

@@ -1,5 +1,5 @@
-import { Handle, NodeResizer, Position, useReactFlow, type Node, type NodeProps, type NodeTypes } from "@xyflow/react";
-import { useEffect, useRef, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { Handle, NodeResizer, Position, useEdges, useUpdateNodeInternals, useReactFlow, type Node, type NodeProps, type NodeTypes } from "@xyflow/react";
+import { useEffect, useRef, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { useCanvasSheet } from "./canvas-context";
 import {
   insertWaypoint,
@@ -7,14 +7,18 @@ import {
   lineBoundaryPath,
   linePointsToSheet,
   normalizeLinePoints,
+  parseFlowHandle,
+  formatFlowHandle,
   polylineLabelPoint,
   dropLineBoundaryPoint,
   removeLineBoundaryVertex,
   sheetPointToLine,
   snapPoint,
+  type FlowHandleSide,
   type FlowWaypoint,
   type OverlayMark,
   type IssueMark,
+  type ParsedFlowHandle,
   type StrideBucket,
 } from "./graph";
 
@@ -36,19 +40,41 @@ export type ElementFlowNode = Node<ElementData, "element">;
 export type BoundaryFlowNode = Node<BoundaryData, "boundary">;
 export type CanvasNode = ElementFlowNode | BoundaryFlowNode;
 
-const SIDE_HANDLES: Array<{ id: string; position: Position }> = [
+const SIDE_HANDLES: Array<{ id: FlowHandleSide; position: Position }> = [
   { id: "top", position: Position.Top },
   { id: "right", position: Position.Right },
   { id: "bottom", position: Position.Bottom },
   { id: "left", position: Position.Left },
 ];
 
+const SIDE_POSITION: Record<FlowHandleSide, Position> = {
+  top: Position.Top,
+  right: Position.Right,
+  bottom: Position.Bottom,
+  left: Position.Left,
+};
+
+function pinStyle(side: FlowHandleSide, offset: number): CSSProperties {
+  const pct = `${offset * 100}%`;
+  if (side === "top" || side === "bottom") return { left: pct };
+  return { top: pct };
+}
+
 function kindLabel(type: string) {
   return type.replaceAll("_", " ");
 }
 
-export function ElementNode({ data, selected }: NodeProps<ElementFlowNode>) {
+export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) {
   const shape = shapeClass(data.type);
+  const edges = useEdges();
+  const updateNodeInternals = useUpdateNodeInternals();
+  const pinHandles = uniquePinHandles(id, edges);
+  const pinKey = pinHandles.map((pin) => formatFlowHandle(pin)).join("|");
+
+  useEffect(() => {
+    updateNodeInternals(id);
+  }, [id, pinKey, updateNodeInternals]);
+
   return (
     <>
       <NodeResizer
@@ -86,10 +112,50 @@ export function ElementNode({ data, selected }: NodeProps<ElementFlowNode>) {
         </span>
       )}
       {SIDE_HANDLES.map((side) => (
-        <Handle key={side.id} id={side.id} type="source" position={side.position} className="node-handle" />
+        <Handle
+          key={side.id}
+          id={`rail-${side.id}`}
+          type="source"
+          position={side.position}
+          className="node-handle node-handle-magnet"
+        />
       ))}
+      {pinHandles.map((pin) => {
+        const handleId = formatFlowHandle(pin);
+        return (
+          <Handle
+            key={handleId}
+            id={handleId}
+            type="source"
+            position={SIDE_POSITION[pin.side]}
+            className="node-handle node-handle-pin"
+            style={pinStyle(pin.side, pin.offset)}
+            isConnectable={false}
+          />
+        );
+      })}
     </>
   );
+}
+
+function uniquePinHandles(nodeId: string, edges: Array<{ source: string; target: string; sourceHandle?: string | null; targetHandle?: string | null }>): ParsedFlowHandle[] {
+  const seen = new Set<string>();
+  const pins: ParsedFlowHandle[] = [];
+  for (const edge of edges) {
+    const ids = [
+      edge.source === nodeId ? edge.sourceHandle : null,
+      edge.target === nodeId ? edge.targetHandle : null,
+    ];
+    for (const raw of ids) {
+      const parsed = parseFlowHandle(raw);
+      if (!parsed) continue;
+      const id = formatFlowHandle(parsed);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      pins.push(parsed);
+    }
+  }
+  return pins;
 }
 
 function shapeClass(type: string): string {

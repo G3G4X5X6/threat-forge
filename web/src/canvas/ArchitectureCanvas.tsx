@@ -10,8 +10,8 @@ import {
   useEdgesState,
   useNodesState,
   useReactFlow,
-  type Connection,
   type Edge,
+  type FinalConnectionState,
   type Node,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
@@ -20,7 +20,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { client, toWrite, type Architecture } from "../api";
 import QueryError from "../components/QueryError";
 import { useUi } from "../store";
-import { edgeTypes, flowMarker } from "./edges";
+import { edgeTypes, flowMarker, FlowConnectionLine } from "./edges";
 import {
   applyBoundaryDelta,
   applyFlagToElements,
@@ -36,6 +36,8 @@ import {
   normalizeLinePoints,
   parseJsonObject,
   graphNodeRect,
+  handlesFacingRects,
+  flowHandlesFromDrop,
   isElementPair,
   issuesBySubject,
   kitFromProfile,
@@ -67,7 +69,7 @@ import {
   selectionFromPicked,
   type Selection,
 } from "./inspector";
-import { CanvasSheetProvider } from "./canvas-context";
+import { CanvasSheetProvider, connectPointerLastRef, connectStartRef, endpointDragRef } from "./canvas-context";
 import { nodeTypes, StampGlyph, ZoneGlyph } from "./nodes";
 
 type OverlayMode = "threats" | "risks" | "off";
@@ -136,6 +138,11 @@ function CanvasInner({
   /** Screen-space anchor so the menu opens at the pointer (not Trigger-wrapped pane). */
   const [paneMenuAnchor, setPaneMenuAnchor] = useState<{ x: number; y: number } | null>(null);
   const paneMenuPendingRef = useRef(false);
+  const connectPointer = useRef<{ start: { nodeId: string; x: number; y: number } | null; last: { x: number; y: number } | null }>({
+    start: null,
+    last: null,
+  });
+  const connectMoveCleanup = useRef<(() => void) | null>(null);
   useEffect(() => {
     setKitId(kitFromProfile(profile));
   }, [profile]);
@@ -211,6 +218,7 @@ function CanvasInner({
     : "";
   useEffect(() => {
     if (!arch.data) return;
+    if (endpointDragRef.current) return;
     const selectedIds = idsOfSelection(selectedRef.current);
     setNodes(toNodes(arch.data, marks, issueMarks, focusIds, strideById, selectedIds));
     setEdges(toEdges(arch.data, marks, issueMarks, selectedIds));
@@ -226,6 +234,16 @@ function CanvasInner({
     });
     return () => window.cancelAnimationFrame(frame);
   }, [fitView, graphKey]);
+
+  useEffect(
+    () => () => {
+      connectMoveCleanup.current?.();
+      connectStartRef.current = null;
+      connectPointerLastRef.current = null;
+      endpointDragRef.current = false;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (focusIds.length === 0) return;
@@ -380,21 +398,60 @@ function CanvasInner({
     [getEdges, getNodes, persist, setEdges, setNodes],
   );
 
-  const onConnect = useCallback(
-    (c: Connection) => {
-      if (locked || tool !== "connect") return;
-      const currentNodes = getNodes();
-      const source = currentNodes.find((n) => n.id === c.source);
-      const target = currentNodes.find((n) => n.id === c.target);
-      if (!isElementPair(source?.type, target?.type) || !c.source || !c.target) return;
-      const sourceKind = String((source?.data as { type?: string } | undefined)?.type ?? "");
-      const targetKind = String((target?.data as { type?: string } | undefined)?.type ?? "");
-      commitDraft(draftFlow(c.source, c.target, sourceKind, targetKind), {
-        sourceHandle: c.sourceHandle,
-        targetHandle: c.targetHandle,
-      });
+  const stopConnectPointer = useCallback(() => {
+    connectMoveCleanup.current?.();
+    connectMoveCleanup.current = null;
+    connectPointer.current.start = null;
+    connectPointer.current.last = null;
+    connectStartRef.current = null;
+    connectPointerLastRef.current = null;
+  }, []);
+
+  const onConnectStart = useCallback(
+    (event: MouseEvent | TouchEvent, params: { nodeId: string | null }) => {
+      if (!params.nodeId) return;
+      const client = eventClientPoint(event);
+      const p = screenToFlowPosition(client);
+      connectPointer.current.start = { nodeId: params.nodeId, x: p.x, y: p.y };
+      connectPointer.current.last = p;
+      connectStartRef.current = connectPointer.current.start;
+      connectPointerLastRef.current = p;
+      connectMoveCleanup.current?.();
+      const onMove = (move: PointerEvent) => {
+        const next = screenToFlowPosition({ x: move.clientX, y: move.clientY });
+        connectPointer.current.last = next;
+        connectPointerLastRef.current = next;
+      };
+      window.addEventListener("pointermove", onMove, true);
+      connectMoveCleanup.current = () => window.removeEventListener("pointermove", onMove, true);
     },
-    [commitDraft, getNodes, locked, tool],
+    [screenToFlowPosition],
+  );
+
+  const onConnectEnd = useCallback(
+    (event: MouseEvent | TouchEvent, state: FinalConnectionState) => {
+      try {
+        if (locked || tool !== "connect") return;
+        const fromNode = state.fromNode;
+        const toNode = state.toNode;
+        if (!fromNode || !toNode || fromNode.id === toNode.id) return;
+        if (!isElementPair(fromNode.type, toNode.type)) return;
+        if (state.isValid === false) return;
+        const drop = screenToFlowPosition(eventClientPoint(event));
+        const start = connectPointer.current.start ?? connectPointer.current.last ?? drop;
+        const sourceKind = String((fromNode.data as { type?: string } | undefined)?.type ?? "");
+        const targetKind = String((toNode.data as { type?: string } | undefined)?.type ?? "");
+        commitDraft(draftFlow(fromNode.id, toNode.id, sourceKind, targetKind), flowHandlesFromDrop(
+          graphNodeRect(fromNode),
+          graphNodeRect(toNode),
+          start,
+          drop,
+        ));
+      } finally {
+        stopConnectPointer();
+      }
+    },
+    [commitDraft, locked, screenToFlowPosition, stopConnectPointer, tool],
   );
 
   const onSelectionChange = useCallback(
@@ -425,7 +482,14 @@ function CanvasInner({
       );
       const next = clickConnect(connectFromRef.current, node.id, kinds);
       setConnectFrom(next.pending);
-      if (next.flow) commitDraft(next.flow);
+      if (next.flow) {
+        const current = getNodes();
+        const fromNode = current.find((n) => n.id === next.flow!.source_id);
+        const toNode = current.find((n) => n.id === next.flow!.target_id);
+        const handles =
+          fromNode && toNode ? handlesFacingRects(graphNodeRect(fromNode), graphNodeRect(toNode)) : undefined;
+        commitDraft(next.flow, handles);
+      }
     },
     [commitDraft, getNodes, locked, tool],
   );
@@ -656,7 +720,10 @@ function CanvasInner({
                   }
                 }}
                 onEdgesChange={onEdgesChange}
-                onConnect={onConnect}
+                onConnectStart={onConnectStart}
+                onConnectEnd={onConnectEnd}
+                connectionLineComponent={FlowConnectionLine}
+                connectionRadius={8}
                 onNodeClick={onNodeClick}
                 isValidConnection={(conn) => {
                   const current = getNodes();
@@ -883,6 +950,14 @@ function CanvasInner({
 function idsOfSelection(selection: Selection | null): string[] {
   if (!selection) return [];
   return selection.kind === "many" ? selection.ids : [selection.id];
+}
+
+function eventClientPoint(event: MouseEvent | TouchEvent): { x: number; y: number } {
+  if ("changedTouches" in event) {
+    const touch = event.touches[0] ?? event.changedTouches[0];
+    if (touch) return { x: touch.clientX, y: touch.clientY };
+  }
+  return { x: (event as MouseEvent).clientX, y: (event as MouseEvent).clientY };
 }
 
 function toNodes(
