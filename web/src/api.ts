@@ -239,6 +239,7 @@ export const client = {
       body: JSON.stringify(body),
     }),
   findings: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/findings`),
+  candidatesInbox: () => api<Array<Record<string, unknown>>>("/candidates"),
   findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
   remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
   patchFinding: (id: string, body: { status: string }) =>
