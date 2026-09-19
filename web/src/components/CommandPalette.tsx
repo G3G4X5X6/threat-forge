@@ -97,12 +97,7 @@ export default function CommandPalette() {
         label: title,
         hint: [kind, hit.subtitle ? String(hit.subtitle) : ""].filter(Boolean).join(" · "),
         run: () => {
-          if (kind === "threat" && hitModelId) {
-            setSelectedId(id);
-            nav(href);
-            return;
-          }
-          if (kind === "finding" && hitModelId) {
+          if ((kind === "threat" || kind === "finding" || kind === "risk" || kind === "control") && hitModelId) {
             setSelectedId(id);
             nav(href);
             return;

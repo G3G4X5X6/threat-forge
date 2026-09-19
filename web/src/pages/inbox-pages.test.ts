@@ -207,6 +207,7 @@ describe("Workspace revision compare", () => {
     expect(workspace).toContain('section("Rule exceptions"');
     expect(workspace).toContain('section("Treatments"');
     expect(workspace).toContain('section("Verifications"');
+    expect(workspace).toContain('section("Evidence"');
     expect(workspace).toContain('openDomain("assets"');
   });
 });

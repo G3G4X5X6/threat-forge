@@ -793,6 +793,8 @@ pub struct ArchitectureDiff {
     pub treatments: EntityDiff,
     #[serde(default)]
     pub verifications: EntityDiff,
+    #[serde(default)]
+    pub evidence: EntityDiff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema, Default)]
@@ -860,6 +862,7 @@ impl CanonicalModel {
             rule_exceptions: diff_rule_exceptions(self, other),
             treatments: diff_treatments(self, other),
             verifications: diff_verifications(self, other),
+            evidence: diff_evidence(self, other),
         }
     }
 }
@@ -1054,6 +1057,47 @@ fn verification_rows(model: &CanonicalModel) -> &[ExportedVerification] {
         .as_ref()
         .and_then(|security| security.verifications.as_deref())
         .unwrap_or(&[])
+}
+
+fn evidence_rows(model: &CanonicalModel) -> &[ExportedEvidence] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.evidence.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_evidence(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        evidence_rows(from)
+            .iter()
+            .map(evidence_entry)
+            .map(ComparedRecord::into_entry),
+        evidence_rows(to)
+            .iter()
+            .map(evidence_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn evidence_entry(row: &ExportedEvidence) -> ComparedRecord {
+    let label = if row.title.trim().is_empty() {
+        row.id.clone()
+    } else {
+        row.title.clone()
+    };
+    ComparedRecord {
+        id: row.id.clone(),
+        label,
+        fields: vec![
+            text_field("kind", Some(&row.kind)),
+            text_field("title", Some(&row.title)),
+            text_field("body", row.body.as_deref()),
+            text_field("url", row.url.as_deref()),
+            text_field("related_type", row.related_type.as_deref()),
+            text_field("related_id", row.related_id.as_deref()),
+        ],
+    }
 }
 
 fn diff_verifications(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {

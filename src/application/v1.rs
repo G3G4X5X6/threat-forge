@@ -99,6 +99,7 @@ pub struct RevisionDiff {
     pub rule_exceptions: crate::canonical::EntityDiff,
     pub treatments: crate::canonical::EntityDiff,
     pub verifications: crate::canonical::EntityDiff,
+    pub evidence: crate::canonical::EntityDiff,
     /// Backward-compatible flat element id lists (same as `elements.added` / `elements.removed` ids).
     pub added_elements: Vec<String>,
     pub removed_elements: Vec<String>,
@@ -720,7 +721,7 @@ pub async fn diff_revisions(
         || !to.findings.is_empty()
         || !to.remediations.is_empty();
     let note = if has_domain {
-        "Compare covers CanonicalModel architecture, inventory (assets, data), review records (comments, references, rule exceptions, treatments, verifications), and domain summaries (threats, risks, candidates, controls, findings, remediations). Older architecture-only revisions show empty domain sections.".into()
+        "Compare covers CanonicalModel architecture, inventory (assets, data), review records (comments, references, rule exceptions, treatments, verifications, evidence), and domain summaries (threats, risks, candidates, controls, findings, remediations). Older architecture-only revisions show empty domain sections.".into()
     } else {
         "Compare covers CanonicalModel architecture and inventory (assets, data). These revisions have no domain object summaries (architecture-only snapshots).".into()
     };
@@ -749,6 +750,7 @@ pub async fn diff_revisions(
         rule_exceptions: arch.rule_exceptions,
         treatments: arch.treatments,
         verifications: arch.verifications,
+        evidence: arch.evidence,
         added_elements: added,
         removed_elements: removed,
     })
@@ -1970,6 +1972,69 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
             model_id: Some(model_id.clone()),
             project_id: None,
             href: format!("/models/{model_id}?tab=findings"),
+        });
+    }
+
+    let mut risk_sql = String::from(
+        "SELECT id, title, model_id, status FROM risks
+         WHERE organization_id=? AND lower(title) LIKE ?",
+    );
+    if scope_models {
+        risk_sql.push_str(" AND ");
+        risk_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    risk_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let mut risk_query = sqlx::query_as::<_, (String, String, String, String)>(&risk_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern);
+    if scope_models {
+        risk_query = risk_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let risks = risk_query.fetch_all(pool).await?;
+    for (id, title, model_id, status) in risks {
+        hits.push(SearchHit {
+            kind: "risk".into(),
+            id: id.clone(),
+            title,
+            subtitle: Some(status),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=risks&selected={id}"),
+        });
+    }
+
+    let mut control_sql = String::from(
+        "SELECT id, control_id, model_id, status FROM control_implementations
+         WHERE organization_id=? AND (lower(control_id) LIKE ? OR lower(COALESCE(notes,'')) LIKE ?)",
+    );
+    if scope_models {
+        control_sql.push_str(" AND ");
+        control_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    control_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let mut control_query = sqlx::query_as::<_, (String, String, String, String)>(&control_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        control_query = control_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let controls = control_query.fetch_all(pool).await?;
+    for (id, control_id, model_id, status) in controls {
+        hits.push(SearchHit {
+            kind: "control".into(),
+            id: id.clone(),
+            title: control_id,
+            subtitle: Some(status),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=controls&selected={id}"),
         });
     }
 

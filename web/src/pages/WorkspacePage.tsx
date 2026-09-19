@@ -3404,6 +3404,7 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Rule exceptions", diff.data.rule_exceptions ?? emptyDiff, (id) => openDomain("candidates", id))}
           {section("Treatments", diff.data.treatments ?? emptyDiff, (id) => openDomain("risks", id))}
           {section("Verifications", diff.data.verifications ?? emptyDiff, (id) => openDomain("controls", id))}
+          {section("Evidence", diff.data.evidence ?? emptyDiff, (id) => openDomain("evidence", id))}
         </div>
       )}
       <table className="table">

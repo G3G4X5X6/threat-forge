@@ -9631,3 +9631,127 @@ async fn controls_inbox_lists_unverified_implementations() {
         "{inbox}"
     );
 }
+
+#[tokio::test]
+async fn revision_compare_includes_evidence() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Evidence compare").await;
+    let (status, before) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "empty"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let from = before["revision_id"].as_str().unwrap();
+    let (status, evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Packet capture",
+                "body": "Unauthenticated call from the internet"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+    let (status, after) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "noted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    let to = after["revision_id"].as_str().unwrap();
+    let (status, diff) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diff?from={from}&to={to}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let rows = diff["evidence"]["added"]
+        .as_array()
+        .expect("evidence added");
+    assert!(
+        rows.iter().any(|row| row["label"] == "Packet capture"),
+        "{diff}"
+    );
+}
+
+#[tokio::test]
+async fn search_finds_risks_and_controls() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search risks").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Gateway exposure", "likelihood": 3, "impact": 4})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "authentication-required", "notes": "Edge login"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap();
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=gateway", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "risk"
+                && hit["id"] == risk_id
+                && hit["title"] == "Gateway exposure"
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=risks&selected={risk_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=authentication-required",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "control"
+                && hit["id"] == control_id
+                && hit["title"] == "authentication-required"
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=controls&selected={control_id}"))
+        }),
+        "{found}"
+    );
+}

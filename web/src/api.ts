@@ -700,6 +700,7 @@ export type RevisionDiff = {
   rule_exceptions?: EntityDiff;
   treatments?: EntityDiff;
   verifications?: EntityDiff;
+  evidence?: EntityDiff;
   added_elements: string[];
   removed_elements: string[];
 };
