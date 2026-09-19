@@ -3,7 +3,7 @@
 Validation Rules are independent from Threat Rules.
 
 Output levels:
-- Error: model cannot safely be analyzed/published.
+- Error: model cannot safely be analyzed or published. `POST /threat-models/{id}/transition` to `published` is refused while any error remains, and the message lists the error codes. Warnings do not block publish. Earlier transitions stay available so review can see the issues.
 - Warning: suspicious or incomplete modeling.
 - Info: improvement suggestion.
 

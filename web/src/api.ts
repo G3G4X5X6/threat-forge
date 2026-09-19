@@ -273,6 +273,7 @@ export const client = {
     const query = trimmed ? `?assignee=${encodeURIComponent(trimmed)}` : "";
     return api<Array<Record<string, unknown>>>(`/candidates${query}`);
   },
+  controlsInbox: () => api<Array<Record<string, unknown>>>("/controls"),
   findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
   remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
   patchFinding: (id: string, body: { status: string }) =>
@@ -518,6 +519,7 @@ export const client = {
       open_candidates: number;
       open_risks: number;
       open_findings: number;
+      open_controls: number;
       open_remediation: number;
     }>("/dashboard"),
   runs: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/analysis-runs`),
@@ -691,6 +693,13 @@ export type RevisionDiff = {
   controls?: EntityDiff;
   findings?: EntityDiff;
   remediations?: EntityDiff;
+  assets?: EntityDiff;
+  data?: EntityDiff;
+  comments?: EntityDiff;
+  references?: EntityDiff;
+  rule_exceptions?: EntityDiff;
+  treatments?: EntityDiff;
+  verifications?: EntityDiff;
   added_elements: string[];
   removed_elements: string[];
 };

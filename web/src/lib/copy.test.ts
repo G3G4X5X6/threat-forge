@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds, candidateSeverityValid, riskStatusValid } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -71,6 +71,15 @@ describe("workspace copy helpers", () => {
     expect(nextTransition("draft")).toEqual({ next: "in_review", label: "Send to review" });
     expect(nextTransition("published")?.next).toBe("archived");
     expect(nextTransition("unknown")).toBeNull();
+  });
+
+  it("blocks publish only when validation errors are known", () => {
+    expect(publishBlocked("in_review", [{ level: "error", code: "DANGLING_FLOW" }])).toBeNull();
+    expect(publishBlocked("published", undefined)).toBeNull();
+    expect(publishBlocked("published", [{ level: "warning", code: "SELF_FLOW" }])).toBeNull();
+    expect(publishBlocked("published", [{ level: "error", code: "UNKNOWN_DATA" }])).toBe(
+      "Validation errors block publish: UNKNOWN_DATA",
+    );
   });
 
   it("requires a human reason for reject and suppress only", () => {

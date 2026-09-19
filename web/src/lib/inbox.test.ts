@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { candidateReviewHref, inboxWorkHint, selectedQueryValue } from "./inbox";
+import { candidateReviewHref, controlWorkspaceHref, inboxWorkHint, selectedQueryValue } from "./inbox";
 
 describe("candidateReviewHref", () => {
   it("deep-links to the model Review tab with the candidate selected", () => {
     expect(candidateReviewHref("model-1", "cand-9")).toBe(
       "/models/model-1?tab=candidates&selected=cand-9",
+    );
+    expect(controlWorkspaceHref("model-1", "ctrl-9")).toBe(
+      "/models/model-1?tab=controls&selected=ctrl-9",
     );
   });
 });
@@ -22,26 +25,31 @@ describe("selectedQueryValue", () => {
 
 describe("inboxWorkHint", () => {
   it("links candidate, finding, and remediation counts; leaves risks as text", () => {
-    expect(inboxWorkHint({ open_candidates: 2, open_findings: 1, open_risks: 1, open_remediation: 1 })).toEqual({
+    expect(inboxWorkHint({ open_candidates: 2, open_findings: 1, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "candidates",
       href: "/findings#candidates",
       text: "2 candidates still need a human decision.",
     });
-    expect(inboxWorkHint({ open_candidates: 0, open_findings: 3, open_risks: 1, open_remediation: 1 })).toEqual({
+    expect(inboxWorkHint({ open_candidates: 0, open_findings: 3, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "findings",
       href: "/findings#findings",
       text: "3 findings are still open.",
     });
-    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_risks: 4, open_remediation: 1 })).toEqual({
+    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 2, open_risks: 4, open_remediation: 1 })).toEqual({
+      kind: "controls",
+      href: "/findings#controls",
+      text: "2 controls still need verification.",
+    });
+    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 4, open_remediation: 1 })).toEqual({
       kind: "risks",
       text: "4 open risks remain untreated.",
     });
-    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_risks: 0, open_remediation: 5 })).toEqual({
+    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 5 })).toEqual({
       kind: "remediation",
       href: "/findings#remediation",
       text: "5 remediation tasks are still open.",
     });
-    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_risks: 0, open_remediation: 0 })).toBeNull();
+    expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 0 })).toBeNull();
     expect(inboxWorkHint(undefined)).toBeNull();
   });
 });

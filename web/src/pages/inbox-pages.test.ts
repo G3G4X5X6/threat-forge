@@ -11,14 +11,18 @@ const workspace = readFileSync(join(dir, "WorkspacePage.tsx"), "utf8");
 describe("Findings Center candidates queue", () => {
   it("lists pending candidates above findings and deep-links to Review", () => {
     expect(findings).toContain('id="candidates"');
+    expect(findings).toContain('id="controls"');
     expect(findings).toContain('id="findings"');
     expect(findings).toContain('id="remediation"');
     expect(findings).toContain("No candidates waiting for review.");
+    expect(findings).toContain("No controls waiting for verification.");
     expect(findings).toContain(
-      "Organization queue for candidates awaiting review, findings, and open remediation.",
+      "Organization queue for candidates awaiting review, controls still needing verification, findings, and open remediation.",
     );
     expect(findings).toContain("candidatesInbox");
+    expect(findings).toContain("controlsInbox");
     expect(findings).toContain("candidateReviewHref");
+    expect(findings).toContain("controlWorkspaceHref");
     expect(findings).not.toMatch(/\b(accept|reject|suppress)\b/i);
     const candidatesBlock = findings.slice(
       findings.indexOf('id="candidates"'),
@@ -28,7 +32,8 @@ describe("Findings Center candidates queue", () => {
     expect(candidatesBlock).toContain("Assignee");
     expect(candidatesBlock).toContain("row.assignee");
     expect(candidatesBlock).toContain("Candidate assignee filter");
-    expect(findings.indexOf('id="candidates"')).toBeLessThan(findings.indexOf('id="findings"'));
+    expect(findings.indexOf('id="candidates"')).toBeLessThan(findings.indexOf('id="controls"'));
+    expect(findings.indexOf('id="controls"')).toBeLessThan(findings.indexOf('id="findings"'));
   });
 });
 
@@ -195,6 +200,14 @@ describe("Workspace revision compare", () => {
     expect(workspace).toContain('openDomain("controls"');
     expect(workspace).toContain('section("Findings"');
     expect(workspace).toContain('section("Remediation"');
+    expect(workspace).toContain('section("Assets"');
+    expect(workspace).toContain('section("Data"');
+    expect(workspace).toContain('section("Comments"');
+    expect(workspace).toContain('section("References"');
+    expect(workspace).toContain('section("Rule exceptions"');
+    expect(workspace).toContain('section("Treatments"');
+    expect(workspace).toContain('section("Verifications"');
+    expect(workspace).toContain('openDomain("assets"');
   });
 });
 

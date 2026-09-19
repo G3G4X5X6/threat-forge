@@ -23,6 +23,12 @@
 ### Trust boundaries
 {{architecture.boundaries}}
 
+### Assets
+{{architecture.assets}}
+
+### Data
+{{architecture.data}}
+
 ## Threats
 {{threats}}
 

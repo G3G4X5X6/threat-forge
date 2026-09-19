@@ -151,6 +151,8 @@ pub fn render_technical(
             elements => architecture_elements(model, format),
             flows => architecture_flows(model, format),
             boundaries => architecture_boundaries(model, format),
+            assets => item_list(inventory_lines(&model.assets), format),
+            data => item_list(inventory_lines(&model.data), format),
             diagram => diagram,
         },
         threats => item_list(threat_lines(threats, candidates), format),
@@ -304,7 +306,45 @@ fn architecture_flows(model: &CanonicalModel, format: ReportFormat) -> String {
 }
 
 fn architecture_boundaries(model: &CanonicalModel, format: ReportFormat) -> String {
-    item_list(model.boundaries.iter().map(|b| b.name.clone()), format)
+    item_list(
+        model
+            .boundaries
+            .iter()
+            .map(|boundary| boundary.name.clone()),
+        format,
+    )
+}
+
+fn inventory_lines(rows: &[serde_json::Value]) -> impl Iterator<Item = String> + '_ {
+    rows.iter().filter_map(|row| {
+        let name = row
+            .get("name")
+            .and_then(|value| value.as_str())
+            .filter(|name| !name.is_empty())?;
+        let qualifiers: Vec<String> = ["classification", "sensitivity"]
+            .into_iter()
+            .filter_map(|key| {
+                row.get(key)
+                    .and_then(|value| value.as_str())
+                    .filter(|value| !value.is_empty())
+                    .map(|value| format!("{key} {value}"))
+            })
+            .collect();
+        let mut line = if qualifiers.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} — {}", qualifiers.join(", "))
+        };
+        if let Some(description) = row
+            .get("description")
+            .and_then(|value| value.as_str())
+            .filter(|value| !value.is_empty())
+        {
+            line.push_str(" — ");
+            line.push_str(description);
+        }
+        Some(line)
+    })
 }
 
 fn control_line(

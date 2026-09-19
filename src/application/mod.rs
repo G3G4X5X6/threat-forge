@@ -1443,9 +1443,10 @@ pub async fn put_architecture(
     ctx: &TenantCtx,
     model_id: &str,
     body: ArchitectureWrite,
+    allow_locked: bool,
 ) -> AppResult<Architecture> {
     let model = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
-    if model.architecture_locked {
+    if model.architecture_locked && !allow_locked {
         return Err(AppError::Locked);
     }
     let ts = now();
@@ -1650,6 +1651,8 @@ pub async fn put_architecture(
     snapshot.profile = Some(crate::canonical::ExportedProfile {
         name: model.profile.clone(),
     });
+    snapshot.architecture_locked = Some(model.architecture_locked);
+    snapshot.status = Some(model.status.clone());
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -1702,6 +1705,8 @@ pub async fn record_model_revision(
     snapshot.profile = Some(crate::canonical::ExportedProfile {
         name: model.profile.clone(),
     });
+    snapshot.architecture_locked = Some(model.architecture_locked);
+    snapshot.status = Some(model.status.clone());
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -1886,6 +1891,8 @@ pub async fn canonical_for_model(
     canonical.profile = Some(crate::canonical::ExportedProfile {
         name: model.profile.clone(),
     });
+    canonical.architecture_locked = Some(model.architecture_locked);
+    canonical.status = Some(model.status.clone());
     canonical.project_id = Some(model.project_id.clone());
     canonical.project_name =
         sqlx::query_scalar("SELECT name FROM projects WHERE id=? AND organization_id=?")
@@ -5990,6 +5997,48 @@ async fn apply_imported_identity(
     Ok(())
 }
 
+fn lifecycle_status(raw: &str) -> AppResult<&str> {
+    match raw {
+        "draft" | "in_review" | "approved" | "published" | "archived" => Ok(raw),
+        _ => Err(AppError::Validation(
+            "imported model status must be draft, in_review, approved, published, or archived"
+                .into(),
+        )),
+    }
+}
+
+async fn apply_imported_status(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    current: &str,
+    raw: &str,
+) -> AppResult<()> {
+    let next = lifecycle_status(raw)?;
+    if next == current {
+        return Ok(());
+    }
+    sqlx::query("UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?")
+        .bind(next)
+        .bind(now())
+        .bind(model_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "transition",
+        None,
+        json!({"from": current, "to": next, "via": "restore"}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn import_model(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -6004,25 +6053,39 @@ pub async fn import_model(
             "import failed validation: {issues:?}"
         )));
     }
+    let live = get_model(pool, ctx, model_id).await?;
+    let rewrite_locked = apply_identity && live.architecture_locked;
+    if rewrite_locked {
+        let _ = get_model_for(pool, ctx, model_id, Permission::ModelLock).await?;
+    }
     put_architecture(
         pool,
         ctx,
         model_id,
         architecture_write_from_canonical(&parsed),
+        rewrite_locked,
     )
     .await?;
-    if let Some(security) = parsed.security {
-        apply_imported_security(pool, ctx, model_id, &security).await?;
+    if let Some(ref security) = parsed.security {
+        apply_imported_security(pool, ctx, model_id, security).await?;
     }
-    if let Some(policy) = parsed.analysis_policy {
-        apply_imported_analysis_policy(pool, ctx, model_id, &policy).await?;
+    if let Some(ref policy) = parsed.analysis_policy {
+        apply_imported_analysis_policy(pool, ctx, model_id, policy).await?;
     }
-    if let Some(profile) = parsed.profile {
-        apply_imported_profile(pool, ctx, model_id, profile.name).await?;
+    if let Some(ref profile) = parsed.profile {
+        apply_imported_profile(pool, ctx, model_id, profile.name.clone()).await?;
     }
     apply_imported_inventory(pool, ctx, model_id, &parsed.assets, &parsed.data).await?;
     if apply_identity {
         apply_imported_identity(pool, ctx, model_id, &parsed).await?;
+        if let Some(locked) = parsed.architecture_locked {
+            if locked != live.architecture_locked {
+                set_lock(pool, ctx, model_id, locked).await?;
+            }
+        }
+        if let Some(status) = parsed.status.as_deref() {
+            apply_imported_status(pool, ctx, model_id, &live.status, status).await?;
+        }
     }
     get_architecture(pool, ctx, model_id).await
 }
@@ -7005,16 +7068,17 @@ pub async fn commit_import_draft(
         ctx,
         model_id,
         architecture_write_from_canonical(&parsed),
+        false,
     )
     .await?;
-    if let Some(security) = parsed.security {
-        apply_imported_security(&state.pool, ctx, model_id, &security).await?;
+    if let Some(ref security) = parsed.security {
+        apply_imported_security(&state.pool, ctx, model_id, security).await?;
     }
-    if let Some(policy) = parsed.analysis_policy {
-        apply_imported_analysis_policy(&state.pool, ctx, model_id, &policy).await?;
+    if let Some(ref policy) = parsed.analysis_policy {
+        apply_imported_analysis_policy(&state.pool, ctx, model_id, policy).await?;
     }
-    if let Some(profile) = parsed.profile {
-        apply_imported_profile(&state.pool, ctx, model_id, profile.name).await?;
+    if let Some(ref profile) = parsed.profile {
+        apply_imported_profile(&state.pool, ctx, model_id, profile.name.clone()).await?;
     }
     apply_imported_inventory(&state.pool, ctx, model_id, &parsed.assets, &parsed.data).await?;
     apply_imported_identity(&state.pool, ctx, model_id, &parsed).await?;

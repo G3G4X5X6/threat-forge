@@ -20,7 +20,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -210,6 +210,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   });
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => client.templates() });
   const step = nextTransition(String(model.data?.status ?? "draft"));
+  const publishBlock = publishBlocked(step?.next, validate.data?.issues);
   const transition = useMutation({
     mutationFn: (status: string) => client.transition(modelId, status),
     onSuccess: () => {
@@ -305,7 +306,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <div className="toolstrip">
               <span className="chip">{prettyStatus(String(model.data?.status ?? "draft"))}</span>
               {step && (
-                <button className="btn" onClick={() => transition.mutate(step.next)} disabled={transition.isPending}>
+                <button
+                  className="btn"
+                  onClick={() => transition.mutate(step.next)}
+                  disabled={transition.isPending || Boolean(publishBlock)}
+                  title={publishBlock ?? undefined}
+                >
                   {step.label}
                 </button>
               )}
@@ -3391,6 +3397,13 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Controls", diff.data.controls ?? emptyDiff, (id) => openDomain("controls", id))}
           {section("Findings", diff.data.findings ?? emptyDiff, (id) => openDomain("findings", id))}
           {section("Remediation", diff.data.remediations ?? emptyDiff, (id) => openDomain("remediation", id))}
+          {section("Assets", diff.data.assets ?? emptyDiff, (id) => openDomain("assets", id))}
+          {section("Data", diff.data.data ?? emptyDiff, (id) => openDomain("assets", id))}
+          {section("Comments", diff.data.comments ?? emptyDiff, (id) => openDomain("activity", id))}
+          {section("References", diff.data.references ?? emptyDiff, (id) => openDomain("evidence", id))}
+          {section("Rule exceptions", diff.data.rule_exceptions ?? emptyDiff, (id) => openDomain("candidates", id))}
+          {section("Treatments", diff.data.treatments ?? emptyDiff, (id) => openDomain("risks", id))}
+          {section("Verifications", diff.data.verifications ?? emptyDiff, (id) => openDomain("controls", id))}
         </div>
       )}
       <table className="table">

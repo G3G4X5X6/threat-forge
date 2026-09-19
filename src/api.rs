@@ -46,6 +46,7 @@ const SESSION_COOKIE: &str = "tm_session";
         analyze_model,
         list_candidates,
         list_candidates_inbox,
+        list_controls_inbox,
         accept_candidate,
         patch_candidate,
         bulk_review_candidates,
@@ -170,6 +171,7 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/findings", get(list_findings))
         .route("/findings/{id}", axum::routing::patch(patch_finding))
         .route("/candidates", get(list_candidates_inbox))
+        .route("/controls", get(list_controls_inbox))
         .route("/findings", get(list_findings_inbox))
         .route("/remediation", get(list_remediation_inbox))
         .route(
@@ -699,7 +701,7 @@ async fn put_architecture(
     Path(id): Path<String>,
     Json(body): Json<ArchitectureWrite>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let architecture = application::put_architecture(&state.pool, &ctx, &id, body).await?;
+    let architecture = application::put_architecture(&state.pool, &ctx, &id, body, false).await?;
     application::maybe_policy_analysis(&state, &ctx, &id, "save").await?;
     Ok(Json(serde_json::to_value(architecture)?))
 }
@@ -964,6 +966,16 @@ async fn list_candidates_inbox(
     Ok(Json(serde_json::to_value(
         application::v1::list_candidates_inbox(&state.pool, &ctx, query.assignee.as_deref())
             .await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/controls")]
+async fn list_controls_inbox(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_controls_inbox(&state.pool, &ctx).await?,
     )?))
 }
 

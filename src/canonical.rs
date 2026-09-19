@@ -57,6 +57,17 @@ pub struct CanonicalModel {
     /// it and leave the stored profile alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<ExportedProfile>,
+    /// Architecture freeze. Present on export and revision snapshots, including false,
+    /// so restore can roll the lock back. Older files omit it and leave the stored
+    /// lock alone. File import does not change the lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture_locked: Option<bool>,
+    /// Lifecycle (`draft`, `in_review`, `approved`, `published`, `archived`). Present
+    /// on export and revision snapshots so restore can roll it back, including a jump
+    /// the transition graph would reject. Older files omit it. File import does not
+    /// change it, and restore does not fire the publish analysis trigger.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// Compact domain-object fingerprint stored inside revision snapshots for Compare.
@@ -570,6 +581,8 @@ impl CanonicalModel {
             security: None,
             analysis_policy: None,
             profile: None,
+            architecture_locked: None,
+            status: None,
         }
     }
 }
@@ -766,6 +779,20 @@ pub struct ArchitectureDiff {
     pub findings: EntityDiff,
     #[serde(default)]
     pub remediations: EntityDiff,
+    #[serde(default)]
+    pub assets: EntityDiff,
+    #[serde(default)]
+    pub data: EntityDiff,
+    #[serde(default)]
+    pub comments: EntityDiff,
+    #[serde(default)]
+    pub references: EntityDiff,
+    #[serde(default)]
+    pub rule_exceptions: EntityDiff,
+    #[serde(default)]
+    pub treatments: EntityDiff,
+    #[serde(default)]
+    pub verifications: EntityDiff,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema, Default)]
@@ -826,6 +853,13 @@ impl CanonicalModel {
             controls: diff_domain_summaries(&self.controls, &other.controls),
             findings: diff_domain_summaries(&self.findings, &other.findings),
             remediations: diff_domain_summaries(&self.remediations, &other.remediations),
+            assets: diff_inventory(&self.assets, &other.assets),
+            data: diff_inventory(&self.data, &other.data),
+            comments: diff_comments(self, other),
+            references: diff_references(self, other),
+            rule_exceptions: diff_rule_exceptions(self, other),
+            treatments: diff_treatments(self, other),
+            verifications: diff_verifications(self, other),
         }
     }
 }
@@ -849,6 +883,273 @@ fn diff_domain_summaries(from: &[DomainObjectSummary], to: &[DomainObjectSummary
         to.iter()
             .map(|item| (item.id.clone(), item.title.clone(), domain_fields(item))),
     )
+}
+
+fn diff_inventory(from: &[Value], to: &[Value]) -> EntityDiff {
+    diff_entities(
+        from.iter()
+            .filter_map(inventory_entry)
+            .map(ComparedRecord::into_entry),
+        to.iter()
+            .filter_map(inventory_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+struct ComparedRecord {
+    id: String,
+    label: String,
+    fields: Vec<(String, String)>,
+}
+
+impl ComparedRecord {
+    fn into_entry(self) -> (String, String, Vec<(String, String)>) {
+        (self.id, self.label, self.fields)
+    }
+}
+
+fn comment_rows(model: &CanonicalModel) -> &[ExportedComment] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.comments.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_comments(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        comment_rows(from)
+            .iter()
+            .map(comment_entry)
+            .map(ComparedRecord::into_entry),
+        comment_rows(to)
+            .iter()
+            .map(comment_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn reference_rows(model: &CanonicalModel) -> &[ExportedReference] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.references.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_references(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        reference_rows(from)
+            .iter()
+            .map(reference_entry)
+            .map(ComparedRecord::into_entry),
+        reference_rows(to)
+            .iter()
+            .map(reference_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn exception_rows(model: &CanonicalModel) -> &[ExportedRuleException] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.rule_exceptions.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_rule_exceptions(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        exception_rows(from)
+            .iter()
+            .map(exception_entry)
+            .map(ComparedRecord::into_entry),
+        exception_rows(to)
+            .iter()
+            .map(exception_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn text_field(name: &str, value: Option<&str>) -> (String, String) {
+    (name.to_string(), value.unwrap_or("").trim().to_string())
+}
+
+fn comment_entry(row: &ExportedComment) -> ComparedRecord {
+    let label = if row.body.trim().is_empty() {
+        row.id.clone()
+    } else {
+        row.body.clone()
+    };
+    ComparedRecord {
+        id: row.id.clone(),
+        label,
+        fields: vec![
+            text_field("body", Some(&row.body)),
+            text_field("related_type", row.related_type.as_deref()),
+            text_field("related_id", row.related_id.as_deref()),
+        ],
+    }
+}
+
+fn reference_entry(row: &ExportedReference) -> ComparedRecord {
+    let label = if row.title.trim().is_empty() {
+        row.id.clone()
+    } else {
+        row.title.clone()
+    };
+    ComparedRecord {
+        id: row.id.clone(),
+        label,
+        fields: vec![
+            text_field("title", Some(&row.title)),
+            text_field("url", Some(&row.url)),
+            text_field("related_type", Some(&row.related_type)),
+            text_field("related_id", Some(&row.related_id)),
+        ],
+    }
+}
+
+fn exception_entry(row: &ExportedRuleException) -> ComparedRecord {
+    let label = if row.rule_id.trim().is_empty() {
+        row.id.clone()
+    } else {
+        row.rule_id.clone()
+    };
+    ComparedRecord {
+        id: row.id.clone(),
+        label,
+        fields: vec![
+            text_field("rule_id", Some(&row.rule_id)),
+            text_field("reason", Some(&row.reason)),
+            text_field("expires_at", row.expires_at.as_deref()),
+        ],
+    }
+}
+
+fn treatment_rows(model: &CanonicalModel) -> &[ExportedTreatment] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.treatments.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_treatments(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        treatment_rows(from)
+            .iter()
+            .map(treatment_entry)
+            .map(ComparedRecord::into_entry),
+        treatment_rows(to)
+            .iter()
+            .map(treatment_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn verification_rows(model: &CanonicalModel) -> &[ExportedVerification] {
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.verifications.as_deref())
+        .unwrap_or(&[])
+}
+
+fn diff_verifications(from: &CanonicalModel, to: &CanonicalModel) -> EntityDiff {
+    diff_entities(
+        verification_rows(from)
+            .iter()
+            .map(verification_entry)
+            .map(ComparedRecord::into_entry),
+        verification_rows(to)
+            .iter()
+            .map(verification_entry)
+            .map(ComparedRecord::into_entry),
+    )
+}
+
+fn noted_label(id: &str, notes: Option<&str>, fallback: &str) -> String {
+    notes
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let fallback = fallback.trim();
+            if fallback.is_empty() {
+                None
+            } else {
+                Some(fallback.to_string())
+            }
+        })
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn treatment_entry(row: &ExportedTreatment) -> ComparedRecord {
+    ComparedRecord {
+        id: row.id.clone(),
+        label: noted_label(&row.id, row.notes.as_deref(), &row.strategy),
+        fields: vec![
+            text_field("strategy", Some(&row.strategy)),
+            text_field("status", Some(&row.status)),
+            text_field("notes", row.notes.as_deref()),
+            text_field("risk_id", Some(&row.risk_id)),
+        ],
+    }
+}
+
+fn verification_entry(row: &ExportedVerification) -> ComparedRecord {
+    ComparedRecord {
+        id: row.id.clone(),
+        label: noted_label(&row.id, row.notes.as_deref(), &row.result),
+        fields: vec![
+            text_field("result", Some(&row.result)),
+            text_field("notes", row.notes.as_deref()),
+            text_field("implementation_id", Some(&row.implementation_id)),
+        ],
+    }
+}
+
+fn inventory_entry(row: &Value) -> Option<ComparedRecord> {
+    let id = row
+        .get("id")
+        .and_then(|value| value.as_str())
+        .filter(|id| !id.is_empty())?;
+    let name = row
+        .get("name")
+        .and_then(|value| value.as_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(id)
+        .to_string();
+    let text = |key: &str| {
+        row.get(key)
+            .and_then(|value| value.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let element_ids = row
+        .get("element_ids")
+        .and_then(|value| value.as_array())
+        .map(|ids| {
+            let mut values: Vec<String> = ids
+                .iter()
+                .filter_map(|value| value.as_str().map(str::to_string))
+                .collect();
+            values.sort();
+            values.join(",")
+        })
+        .unwrap_or_default();
+    Some(ComparedRecord {
+        id: id.to_string(),
+        label: name.clone(),
+        fields: vec![
+            ("name".into(), name),
+            ("description".into(), text("description")),
+            ("classification".into(), text("classification")),
+            ("sensitivity".into(), text("sensitivity")),
+            ("element_ids".into(), element_ids),
+        ],
+    })
 }
 
 fn flow_label(f: &CanonicalFlow) -> String {
@@ -1008,6 +1309,8 @@ mod tests {
             security: None,
             analysis_policy: None,
             profile: None,
+            architecture_locked: None,
+            status: None,
         }
     }
 

@@ -8951,3 +8951,683 @@ async fn snapshot_restore_rolls_back_model_identity() {
     assert!(model["environment"].is_null(), "{model}");
     assert_eq!(model["tags_json"], "[]", "{model}");
 }
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_architecture_lock() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Lock snapshot").await;
+    let (status, unlocked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "unlocked"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{unlocked}");
+    let unlocked_id = unlocked["id"].as_str().unwrap();
+    let (status, locked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/lock"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{locked}");
+    assert_eq!(locked["architecture_locked"], true, "{locked}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{unlocked_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["architecture_locked"], false, "{model}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/lock"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, locked_snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "locked"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{locked_snap}");
+    let locked_id = locked_snap["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/unlock"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{locked_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["architecture_locked"], true, "{model}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_lifecycle_status() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Status snapshot").await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "draft"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{draft}");
+    let draft_id = draft["id"].as_str().unwrap();
+    let (status, reviewed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "in_review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reviewed}");
+    assert_eq!(reviewed["status"], "in_review", "{reviewed}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{draft_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["status"], "draft", "{model}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "in_review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, review_snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "in review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{review_snap}");
+    let review_id = review_snap["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "draft"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{review_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["status"], "in_review", "{model}");
+}
+
+#[tokio::test]
+async fn revision_compare_includes_assets_and_data() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Inventory compare").await;
+    let (status, before) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "empty"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let from = before["revision_id"].as_str().unwrap();
+    let (status, asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Customer records", "classification": "confidential"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Payment card", "sensitivity": "restricted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    let (status, after) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "inventory"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    let to = after["revision_id"].as_str().unwrap();
+    let (status, diff) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diff?from={from}&to={to}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let assets = diff["assets"]["added"].as_array().expect("assets added");
+    assert!(
+        assets.iter().any(|row| row["label"] == "Customer records"),
+        "{diff}"
+    );
+    let data_added = diff["data"]["added"].as_array().expect("data added");
+    assert!(
+        data_added.iter().any(|row| row["label"] == "Payment card"),
+        "{diff}"
+    );
+}
+
+#[tokio::test]
+async fn technical_report_lists_assets_and_data() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Inventory report").await;
+    let (status, asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Customer records", "classification": "confidential"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Payment card", "sensitivity": "restricted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("### Assets"), "{body}");
+    assert!(body.contains("Customer records"), "{body}");
+    assert!(body.contains("confidential"), "{body}");
+    assert!(body.contains("### Data"), "{body}");
+    assert!(body.contains("Payment card"), "{body}");
+    assert!(body.contains("restricted"), "{body}");
+}
+
+#[tokio::test]
+async fn publish_refuses_validation_errors_and_allows_warnings() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Publish gate").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "client", "type": "external_entity", "name": "Client", "position": {"x": 40, "y": 80}},
+                    {"id": "api", "type": "process", "name": "API", "position": {"x": 240, "y": 80}}
+                ],
+                "flows": [
+                    {"id": "f1", "source_id": "client", "target_id": "api", "protocol": "HTTPS", "data_ids": ["missing-card"]}
+                ]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    for next in ["in_review", "approved"] {
+        let (status, model) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/transition"),
+                Some(json!({"status": next})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{model}");
+        assert_eq!(model["status"], next, "{model}");
+    }
+    let (status, blocked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blocked}");
+    let message = blocked["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("UNKNOWN_DATA"), "{blocked}");
+    let (status, still) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{still}");
+    assert_eq!(still["status"], "approved", "{still}");
+
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, published) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+    assert_eq!(published["status"], "published", "{published}");
+}
+
+#[tokio::test]
+async fn revision_compare_includes_review_records() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Review compare").await;
+    let (status, before) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "empty"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let from = before["revision_id"].as_str().unwrap();
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Review compare risk", "likelihood": 2, "impact": 2})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, comment) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({"body": "Compare this review note"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{comment}");
+    let (status, reference) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "risk",
+                "related_id": risk_id,
+                "title": "Vendor questionnaire",
+                "url": "https://example.com/vendor-questionnaire"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reference}");
+    let (status, exception) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "Trusted partner gateway"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{exception}");
+    let (status, after) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "reviewed"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    let to = after["revision_id"].as_str().unwrap();
+    let (status, diff) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diff?from={from}&to={to}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let comments = diff["comments"]["added"]
+        .as_array()
+        .expect("comments added");
+    assert!(
+        comments
+            .iter()
+            .any(|row| row["label"] == "Compare this review note"),
+        "{diff}"
+    );
+    let references = diff["references"]["added"]
+        .as_array()
+        .expect("references added");
+    assert!(
+        references
+            .iter()
+            .any(|row| row["label"] == "Vendor questionnaire"),
+        "{diff}"
+    );
+    let exceptions = diff["rule_exceptions"]["added"]
+        .as_array()
+        .expect("exceptions added");
+    assert!(
+        exceptions
+            .iter()
+            .any(|row| row["label"] == "stride.spoofing-unauthenticated-entry"),
+        "{diff}"
+    );
+}
+
+#[tokio::test]
+async fn revision_compare_includes_treatments_and_verifications() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Treatment compare").await;
+    let (status, before) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "empty"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{before}");
+    let from = before["revision_id"].as_str().unwrap();
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Gateway exposure", "likelihood": 3, "impact": 4})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, treated) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "mitigate", "notes": "Ticket SEC-42"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treated}");
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "authentication-required"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap();
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "fail", "notes": "Auth still optional"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    let (status, after) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "treated"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    let to = after["revision_id"].as_str().unwrap();
+    let (status, diff) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/diff?from={from}&to={to}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    let treatments = diff["treatments"]["added"]
+        .as_array()
+        .expect("treatments added");
+    assert!(
+        treatments.iter().any(|row| row["label"] == "Ticket SEC-42"),
+        "{diff}"
+    );
+    let verifications = diff["verifications"]["added"]
+        .as_array()
+        .expect("verifications added");
+    assert!(
+        verifications
+            .iter()
+            .any(|row| row["label"] == "Auth still optional"),
+        "{diff}"
+    );
+}
+
+#[tokio::test]
+async fn controls_inbox_lists_unverified_implementations() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Control inbox").await;
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "authentication-required"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap();
+    let (status, inbox) = app
+        .json("GET", "/api/v1/controls", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let rows = inbox.as_array().expect("controls inbox");
+    assert!(
+        rows.iter().any(|row| {
+            row["id"] == control_id
+                && row["control_id"] == "authentication-required"
+                && row["status"] == "not_implemented"
+                && row["model_name"] == "Control inbox"
+        }),
+        "{inbox}"
+    );
+    let (status, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dash}");
+    assert!(dash["open_controls"].as_i64().unwrap_or(0) >= 1, "{dash}");
+
+    let (status, _) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/controls/{control_id}"),
+            Some(json!({"status": "verified"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, inbox) = app
+        .json("GET", "/api/v1/controls", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    assert!(
+        !inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == control_id),
+        "{inbox}"
+    );
+
+    let (status, _) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/controls/{control_id}"),
+            Some(json!({"status": "not_applicable"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, inbox) = app
+        .json("GET", "/api/v1/controls", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    assert!(
+        !inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == control_id),
+        "{inbox}"
+    );
+
+    let (status, _) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/controls/{control_id}"),
+            Some(json!({"status": "failed"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, inbox) = app
+        .json("GET", "/api/v1/controls", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == control_id && row["status"] == "failed"),
+        "{inbox}"
+    );
+}

@@ -3,13 +3,18 @@ export function candidateReviewHref(modelId: string, candidateId: string): strin
   return `/models/${modelId}?${params.toString()}`;
 }
 
+export function controlWorkspaceHref(modelId: string, implementationId: string): string {
+  const params = new URLSearchParams({ tab: "controls", selected: implementationId });
+  return `/models/${modelId}?${params.toString()}`;
+}
+
 export function selectedQueryValue(raw: string | null | undefined): string | null {
   const value = (raw ?? "").trim();
   return value.length === 0 ? null : value;
 }
 
 export type InboxWorkHint = {
-  kind: "candidates" | "findings" | "risks" | "remediation";
+  kind: "candidates" | "findings" | "controls" | "risks" | "remediation";
   text: string;
   href?: string;
 };
@@ -19,6 +24,7 @@ export function inboxWorkHint(
     | {
         open_candidates: number;
         open_findings: number;
+        open_controls: number;
         open_risks: number;
         open_remediation: number;
       }
@@ -38,6 +44,13 @@ export function inboxWorkHint(
       kind: "findings",
       href: "/findings#findings",
       text: `${d.open_findings} findings are still open.`,
+    };
+  }
+  if (d.open_controls > 0) {
+    return {
+      kind: "controls",
+      href: "/findings#controls",
+      text: `${d.open_controls} controls still need verification.`,
     };
   }
   if (d.open_risks > 0) {

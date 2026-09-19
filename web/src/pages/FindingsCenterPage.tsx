@@ -6,7 +6,7 @@ import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
-import { candidateReviewHref } from "../lib/inbox";
+import { candidateReviewHref, controlWorkspaceHref } from "../lib/inbox";
 import { useUi } from "../store";
 
 export default function FindingsCenterPage({ user }: { user: AuthUser }) {
@@ -19,6 +19,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
     queryKey: ["candidates-inbox", assigneeFilter.trim()],
     queryFn: () => client.candidatesInbox(assigneeFilter),
   });
+  const controls = useQuery({ queryKey: ["controls-inbox"], queryFn: client.controlsInbox });
   const findings = useQuery({ queryKey: ["findings-inbox"], queryFn: client.findingsInbox });
   const remediation = useQuery({
     queryKey: ["remediation-inbox"],
@@ -58,7 +59,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
           <div>
             <h1 className="display">Findings Center</h1>
             <p className="kicker">
-              Organization queue for candidates awaiting review, findings, and open remediation.
+              Organization queue for candidates awaiting review, controls still needing verification, findings, and open remediation.
             </p>
           </div>
         </div>
@@ -138,6 +139,71 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             </table>
           </div>
         )}
+        </section>
+
+        <section id="controls">
+          <h2 className="display" style={{ fontSize: 22 }}>
+            Controls
+          </h2>
+          <p className="kicker">Implementations that are not yet verified or marked not applicable.</p>
+          {controls.isError && (
+            <QueryError
+              message={(controls.error as Error).message}
+              onRetry={() => void controls.refetch()}
+            />
+          )}
+          {controls.isLoading && <div className="busy">Loading controls…</div>}
+          {!controls.isLoading && !controls.isError && (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>Control</th>
+                    <th>Status</th>
+                    <th>Owner</th>
+                    <th>Project</th>
+                    <th>Model</th>
+                    <th>Updated</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {(controls.data ?? []).length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="muted">
+                        No controls waiting for verification.
+                      </td>
+                    </tr>
+                  ) : (
+                    (controls.data ?? []).map((row) => {
+                      const href = controlWorkspaceHref(String(row.model_id), String(row.id));
+                      return (
+                        <tr key={String(row.id)}>
+                          <td className="mono">{String(row.control_id)}</td>
+                          <td>
+                            <span className="chip">{prettyStatus(String(row.status))}</span>
+                          </td>
+                          <td>{String(row.owner ?? "—")}</td>
+                          <td>{String(row.project_name)}</td>
+                          <td>
+                            <Link className="model-name-link" to={href}>
+                              {String(row.model_name)}
+                            </Link>
+                          </td>
+                          <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
+                          <td>
+                            <Link className="btn" to={href}>
+                              Open
+                            </Link>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
 
         <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>

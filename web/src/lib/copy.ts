@@ -143,3 +143,22 @@ const TRANSITIONS: Record<string, { next: string; label: string }> = {
 export function nextTransition(status: string) {
   return TRANSITIONS[status] ?? null;
 }
+
+export function publishBlocked(
+  next: string | undefined,
+  issues: Array<{ level?: string; code?: string }> | undefined,
+): string | null {
+  if (next !== "published" || !issues) return null;
+  const codes = [
+    ...new Set(
+      issues
+        .filter((issue) => issue.level === "error")
+        .map((issue) => issue.code)
+        .filter((code): code is string => Boolean(code)),
+    ),
+  ].sort();
+  if (codes.length === 0) {
+    return issues.some((issue) => issue.level === "error") ? "Validation errors block publish" : null;
+  }
+  return `Validation errors block publish: ${codes.join(", ")}`;
+}

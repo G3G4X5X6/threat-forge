@@ -727,6 +727,21 @@ pub struct CandidateInboxItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ControlInboxItem {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub control_id: String,
+    pub threat_id: Option<String>,
+    pub status: String,
+    pub owner: Option<String>,
+    pub model_name: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct RemediationInboxItem {
     pub id: String,
     pub organization_id: String,
@@ -751,6 +766,7 @@ pub struct Dashboard {
     pub open_candidates: i64,
     pub open_risks: i64,
     pub open_findings: i64,
+    pub open_controls: i64,
     pub open_remediation: i64,
 }
 

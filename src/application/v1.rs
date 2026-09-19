@@ -92,6 +92,13 @@ pub struct RevisionDiff {
     pub controls: crate::canonical::EntityDiff,
     pub findings: crate::canonical::EntityDiff,
     pub remediations: crate::canonical::EntityDiff,
+    pub assets: crate::canonical::EntityDiff,
+    pub data: crate::canonical::EntityDiff,
+    pub comments: crate::canonical::EntityDiff,
+    pub references: crate::canonical::EntityDiff,
+    pub rule_exceptions: crate::canonical::EntityDiff,
+    pub treatments: crate::canonical::EntityDiff,
+    pub verifications: crate::canonical::EntityDiff,
     /// Backward-compatible flat element id lists (same as `elements.added` / `elements.removed` ids).
     pub added_elements: Vec<String>,
     pub removed_elements: Vec<String>,
@@ -210,6 +217,13 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
         "model_id",
     )
     .await?;
+    let open_controls = count_scoped(
+        pool,
+        ctx,
+        "SELECT COUNT(*) FROM control_implementations WHERE organization_id=? AND status NOT IN ('verified', 'not_applicable')",
+        "model_id",
+    )
+    .await?;
     let open_remediation: i64 = if ctx.has(Permission::ModelRead) {
         sqlx::query_scalar(
             "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status='open'",
@@ -238,6 +252,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
         open_candidates,
         open_risks,
         open_findings,
+        open_controls,
         open_remediation,
     })
 }
@@ -330,6 +345,36 @@ pub async fn list_candidates_inbox(
     }
     if let Some(assignee) = assignee {
         query = query.bind(assignee);
+    }
+    Ok(query.fetch_all(pool).await?)
+}
+
+pub async fn list_controls_inbox(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::ControlInboxItem>> {
+    let mut sql = String::from(
+        "SELECT c.id, c.organization_id, c.model_id, c.control_id, c.threat_id, c.status, c.owner,
+                c.updated_at, tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name
+         FROM control_implementations c
+         JOIN threat_models tm ON tm.id = c.model_id AND tm.organization_id = c.organization_id
+         JOIN projects p ON p.id = tm.project_id AND p.organization_id = c.organization_id
+         WHERE c.organization_id = ?
+           AND c.status NOT IN ('verified', 'not_applicable')",
+    );
+    let scoped = !ctx.has(Permission::ModelRead);
+    if scoped {
+        sql.push_str(" AND ");
+        sql.push_str(&model_visibility_sql("c.model_id"));
+    }
+    sql.push_str(" ORDER BY c.updated_at DESC");
+    let mut query =
+        sqlx::query_as::<_, crate::domain::ControlInboxItem>(&sql).bind(&ctx.organization_id);
+    if scoped {
+        query = query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
     }
     Ok(query.fetch_all(pool).await?)
 }
@@ -675,9 +720,9 @@ pub async fn diff_revisions(
         || !to.findings.is_empty()
         || !to.remediations.is_empty();
     let note = if has_domain {
-        "Compare covers CanonicalModel architecture and domain summaries (threats, risks, candidates, controls, findings, remediations). Older architecture-only revisions show empty domain sections.".into()
+        "Compare covers CanonicalModel architecture, inventory (assets, data), review records (comments, references, rule exceptions, treatments, verifications), and domain summaries (threats, risks, candidates, controls, findings, remediations). Older architecture-only revisions show empty domain sections.".into()
     } else {
-        "Compare covers CanonicalModel architecture. These revisions have no domain object summaries (architecture-only snapshots).".into()
+        "Compare covers CanonicalModel architecture and inventory (assets, data). These revisions have no domain object summaries (architecture-only snapshots).".into()
     };
     Ok(RevisionDiff {
         from_revision: from_revision_number(pool, from_id).await?,
@@ -697,6 +742,13 @@ pub async fn diff_revisions(
         controls: arch.controls,
         findings: arch.findings,
         remediations: arch.remediations,
+        assets: arch.assets,
+        data: arch.data,
+        comments: arch.comments,
+        references: arch.references,
+        rule_exceptions: arch.rule_exceptions,
+        treatments: arch.treatments,
+        verifications: arch.verifications,
         added_elements: added,
         removed_elements: removed,
     })
@@ -746,6 +798,23 @@ pub async fn transition_model(
             "cannot transition {} to {next}",
             current.status
         )));
+    }
+    if next == "published" {
+        let canonical = super::canonical_for_model(pool, ctx, model_id).await?;
+        let issues = crate::engines::validate(&canonical);
+        let mut codes: Vec<String> = issues
+            .iter()
+            .filter(|issue| issue.level == "error")
+            .map(|issue| issue.code.clone())
+            .collect();
+        codes.sort();
+        codes.dedup();
+        if !codes.is_empty() {
+            return Err(AppError::Validation(format!(
+                "cannot publish while validation errors remain: {}",
+                codes.join(", ")
+            )));
+        }
     }
     sqlx::query("UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?")
         .bind(next)
