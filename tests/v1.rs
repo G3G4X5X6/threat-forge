@@ -11751,3 +11751,248 @@ async fn team_membership_rejects_another_organizations_user() {
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }
+
+#[tokio::test]
+async fn treatment_coverage_derives_mitigating_controls_and_flags_unsupported_mitigation() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Treatment coverage").await;
+    let coverage_path = format!("/api/v1/threat-models/{model_id}/treatment-coverage");
+
+    // A hand-written threat so the chain starts from a known record, then a risk on it.
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"title": "Replay of a captured webhook", "severity": "high"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap().to_string();
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Replay risk", "threat_id": threat_id, "likelihood": 4, "impact": 4})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+
+    // No treatment and no control yet.
+    let (status, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["summary"]["risks"], 1, "{body}");
+    assert_eq!(body["summary"]["untreated"], 1, "{body}");
+    assert_eq!(body["summary"]["unsupported_mitigation"], 0, "{body}");
+    let row = &body["risks"][0];
+    assert_eq!(row["risk_id"], risk_id.as_str());
+    assert_eq!(row["mitigating_controls"], 0, "{body}");
+    assert!(row["strategy"].is_null(), "{body}");
+
+    // Claiming mitigation with nothing behind it is exactly the gap this projection exists to show.
+    let (status, treated) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "mitigate", "notes": "rotate the shared secret"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treated}");
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(body["summary"]["untreated"], 0, "{body}");
+    assert_eq!(body["summary"]["unsupported_mitigation"], 1, "{body}");
+    assert_eq!(body["risks"][0]["strategy"], "mitigate", "{body}");
+    assert_eq!(body["risks"][0]["unsupported_mitigation"], true, "{body}");
+
+    // An accepted risk does not depend on a control, so it is not flagged.
+    let (status, second) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Accepted risk", "threat_id": threat_id, "likelihood": 2, "impact": 2})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    let second_id = second["id"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{second_id}/treat"),
+            Some(json!({"strategy": "accept", "notes": "tolerated for now"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(body["summary"]["unsupported_mitigation"], 1, "{body}");
+
+    // Attach a control to the threat: the mitigation now has something behind it.
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "rotate-shared-secret", "threat_id": threat_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap().to_string();
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(body["summary"]["unsupported_mitigation"], 0, "{body}");
+    assert_eq!(body["summary"]["with_verified_control"], 0, "{body}");
+    let first = body["risks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["risk_id"] == risk_id.as_str())
+        .unwrap();
+    assert_eq!(first["mitigating_controls"], 1, "{body}");
+    assert_eq!(first["verified_controls"], 0, "{body}");
+
+    // A failed verification is a control, but not a verified one.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "fail", "notes": "still using the old secret"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(body["summary"]["with_verified_control"], 0, "{body}");
+
+    // Passing requires evidence for a catalog control, so link one and then pass.
+    let (status, evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Rotation runbook",
+                "body": "{\"text\":\"secret rotated per tenant\"}",
+                "related_type": "control",
+                "related_id": control_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "pass", "notes": "rotation confirmed"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "verified", "{verified}");
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    // Both risks come from the same threat, so both derive the same control: a control mitigates
+    // the threat, and therefore every risk that threat produced.
+    assert_eq!(body["summary"]["with_verified_control"], 2, "{body}");
+    let first = body["risks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["risk_id"] == risk_id.as_str())
+        .unwrap();
+    assert_eq!(first["verified_controls"], 1, "{body}");
+
+    // Another organization cannot read this model's coverage.
+    let mut other = TestApp::spawn().await;
+    other.setup().await;
+    let other_token = other.token.clone();
+    let (status, _) = other
+        .json("GET", &coverage_path, None, Some(&other_token))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn treatment_coverage_counts_controls_linked_through_the_join_table() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Secondary link").await;
+    let coverage_path = format!("/api/v1/threat-models/{model_id}/treatment-coverage");
+
+    let (_, first) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"title": "First threat"})),
+            Some(&token),
+        )
+        .await;
+    let (_, second) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"title": "Second threat"})),
+            Some(&token),
+        )
+        .await;
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let second_id = second["id"].as_str().unwrap().to_string();
+
+    // The control's primary link is the first threat; the second threat is an extra link.
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "rotate-shared-secret", "threat_id": first_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap().to_string();
+    let (status, linked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/threats"),
+            Some(json!({"threat_id": second_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{linked}");
+
+    for threat_id in [&first_id, &second_id] {
+        let (_, risk) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/risks"),
+                Some(
+                    json!({"title": "Risk", "threat_id": threat_id, "likelihood": 1, "impact": 1}),
+                ),
+                Some(&token),
+            )
+            .await;
+        let (status, _) = app
+            .json(
+                "POST",
+                &format!("/api/v1/risks/{}/treat", risk["id"].as_str().unwrap()),
+                Some(json!({"strategy": "mitigate", "notes": "covered"})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    let (_, body) = app.json("GET", &coverage_path, None, Some(&token)).await;
+    assert_eq!(body["summary"]["risks"], 2, "{body}");
+    assert_eq!(
+        body["summary"]["unsupported_mitigation"], 0,
+        "the extra threat link counts as a mitigating control too: {body}"
+    );
+    for row in body["risks"].as_array().unwrap() {
+        assert_eq!(row["mitigating_controls"], 1, "{body}");
+    }
+}

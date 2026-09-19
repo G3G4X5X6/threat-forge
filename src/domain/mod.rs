@@ -413,6 +413,47 @@ pub struct RiskTreatment {
     pub created_at: String,
 }
 
+/// One risk's position in the treatment chain: what it claims to do about the risk, and whether
+/// any control actually sits behind that claim.
+///
+/// The link is derived, not stored. A risk reaches its controls through the threat it came from
+/// (`control_implementations.threat_id`, plus any additional `threat_controls` link), which is the
+/// relationship the platform already models -- a second, explicit risk-control table could disagree
+/// with it and would give two ways to say the same thing.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RiskTreatmentCoverage {
+    pub risk_id: String,
+    pub title: String,
+    pub status: String,
+    pub final_score: i64,
+    pub threat_id: Option<String>,
+    /// The most recently recorded treatment strategy, when any treatment has been recorded.
+    pub strategy: Option<String>,
+    /// Control implementations linked to this risk's threat.
+    pub mitigating_controls: i64,
+    /// Those whose current status is `verified`.
+    pub verified_controls: i64,
+    /// The latest strategy claims mitigation while the parent threat has no control attached, so
+    /// the treatment has nothing behind it.
+    pub unsupported_mitigation: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TreatmentCoverageSummary {
+    pub risks: i64,
+    /// Risks with no treatment recorded at all.
+    pub untreated: i64,
+    pub unsupported_mitigation: i64,
+    /// Risks with at least one verified control on their threat.
+    pub with_verified_control: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct TreatmentCoverage {
+    pub risks: Vec<RiskTreatmentCoverage>,
+    pub summary: TreatmentCoverageSummary,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct ControlVerification {
     pub id: String,

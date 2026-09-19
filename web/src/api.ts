@@ -26,6 +26,29 @@ export function isMfaRequired(value: LoginOutcome): value is MfaRequired {
   return (value as MfaRequired).mfa_required === true;
 }
 
+/** Read-only projection: what each risk claims to do, and whether a control sits behind it. */
+export type RiskTreatmentCoverage = {
+  risk_id: string;
+  title: string;
+  status: string;
+  final_score: number;
+  threat_id: string | null;
+  strategy: string | null;
+  mitigating_controls: number;
+  verified_controls: number;
+  unsupported_mitigation: boolean;
+};
+
+export type TreatmentCoverage = {
+  risks: RiskTreatmentCoverage[];
+  summary: {
+    risks: number;
+    untreated: number;
+    unsupported_mitigation: number;
+    with_verified_control: number;
+  };
+};
+
 export type MfaStatus = {
   available: boolean;
   enabled: boolean;
@@ -325,6 +348,10 @@ export const client = {
       body: JSON.stringify(body),
     }),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
+  // Derived through the parent threat: a treatment records a strategy, and controls link to a
+  // threat, so nothing joins them directly.
+  treatmentCoverage: (id: string) =>
+    api<TreatmentCoverage>(`/threat-models/${id}/treatment-coverage`),
   createRisk: (
     modelId: string,
     body: { title: string; likelihood: number; impact: number; threat_id?: string; scenario_id?: string },

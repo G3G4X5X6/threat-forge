@@ -98,6 +98,7 @@ const SESSION_COOKIE: &str = "tm_session";
         delete_evidence,
         delete_remediation,
         create_threat,
+        treatment_coverage,
         list_team_members,
         remove_team_member,
         openapi,
@@ -296,6 +297,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/threat-models/{id}/risks",
             get(list_risks).post(create_risk),
+        )
+        .route(
+            "/threat-models/{id}/treatment-coverage",
+            get(treatment_coverage),
         )
         .route(
             "/threat-models/{id}/controls",
@@ -1130,6 +1135,17 @@ async fn delete_scenario(
 ) -> AppResult<StatusCode> {
     application::delete_scenario(&state.pool, &ctx, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/treatment-coverage")]
+async fn treatment_coverage(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::treatment_coverage(&state.pool, &ctx, &id).await?,
+    )?))
 }
 
 #[utoipa::path(get, path = "/api/v1/threat-models/{id}/risks")]

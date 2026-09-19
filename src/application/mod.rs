@@ -11,8 +11,9 @@ use crate::domain::{
     AnalysisPolicy, AnalysisResult, AnalysisRun, Architecture, ArchitectureElement, Asset,
     AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
     ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
-    Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RuleException, TenantCtx,
-    Threat, ThreatCandidate, ThreatModel, ThreatScenario, TrustBoundary, ValidationIssue,
+    Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RiskTreatmentCoverage,
+    RuleException, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
+    TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -4637,6 +4638,92 @@ pub async fn patch_scenario(
     .fetch_one(pool)
     .await
     .map_err(AppError::from)
+}
+
+/// Risk treatment coverage for a model: what each risk claims to do, and whether a control actually
+/// sits behind that claim.
+///
+/// The documented flow runs `Risk -> Treatment -> Control -> Verification`, but a treatment records
+/// only a strategy and notes, and a control implementation links to a *threat*. Nothing joins them
+/// directly, so "what mitigates this risk?" and "is that mitigation implemented?" had no answer.
+/// The relationship is derived through the threat the risk came from rather than stored twice.
+pub async fn treatment_coverage(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<TreatmentCoverage> {
+    let _ = get_model(pool, ctx, model_id).await?;
+
+    type Row = (
+        String,
+        String,
+        String,
+        i64,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT r.id, r.title, r.status, r.final_score, r.threat_id,
+                (SELECT t.strategy FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS strategy,
+                (SELECT COUNT(*) FROM control_implementations ci
+                  WHERE ci.organization_id = r.organization_id AND ci.model_id = r.model_id
+                    AND (ci.threat_id = r.threat_id
+                         OR EXISTS (SELECT 1 FROM threat_controls tc
+                                     WHERE tc.threat_id = r.threat_id
+                                       AND tc.control_implementation_id = ci.id))) AS mitigating,
+                (SELECT COUNT(*) FROM control_implementations ci
+                  WHERE ci.organization_id = r.organization_id AND ci.model_id = r.model_id
+                    AND ci.status = 'verified'
+                    AND (ci.threat_id = r.threat_id
+                         OR EXISTS (SELECT 1 FROM threat_controls tc
+                                     WHERE tc.threat_id = r.threat_id
+                                       AND tc.control_implementation_id = ci.id))) AS verified
+         FROM risks r
+         WHERE r.organization_id = ? AND r.model_id = ?
+         ORDER BY r.final_score DESC, r.created_at DESC",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut summary = TreatmentCoverageSummary {
+        risks: rows.len() as i64,
+        untreated: 0,
+        unsupported_mitigation: 0,
+        with_verified_control: 0,
+    };
+    let mut risks = Vec::with_capacity(rows.len());
+    for (risk_id, title, status, final_score, threat_id, strategy, mitigating, verified) in rows {
+        if strategy.is_none() {
+            summary.untreated += 1;
+        }
+        if verified > 0 {
+            summary.with_verified_control += 1;
+        }
+        // Only `mitigate` claims that a control is doing the work: accept, avoid, transfer and
+        // reject are decisions that do not depend on one.
+        let unsupported_mitigation = strategy.as_deref() == Some("mitigate") && mitigating == 0;
+        if unsupported_mitigation {
+            summary.unsupported_mitigation += 1;
+        }
+        risks.push(RiskTreatmentCoverage {
+            risk_id,
+            title,
+            status,
+            final_score,
+            threat_id,
+            strategy,
+            mitigating_controls: mitigating,
+            verified_controls: verified,
+            unsupported_mitigation,
+        });
+    }
+    Ok(TreatmentCoverage { risks, summary })
 }
 
 pub async fn list_risks(

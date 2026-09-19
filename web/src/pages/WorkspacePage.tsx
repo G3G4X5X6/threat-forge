@@ -125,7 +125,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       void qc.invalidateQueries({ queryKey: ["attack-coverage", modelId] });
       if (tab !== "canvas") setTab("candidates");
@@ -826,7 +828,9 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
@@ -868,7 +872,9 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
@@ -2290,6 +2296,12 @@ function Risks({ modelId }: { modelId: string }) {
   const setSelectedId = useUi((s) => s.setSelectedId);
   const q = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
   const riskModels = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
+  const coverage = useQuery({
+    queryKey: ["treatment-coverage", modelId],
+    queryFn: () => client.treatmentCoverage(modelId),
+  });
+  const coverageFor = (riskId: string) =>
+    (coverage.data?.risks ?? []).find((row) => row.risk_id === riskId);
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
@@ -2331,6 +2343,7 @@ function Risks({ modelId }: { modelId: string }) {
     }) => client.treatRisk(id, { strategy, notes }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
       setTreatNotes("");
       toast("Treatment recorded");
@@ -2342,6 +2355,7 @@ function Risks({ modelId }: { modelId: string }) {
       client.patchRiskStatus(id, { status, notes: statusNotes.trim() || undefined }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
       setStatusNotes("");
       toast("Risk status updated");
@@ -2363,6 +2377,7 @@ function Risks({ modelId }: { modelId: string }) {
       }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setNewTitle("");
       setNewScenario("");
       setSelectedId(String(row.id));
@@ -2379,6 +2394,7 @@ function Risks({ modelId }: { modelId: string }) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setOverrideReason("");
       toast("Risk override saved; original score kept");
     },
@@ -2472,6 +2488,7 @@ function Risks({ modelId }: { modelId: string }) {
                 <th>Calculated</th>
                 <th>Final</th>
                 <th>Status</th>
+                <th>Controls</th>
               </tr>
             </thead>
             <tbody>
@@ -2494,6 +2511,25 @@ function Risks({ modelId }: { modelId: string }) {
                   <td>{String(r.calculated_score)}</td>
                   <td>{String(r.final_score)}</td>
                   <td>{prettyStatus(String(r.status))}</td>
+                  <td>
+                    {(() => {
+                      const row = coverageFor(String(r.id));
+                      if (!row) return "—";
+                      if (row.mitigating_controls === 0) {
+                        return row.unsupported_mitigation ? (
+                          <span className="chip chip-high">none — mitigation unbacked</span>
+                        ) : (
+                          <span className="kicker">none</span>
+                        );
+                      }
+                      return (
+                        <span>
+                          {row.mitigating_controls}
+                          {row.verified_controls > 0 ? ` (${row.verified_controls} verified)` : ""}
+                        </span>
+                      );
+                    })()}
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -2509,6 +2545,18 @@ function Risks({ modelId }: { modelId: string }) {
         actions={
           selected ? (
             <div className="stack" style={{ gap: 10 }}>
+              <p className="kicker">
+                {(() => {
+                  const row = coverageFor(String(selected.id));
+                  if (!row) return "Mitigating controls are not loaded yet.";
+                  if (row.mitigating_controls === 0) {
+                    return row.unsupported_mitigation
+                      ? "Mitigation claimed, but no control is attached to the parent threat, so nothing implements it."
+                      : "No control is attached to the parent threat.";
+                  }
+                  return `${row.mitigating_controls} control(s) on the parent threat, ${row.verified_controls} verified.`;
+                })()}
+              </p>
               <label className="stack" style={{ gap: 4 }}>
                 <span className="kicker">Treatment strategy</span>
                 <select
@@ -2715,6 +2763,7 @@ function Controls({ modelId }: { modelId: string }) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["control-verifications", selected?.id] });
       setNotes("");
       toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
@@ -2729,6 +2778,7 @@ function Controls({ modelId }: { modelId: string }) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       toast("Control implementation updated");
     },
     onError: (err: Error) => toast(err.message),
@@ -2738,6 +2788,7 @@ function Controls({ modelId }: { modelId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["control-threats", selected?.id] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setExtraThreatId("");
       toast("Threat linked to control");
     },
@@ -2752,6 +2803,7 @@ function Controls({ modelId }: { modelId: string }) {
       }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setSelectedId(String(row.id));
       setCreateNotes("");
       toast("Control implementation added");
@@ -4883,6 +4935,7 @@ function Libraries({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
@@ -4896,6 +4949,7 @@ function Libraries({ modelId }: { modelId: string }) {
     mutationFn: (controlId: string) => client.createControl(modelId, { control_id: controlId }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setSelectedId(String(row.id));
       setTab("controls");
       toast("Control added to this model");
