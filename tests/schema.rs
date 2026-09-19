@@ -53,6 +53,27 @@ async fn fresh_schema_applies_cleanly() {
     );
 }
 
+/// Teams are an organizational roster, not a permission scope (docs/20 names exactly three
+/// authorization sources). The role column copied the shape of the scoped membership tables without
+/// a scope to bind to, so it is gone; this fails if a migration or model brings it back.
+#[tokio::test]
+async fn team_membership_carries_no_role() {
+    let (_dir, pool) = fresh_pool().await;
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info('team_members')")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        !columns.iter().any(|column| column == "role_id"),
+        "team_members should be a plain roster, found columns {columns:?}"
+    );
+    assert!(
+        columns.iter().any(|column| column == "user_id"),
+        "{columns:?}"
+    );
+}
+
 /// The tables the application reads and writes must all exist after migrating, so a renamed or
 /// dropped table is caught here rather than at the first request that touches it.
 #[tokio::test]

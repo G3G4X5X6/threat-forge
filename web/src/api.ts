@@ -723,8 +723,16 @@ export const client = {
   teams: () => api<Array<Record<string, unknown>>>("/teams"),
   createTeam: (name: string) =>
     api<Record<string, unknown>>("/teams", { method: "POST", body: JSON.stringify({ name }) }),
+  // Teams are a roster: joining one grants nothing, so membership carries no role.
+  teamMembers: (teamId: string) =>
+    api<Array<Record<string, unknown>>>(`/teams/${teamId}/members`),
   addTeamMember: (teamId: string, userId: string) =>
-    api<void>(`/teams/${teamId}/members`, { method: "POST", body: JSON.stringify({ user_id: userId }) }),
+    api<Record<string, unknown>>(`/teams/${teamId}/members`, {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId }),
+    }),
+  removeTeamMember: (teamId: string, userId: string) =>
+    api<void>(`/teams/${teamId}/members/${userId}`, { method: "DELETE" }),
   roles: () => api<Array<Record<string, unknown>>>("/roles"),
   permissions: () => api<Array<Record<string, unknown>>>("/permissions"),
   createRole: (body: object) =>

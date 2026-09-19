@@ -9,7 +9,7 @@ use crate::canonical::CanonicalModel;
 use crate::domain::{
     ApiToken, AttackCatalogMeta, Dashboard, Finding, ModelRevision, ModelSnapshot, ModelTemplate,
     OrganizationSettings, Permission, RemediationTask, ReportTemplate, RiskModel, Role, Team,
-    TenantCtx, User,
+    TeamMemberView, TenantCtx, User,
 };
 use crate::engines::attack::{embedded_slim_json, load_embedded_slim, SlimAttackCatalog};
 use crate::engines::risk::RiskModelDef;
@@ -34,7 +34,6 @@ pub struct CreateTeam {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct AddTeamMember {
     pub user_id: String,
-    pub role_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -499,12 +498,14 @@ pub async fn create_team(pool: &SqlitePool, ctx: &TenantCtx, req: CreateTeam) ->
         .map_err(AppError::from)
 }
 
+/// Add a colleague to a team roster. Teams grant nothing, so this only records membership; the
+/// member's permissions keep coming from their organization role and any project/model override.
 pub async fn add_team_member(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     team_id: &str,
     req: AddTeamMember,
-) -> AppResult<()> {
+) -> AppResult<TeamMemberView> {
     ctx.require(Permission::Admin)?;
     let team: Option<Team> = sqlx::query_as("SELECT * FROM teams WHERE id=? AND organization_id=?")
         .bind(team_id)
@@ -512,13 +513,101 @@ pub async fn add_team_member(
         .fetch_optional(pool)
         .await?;
     let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
-    let role_id = req.role_id.unwrap_or_else(|| "role-member".into());
-    sqlx::query("INSERT OR REPLACE INTO team_members (team_id, user_id, role_id) VALUES (?, ?, ?)")
+    // The member must belong to this organization: the `users` foreign key alone would accept a
+    // user from any tenant, and the roster is readable back.
+    let user: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM users WHERE id=? AND organization_id=?")
+            .bind(&req.user_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
+
+    let inserted =
+        sqlx::query("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?, ?)")
+            .bind(team_id)
+            .bind(&req.user_id)
+            .execute(pool)
+            .await?;
+    if inserted.rows_affected() > 0 {
+        audit(
+            pool,
+            Some(&ctx.organization_id),
+            Some(&ctx.user_id),
+            "team_member",
+            Some(team_id),
+            "grant",
+            None,
+            json!({"user_id": req.user_id}),
+        )
+        .await?;
+    }
+    list_team_members(pool, ctx, team_id)
+        .await?
+        .into_iter()
+        .find(|member| member.user_id == req.user_id)
+        .ok_or_else(|| AppError::Internal("team member missing after add".into()))
+}
+
+pub async fn list_team_members(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    team_id: &str,
+) -> AppResult<Vec<TeamMemberView>> {
+    ctx.require(Permission::Admin)?;
+    let team: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM teams WHERE id=? AND organization_id=?")
+            .bind(team_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
+    Ok(sqlx::query_as(
+        "SELECT tm.team_id, tm.user_id, u.email AS email, u.display_name AS display_name
+         FROM team_members tm
+         JOIN users u ON u.id = tm.user_id AND u.organization_id = ?
+         WHERE tm.team_id = ?
+         ORDER BY u.email",
+    )
+    .bind(&ctx.organization_id)
+    .bind(team_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn remove_team_member(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    team_id: &str,
+    user_id: &str,
+) -> AppResult<()> {
+    ctx.require(Permission::Admin)?;
+    let team: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM teams WHERE id=? AND organization_id=?")
+            .bind(team_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
+    let result = sqlx::query("DELETE FROM team_members WHERE team_id=? AND user_id=?")
         .bind(team_id)
-        .bind(&req.user_id)
-        .bind(role_id)
+        .bind(user_id)
         .execute(pool)
         .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("team member".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "team_member",
+        Some(team_id),
+        "revoke",
+        None,
+        json!({"user_id": user_id}),
+    )
+    .await?;
     Ok(())
 }
 

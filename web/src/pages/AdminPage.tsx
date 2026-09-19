@@ -160,18 +160,15 @@ function TeamsPanel() {
     },
     onError: (err: Error) => toast(err.message),
   });
-  const add = useMutation({
-    mutationFn: ({ teamId, userId }: { teamId: string; userId: string }) =>
-      client.addTeamMember(teamId, userId),
-    onSuccess: () => toast("Member added"),
-    onError: (err: Error) => toast(err.message),
-  });
-  const firstUser = users.data?.[0] ? String(users.data[0].id) : "";
   return (
     <section className="admin-block">
       <h2 className="display" style={{ fontSize: 22 }}>
         Teams
       </h2>
+      <p className="kicker">
+        Teams group people for organization and reporting. Membership grants no permissions — access
+        comes from a user&apos;s organization role and any project or model override.
+      </p>
       <form
         className="row"
         onSubmit={(e) => {
@@ -187,28 +184,110 @@ function TeamsPanel() {
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th></th>
+            <th>Team</th>
+            <th>Members</th>
           </tr>
         </thead>
         <tbody>
           {(teams.data ?? []).map((t) => (
-            <tr key={String(t.id)}>
-              <td>{String(t.name)}</td>
-              <td>
-                <button
-                  className="btn"
-                  disabled={!firstUser || add.isPending}
-                  onClick={() => add.mutate({ teamId: String(t.id), userId: firstUser })}
-                >
-                  Add first user
-                </button>
-              </td>
-            </tr>
+            <TeamRow
+              key={String(t.id)}
+              teamId={String(t.id)}
+              teamName={String(t.name)}
+              users={users.data ?? []}
+            />
           ))}
         </tbody>
       </table>
     </section>
+  );
+}
+
+function TeamRow({
+  teamId,
+  teamName,
+  users,
+}: {
+  teamId: string;
+  teamName: string;
+  users: Array<Record<string, unknown>>;
+}) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const members = useQuery({
+    queryKey: ["team-members", teamId],
+    queryFn: () => client.teamMembers(teamId),
+  });
+  const [pick, setPick] = useState("");
+  const refresh = () => void qc.invalidateQueries({ queryKey: ["team-members", teamId] });
+  const add = useMutation({
+    mutationFn: (userId: string) => client.addTeamMember(teamId, userId),
+    onSuccess: () => {
+      setPick("");
+      refresh();
+      toast("Member added");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const remove = useMutation({
+    mutationFn: (userId: string) => client.removeTeamMember(teamId, userId),
+    onSuccess: () => {
+      refresh();
+      toast("Member removed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const rows = members.data ?? [];
+  const memberIds = new Set(rows.map((row) => String(row.user_id)));
+  const options = users.filter((user) => !memberIds.has(String(user.id)));
+
+  return (
+    <tr>
+      <td>{teamName}</td>
+      <td>
+        {members.isLoading && <span className="kicker">Loading…</span>}
+        {!members.isLoading && rows.length === 0 && <span className="kicker">No members</span>}
+        {rows.map((row) => (
+          <div className="row" key={String(row.user_id)} style={{ gap: 6 }}>
+            <span>
+              {String(row.display_name ?? row.email)}{" "}
+              <span className="kicker">{String(row.email ?? "")}</span>
+            </span>
+            <button
+              className="btn"
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(String(row.user_id))}
+              aria-label={`Remove ${String(row.email ?? row.user_id)} from ${teamName}`}
+            >
+              Remove
+            </button>
+          </div>
+        ))}
+        <div className="row" style={{ gap: 6, marginTop: 6 }}>
+          <select
+            value={pick}
+            onChange={(e) => setPick(e.target.value)}
+            aria-label={`Add a member to ${teamName}`}
+          >
+            <option value="">Select user</option>
+            {options.map((user) => (
+              <option key={String(user.id)} value={String(user.id)}>
+                {String(user.display_name ?? user.email)}
+              </option>
+            ))}
+          </select>
+          <button
+            className="btn"
+            type="button"
+            disabled={!pick || add.isPending}
+            onClick={() => add.mutate(pick)}
+          >
+            Add member
+          </button>
+        </div>
+      </td>
+    </tr>
   );
 }
 

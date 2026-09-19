@@ -18,3 +18,15 @@ describe("Administration organization audit", () => {
     expect(api).toMatch(/audit:\s*\([^)]*action/);
   });
 });
+
+describe("Administration teams", () => {
+  it("manages a roster and says membership grants nothing", () => {
+    expect(admin).toContain("function TeamRow");
+    expect(admin).toContain("Membership grants no permissions");
+    expect(admin).toContain("Remove");
+    expect(api).toMatch(/teamMembers:\s*\(teamId: string\)/);
+    expect(api).toMatch(/removeTeamMember:\s*\(teamId: string, userId: string\)/);
+    // Joining a team must not send a role: teams are not an authorization scope.
+    expect(api).toMatch(/addTeamMember:[\s\S]{0,160}JSON\.stringify\(\{ user_id: userId \}\)/);
+  });
+});

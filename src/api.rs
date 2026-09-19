@@ -98,6 +98,8 @@ const SESSION_COOKIE: &str = "tm_session";
         delete_evidence,
         delete_remediation,
         create_threat,
+        list_team_members,
+        remove_team_member,
         openapi,
         job_events,
         add_project_member,
@@ -355,7 +357,11 @@ pub fn router(state: AppState) -> Router {
             "/projects/{id}/members/{user_id}",
             delete(remove_project_member),
         )
-        .route("/teams/{id}/members", post(add_team_member))
+        .route(
+            "/teams/{id}/members",
+            get(list_team_members).post(add_team_member),
+        )
+        .route("/teams/{id}/members/{user_id}", delete(remove_team_member))
         .route("/api-tokens", get(list_tokens).post(create_token))
         .route("/api-tokens/{id}", delete(revoke_token))
         .route("/libraries", get(list_libraries).post(create_library_item))
@@ -2119,8 +2125,30 @@ async fn add_team_member(
     Auth(ctx): Auth,
     Path(id): Path<String>,
     Json(body): Json<application::v1::AddTeamMember>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::add_team_member(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/teams/{id}/members")]
+async fn list_team_members(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_team_members(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/teams/{id}/members/{user_id}")]
+async fn remove_team_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, user_id)): Path<(String, String)>,
 ) -> AppResult<StatusCode> {
-    application::v1::add_team_member(&state.pool, &ctx, &id, body).await?;
+    application::v1::remove_team_member(&state.pool, &ctx, &id, &user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

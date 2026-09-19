@@ -346,7 +346,7 @@ async fn v1_token_dashboard_template_and_lifecycle() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
     let viewer_id = invited["id"].as_str().unwrap();
-    let (status, _) = app
+    let (status, member) = app
         .json(
             "POST",
             &format!("/api/v1/teams/{}/members", team["id"].as_str().unwrap()),
@@ -354,7 +354,10 @@ async fn v1_token_dashboard_template_and_lifecycle() {
             Some(&token),
         )
         .await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(status, StatusCode::OK, "{member}");
+    assert_eq!(member["user_id"], viewer_id);
+    // A team roster entry carries no role: teams group people and grant nothing.
+    assert!(member.get("role_id").is_none(), "{member}");
 
     let (status, spec) = app.json("GET", "/api/v1/openapi.json", None, None).await;
     assert_eq!(status, StatusCode::OK);
@@ -11564,4 +11567,187 @@ async fn manual_threat_authoring_records_only_the_threat() {
         )
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn teams_are_a_roster_and_membership_grants_nothing() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let owner_token = app.token.clone();
+    let model_id = seed_project_model(&app, &owner_token, "Teams").await;
+
+    // A read-only colleague, whose limits we will re-check after adding them to a team.
+    let (_, viewer) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "viewer@example.com",
+                "password": "password123",
+                "display_name": "Viewer",
+                "role": "viewer"
+            })),
+            Some(&owner_token),
+        )
+        .await;
+    let viewer_id = viewer["id"].as_str().unwrap().to_string();
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "viewer@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let viewer_token = login["token"].as_str().unwrap().to_string();
+
+    let lock_path = format!("/api/v1/threat-models/{model_id}/lock");
+    let (status, _) = app
+        .json("POST", &lock_path, None, Some(&viewer_token))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a viewer cannot lock a model"
+    );
+
+    let (status, team) = app
+        .json(
+            "POST",
+            "/api/v1/teams",
+            Some(json!({"name": "Security"})),
+            Some(&owner_token),
+        )
+        .await;
+    assert!(status.is_success(), "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let members_path = format!("/api/v1/teams/{team_id}/members");
+
+    let (status, members) = app
+        .json("GET", &members_path, None, Some(&owner_token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{members}");
+    assert!(members.as_array().unwrap().is_empty(), "{members}");
+
+    let (status, added) = app
+        .json(
+            "POST",
+            &members_path,
+            Some(json!({"user_id": viewer_id})),
+            Some(&owner_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{added}");
+    assert_eq!(added["user_id"], viewer_id.as_str());
+    assert_eq!(added["email"], "viewer@example.com");
+    // A roster entry carries no role: joining a team is not a grant.
+    assert!(added.get("role_id").is_none(), "{added}");
+    assert!(added.get("role_name").is_none(), "{added}");
+
+    let (_, members) = app
+        .json("GET", &members_path, None, Some(&owner_token))
+        .await;
+    assert_eq!(members.as_array().unwrap().len(), 1, "{members}");
+
+    // Re-adding the same person is idempotent, not an error and not a duplicate.
+    let (status, _) = app
+        .json(
+            "POST",
+            &members_path,
+            Some(json!({"user_id": viewer_id})),
+            Some(&owner_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, members) = app
+        .json("GET", &members_path, None, Some(&owner_token))
+        .await;
+    assert_eq!(members.as_array().unwrap().len(), 1, "{members}");
+
+    // The whole point of the design: membership changed nothing about what the viewer may do.
+    let (status, _) = app
+        .json("POST", &lock_path, None, Some(&viewer_token))
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "team membership must not grant permissions"
+    );
+    // Managing a roster is an administrative act, not something a member may do.
+    let (status, _) = app
+        .json("GET", &members_path, None, Some(&viewer_token))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("{members_path}/{viewer_id}"),
+            None,
+            Some(&owner_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, members) = app
+        .json("GET", &members_path, None, Some(&owner_token))
+        .await;
+    assert!(members.as_array().unwrap().is_empty(), "{members}");
+    // Removing someone who is not on the roster is a miss, not a silent success.
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("{members_path}/{viewer_id}"),
+            None,
+            Some(&owner_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (_, events) = app
+        .json("GET", "/api/v1/audit-events", None, Some(&owner_token))
+        .await;
+    for action in ["grant", "revoke"] {
+        assert!(
+            events.as_array().unwrap().iter().any(|event| {
+                event["action"] == action && event["resource_type"] == "team_member"
+            }),
+            "no {action} audit event: {events}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn team_membership_rejects_another_organizations_user() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, team) = app
+        .json(
+            "POST",
+            "/api/v1/teams",
+            Some(json!({"name": "Security"})),
+            Some(&token),
+        )
+        .await;
+    let team_id = team["id"].as_str().unwrap().to_string();
+
+    // A second organization with its own owner. The `users` foreign key alone would accept this id,
+    // and the roster is readable back, so the service has to reject it.
+    let mut other = TestApp::spawn().await;
+    other.setup().await;
+    let other_token = other.token.clone();
+    let (_, foreign_users) = other
+        .json("GET", "/api/v1/users", None, Some(&other_token))
+        .await;
+    let foreign_id = foreign_users.as_array().unwrap()[0]["id"].as_str().unwrap();
+
+    let (status, body) = app
+        .json(
+            "POST",
+            &format!("/api/v1/teams/{team_id}/members"),
+            Some(json!({"user_id": foreign_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
 }

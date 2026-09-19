@@ -820,6 +820,16 @@ pub struct ProjectMemberView {
     pub role_name: String,
 }
 
+/// A team roster entry. Teams group people for organization and reporting; they are deliberately
+/// not an authorization scope, so a member carries no role here.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct TeamMemberView {
+    pub team_id: String,
+    pub user_id: String,
+    pub email: String,
+    pub display_name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct ModelMemberView {
     pub model_id: String,
