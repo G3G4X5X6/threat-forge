@@ -2107,6 +2107,56 @@ async fn risk_treatment_and_control_verification_accept_notes() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_result}");
 
+    let (status, missing_evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "pass",
+                "notes": "Looks implemented"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing_evidence}");
+    assert!(
+        missing_evidence["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("evidence"),
+        "{missing_evidence}"
+    );
+
+    let (status, evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Gateway auth config",
+                "body": "{\"text\":\"Authentication required is set on the public API\"}",
+                "related_type": "control",
+                "related_id": control_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "pass",
+                "notes": "Checked the linked config note"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "verified");
+
     let (_, remediations) = app
         .json(
             "GET",
@@ -2666,6 +2716,18 @@ async fn technical_report_includes_control_owner_catalog_and_evidence() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{evidence}");
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "pass",
+                "notes": "Checked the login screenshot"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
 
     let (status, md) = app
         .json(
@@ -2685,6 +2747,9 @@ async fn technical_report_includes_control_owner_catalog_and_evidence() {
     assert!(body.contains("Okta on the public login"), "{body}");
     assert!(body.contains("Record the login challenge"), "{body}");
     assert!(body.contains("login screenshot from staging"), "{body}");
+    assert!(body.contains("verification pass"), "{body}");
+    assert!(body.contains("Checked the login screenshot"), "{body}");
+    assert!(body.contains("## Candidates"), "{body}");
 }
 
 #[tokio::test]
@@ -3033,8 +3098,62 @@ async fn candidates_inbox_lists_pending_org_rows() {
         assert!(!row["rule_id"].as_str().unwrap().is_empty());
         assert_eq!(row["model_id"], model_id);
         assert_eq!(row["project_id"], project_id);
+        assert!(row["assignee"].is_null(), "{row}");
     }
     let candidate_id = rows[0]["id"].as_str().unwrap().to_string();
+
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/candidates/{candidate_id}"),
+            Some(json!({"assignee": "Platform team"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+
+    let (status, assigned) = app
+        .json("GET", "/api/v1/candidates", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{assigned}");
+    let assigned_row = assigned
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == candidate_id)
+        .expect("assigned candidate stays in the inbox");
+    assert_eq!(assigned_row["assignee"], "Platform team", "{assigned_row}");
+
+    let (status, filtered) = app
+        .json(
+            "GET",
+            "/api/v1/candidates?assignee=Platform%20team",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    let filtered_rows = filtered.as_array().unwrap();
+    assert!(
+        filtered_rows.iter().any(|row| row["id"] == candidate_id),
+        "{filtered}"
+    );
+    assert!(
+        filtered_rows
+            .iter()
+            .all(|row| row["assignee"] == "Platform team"),
+        "{filtered}"
+    );
+    let (status, other) = app
+        .json(
+            "GET",
+            "/api/v1/candidates?assignee=other-team",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert!(other.as_array().unwrap().is_empty(), "{other}");
 
     let (status, accept_body) = app
         .json(
@@ -3865,6 +3984,30 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .await
     .unwrap();
 
+    sqlx::query(
+        "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
+         VALUES (?, ?, NULL, 'risk', 'r1', 'status', NULL, '{}', ?)",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&org)
+    .bind(old)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for action in ["import", "import_commit", "attack_catalog_import"] {
+        sqlx::query(
+            "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
+             VALUES (?, ?, NULL, 'threat_model', 'm1', ?, NULL, '{}', ?)",
+        )
+        .bind(uuid::Uuid::now_v7().to_string())
+        .bind(&org)
+        .bind(action)
+        .bind(old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
     let (status, purged) = app
         .json("POST", "/api/v1/retention-policy/purge", None, Some(&token))
         .await;
@@ -3883,6 +4026,18 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .await
     .unwrap();
     assert_eq!(remaining_critical, 1);
+    for action in ["status", "import", "import_commit", "attack_catalog_import"] {
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND action=? AND created_at=?",
+        )
+        .bind(&org)
+        .bind(action)
+        .bind(old)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 1, "expected to retain {action}");
+    }
 
     let remaining_routine: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND resource_type='model_comment' AND created_at=?",
@@ -5195,6 +5350,89 @@ async fn markdown_and_html_import_create_reviewable_drafts_and_pdf_is_deferred()
 }
 
 #[tokio::test]
+async fn markdown_and_html_export_reimport_and_pdf_export_is_deferred() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export source").await;
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, &model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+
+    let (status, headers, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=markdown"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/markdown")
+    );
+    let markdown = String::from_utf8(bytes).unwrap();
+    assert!(markdown.contains("```yaml"), "{markdown}");
+    assert!(
+        markdown.contains("id: api") || markdown.contains("id: \"api\""),
+        "{markdown}"
+    );
+
+    let target_id = seed_project_model(&app, &token, "Export target").await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target_id}/import"),
+            Some(json!({ "content": markdown })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["format"], "markdown", "{draft}");
+    assert_eq!(draft["can_commit"], true, "{draft}");
+
+    let (status, headers, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=html"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("text/html")
+    );
+    let html = String::from_utf8(bytes).unwrap();
+    assert!(html.contains("<pre>"), "{html}");
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target_id}/import"),
+            Some(json!({ "content": html })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["format"], "html", "{draft}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=pdf"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = String::from_utf8(bytes).unwrap();
+    assert!(body.to_lowercase().contains("deferred"), "{body}");
+}
+
+#[tokio::test]
 async fn import_draft_with_errors_cannot_commit_and_discard_drops_it() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
@@ -6174,4 +6412,2542 @@ async fn control_catalog_exposes_guidance_and_evidence_requirements() {
             .contains("authentication"),
         "{auth}"
     );
+    let isolate = catalog
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["control_id"] == "isolate-restricted-data")
+        .expect("isolate-restricted-data catalog row");
+    assert!(
+        isolate["evidence_requirements"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not reachable"),
+        "{isolate}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_uses_linked_restricted_data_from_inventory() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Restricted data").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [{
+                    "id": "api",
+                    "type": "api_endpoint",
+                    "name": "Orders API",
+                    "properties": {"internet_exposed": true}
+                }],
+                "flows": [],
+                "boundaries": []
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Customer PII", "sensitivity": "restricted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let data_id = created["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/data-objects/{data_id}"),
+            Some(json!({"element_ids": ["api"]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        candidates
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["rule_id"] == "stride.disclosure-restricted-data"),
+        "{candidates}"
+    );
+}
+
+#[tokio::test]
+async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Risk Model").await;
+
+    let (status, free) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Residual vendor risk",
+                "likelihood": 4,
+                "impact": 3
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{free}");
+    assert_eq!(free["title"], "Residual vendor risk");
+    assert_eq!(free["status"], "open");
+    assert_eq!(free["calculated_likelihood"], 4);
+    assert_eq!(free["calculated_impact"], 3);
+    assert_eq!(free["calculated_score"], 12);
+    assert_eq!(free["final_score"], 12);
+    assert!(free["threat_id"].is_null(), "{free}");
+    assert!(free["scenario_id"].is_null(), "{free}");
+    assert!(free["override_score"].is_null(), "{free}");
+
+    let (status, blank) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "  ", "likelihood": 1, "impact": 1})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+
+    let (status, outside) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Too high", "likelihood": 9, "impact": 1})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{outside}");
+    assert!(
+        outside["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("likelihood"),
+        "{outside}"
+    );
+
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-authentication"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let (status, scenarios) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{scenarios}");
+    let scenario = &scenarios.as_array().unwrap()[0];
+    let scenario_id = scenario["id"].as_str().unwrap();
+    let threat_id = scenario["threat_id"].as_str().unwrap();
+
+    let (status, linked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Stolen session",
+                "scenario_id": scenario_id,
+                "likelihood": 5,
+                "impact": 4
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{linked}");
+    assert_eq!(linked["threat_id"], threat_id);
+    assert_eq!(linked["scenario_id"], scenario_id);
+    assert_eq!(linked["calculated_score"], 20);
+
+    let (status, mismatch) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Wrong parent",
+                "scenario_id": scenario_id,
+                "threat_id": "not-this-threat",
+                "likelihood": 1,
+                "impact": 1
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatch}");
+
+    let other_id = seed_project_model(&app, &token, "Other Model").await;
+    let (status, foreign) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other_id}/risks"),
+            Some(json!({
+                "title": "Cross model",
+                "scenario_id": scenario_id,
+                "likelihood": 1,
+                "impact": 1
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{foreign}");
+
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let titles: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.contains(&"Residual vendor risk"), "{listed}");
+    assert!(titles.contains(&"Stolen session"), "{listed}");
+}
+
+#[tokio::test]
+async fn threat_can_gain_another_scenario() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Scenario Model").await;
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-authentication"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap();
+
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            Some(json!({
+                "threat_id": threat_id,
+                "title": "Insider copies the token",
+                "description": "A support operator exports a session.",
+                "actor": "support operator"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["threat_id"], threat_id);
+    assert_eq!(created["title"], "Insider copies the token");
+    assert_eq!(created["actor"], "support operator");
+    assert_eq!(
+        created["description"],
+        "A support operator exports a session."
+    );
+
+    let (status, blank) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            Some(json!({"threat_id": threat_id, "title": "  "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+
+    let other_id = seed_project_model(&app, &token, "Other Scenario Model").await;
+    let (status, foreign) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other_id}/scenarios"),
+            Some(json!({"threat_id": threat_id, "title": "Wrong model"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{foreign}");
+
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let titles: Vec<_> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["threat_id"] == threat_id)
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert!(titles.len() >= 2, "{listed}");
+    assert!(titles.contains(&"Insider copies the token"), "{listed}");
+
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap();
+    assert!(
+        body.contains("Insider copies the token — threat")
+            && body.contains("actor support operator"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn analyze_records_owning_project_name_in_candidate_context() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Payments").await;
+    let (status, architecture) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{architecture}");
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (status, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let explanation_json = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|row| row["explanation_json"].as_str())
+        .expect("candidate explanation");
+    let explanation: Value = serde_json::from_str(explanation_json).unwrap();
+    assert_eq!(
+        explanation["context"]["model"]["project"]["name"], "Payments",
+        "{explanation}"
+    );
+}
+
+#[tokio::test]
+async fn evidence_relation_must_belong_to_the_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Evidence Link").await;
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-authentication"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let (status, scenarios) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{scenarios}");
+    let scenario_id = scenarios.as_array().unwrap()[0]["id"].as_str().unwrap();
+
+    let (status, linked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Operator note",
+                "body": "Watched the export",
+                "related_type": "scenario",
+                "related_id": scenario_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{linked}");
+    assert_eq!(linked["related_id"], scenario_id);
+
+    let (status, missing) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Ghost",
+                "body": "not here",
+                "related_type": "scenario",
+                "related_id": "not-on-this-model"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not on this threat model"),
+        "{missing}"
+    );
+
+    let other_id = seed_project_model(&app, &token, "Other Evidence").await;
+    let (status, foreign) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Cross model",
+                "body": "no",
+                "related_type": "scenario",
+                "related_id": scenario_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{foreign}");
+}
+
+#[tokio::test]
+async fn comment_relation_must_belong_to_the_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Comment Link").await;
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-authentication"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap();
+
+    let (status, linked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({
+                "body": "Check this threat",
+                "related_type": "Threat",
+                "related_id": threat_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{linked}");
+    assert_eq!(linked["related_type"], "threat");
+    assert_eq!(linked["related_id"], threat_id);
+
+    let (status, missing) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({
+                "body": "Ghost",
+                "related_type": "threat",
+                "related_id": "not-on-this-model"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert!(
+        missing["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not on this threat model"),
+        "{missing}"
+    );
+
+    let (status, bad_type) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({
+                "body": "Wrong kind",
+                "related_type": "widget",
+                "related_id": threat_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_type}");
+}
+
+#[tokio::test]
+async fn rule_exception_skips_matching_rule_on_analyze() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Rule exception").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "External caller is a trusted partner gateway"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let exception_id = created["id"].as_str().unwrap();
+    assert_eq!(created["rule_id"], "stride.spoofing-unauthenticated-entry");
+
+    let (status, blank) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({"rule_id": "stride.spoofing-unauthenticated-entry", "reason": "  "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+
+    let (status, duplicate) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "again"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{duplicate}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let rows = candidates.as_array().unwrap();
+    assert!(
+        rows.iter()
+            .all(|row| row["rule_id"] != "stride.spoofing-unauthenticated-entry"),
+        "{candidates}"
+    );
+    assert!(!rows.is_empty(), "{candidates}");
+
+    let runs = list_runs(&app, &token, &model_id).await;
+    let summary: Value = serde_json::from_str(runs[0]["summary_json"].as_str().unwrap()).unwrap();
+    assert!(
+        summary["skipped_by_exception"].as_u64().unwrap_or(0) >= 1,
+        "{summary}"
+    );
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/rule-exceptions/{exception_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, expired) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "expired window",
+                "expires_at": "2000-01-01T00:00:00Z"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{expired}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        after.as_array().unwrap().iter().any(|row| {
+            row["rule_id"] == "stride.spoofing-unauthenticated-entry"
+                && row["status"] == "candidate"
+        }),
+        "{after}"
+    );
+}
+
+#[tokio::test]
+async fn model_membership_grants_access_to_one_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Scoped models"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, other_project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Other project"})),
+            Some(&token),
+        )
+        .await;
+    let other_project_id = other_project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Allowed", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let (_, other) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Hidden", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let other_id = other["id"].as_str().unwrap();
+    let (_, elsewhere) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{other_project_id}/threat-models"),
+            Some(json!({"name": "Elsewhere", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let elsewhere_id = elsewhere["id"].as_str().unwrap();
+
+    let (status, role) = app
+        .json(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "no-model-access", "permissions": []})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (_, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "narrow@example.com",
+                "password": "password123",
+                "display_name": "Narrow",
+                "role": "no-model-access"
+            })),
+            Some(&token),
+        )
+        .await;
+    let user_id = invited["id"].as_str().unwrap();
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "narrow@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let narrow = login["token"].as_str().unwrap();
+
+    let (status, denied) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/members"),
+            Some(json!({"user_id": user_id, "role_id": "role-viewer"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["email"], "narrow@example.com");
+    assert_eq!(created["role_name"], "viewer");
+
+    let (status, allowed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{allowed}");
+    let (status, hidden) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{other_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{hidden}");
+    let (status, foreign) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{elsewhere_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{foreign}");
+
+    let (status, locked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/lock"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{locked}");
+
+    let (status, projects) = app
+        .json("GET", "/api/v1/projects", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{projects}");
+    let names: Vec<_> = projects
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["Scoped models"]);
+
+    let (status, models) = app
+        .json(
+            "GET",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{models}");
+    let model_names: Vec<_> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(model_names, vec!["Allowed"]);
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/threat-models/{model_id}/members/{user_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn model_member_inbox_and_search_hide_other_models() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Inbox scope"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, visible) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Visible Checkout", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let visible_id = visible["id"].as_str().unwrap();
+    let (_, secret) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Secret Checkout", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let secret_id = secret["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{visible_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, analyzed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{visible_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{analyzed}");
+    let _ = secret_id;
+
+    let (status, role) = app
+        .json(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "inbox-none", "permissions": []})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (_, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "inbox-narrow@example.com",
+                "password": "password123",
+                "display_name": "Inbox Narrow",
+                "role": "inbox-none"
+            })),
+            Some(&token),
+        )
+        .await;
+    let user_id = invited["id"].as_str().unwrap();
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "inbox-narrow@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let narrow = login["token"].as_str().unwrap();
+
+    let (status, before) = app
+        .json("GET", "/api/v1/candidates", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert!(before.as_array().unwrap().is_empty(), "{before}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{visible_id}/members"),
+            Some(json!({"user_id": user_id, "role_id": "role-viewer"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, inbox) = app
+        .json("GET", "/api/v1/candidates", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{inbox}");
+    let rows = inbox.as_array().unwrap();
+    assert!(!rows.is_empty(), "{inbox}");
+    assert!(
+        rows.iter().all(|row| row["model_id"] == visible_id),
+        "{inbox}"
+    );
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=checkout", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let hits = found["hits"].as_array().unwrap();
+    assert!(
+        hits.iter()
+            .any(|hit| hit["kind"] == "threat_model" && hit["title"] == "Visible Checkout"),
+        "{found}"
+    );
+    assert!(
+        hits.iter().all(|hit| hit["title"] != "Secret Checkout"),
+        "{found}"
+    );
+
+    let (status, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dash}");
+    assert_eq!(dash["projects"], 1, "{dash}");
+    assert_eq!(dash["models"], 1, "{dash}");
+    assert!(dash["open_candidates"].as_i64().unwrap_or(0) >= 1, "{dash}");
+
+    let (status, audit) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{visible_id}/audit"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{audit}");
+    let events = audit.as_array().unwrap();
+    assert!(
+        events.iter().any(|row| {
+            row["resource_type"] == "threat_model_member" && row["action"] == "grant"
+        }),
+        "{audit}"
+    );
+    assert!(
+        events.iter().all(|row| row["resource_id"] != secret_id),
+        "{audit}"
+    );
+    let (status, org_audit) = app
+        .json("GET", "/api/v1/audit-events", None, Some(narrow))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{org_audit}");
+}
+
+#[tokio::test]
+async fn model_role_writes_only_the_granted_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Write scope"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, allowed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Writable", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let allowed_id = allowed["id"].as_str().unwrap();
+    let (_, hidden) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Not writable", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let hidden_id = hidden["id"].as_str().unwrap();
+    let (status, role) = app
+        .json(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "write-none", "permissions": []})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (_, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "writer-narrow@example.com",
+                "password": "password123",
+                "display_name": "Writer",
+                "role": "write-none"
+            })),
+            Some(&token),
+        )
+        .await;
+    let user_id = invited["id"].as_str().unwrap();
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "writer-narrow@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let narrow = login["token"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{allowed_id}/members"),
+            Some(json!({"user_id": user_id, "role_id": "role-security-engineer"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, comment) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{allowed_id}/comments"),
+            Some(json!({"body": "Model role can write here"})),
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{comment}");
+    let (status, denied) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{hidden_id}/comments"),
+            Some(json!({"body": "Should not land"})),
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{allowed_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["kind"], "technical");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{allowed_id}/members"),
+            Some(json!({"user_id": user_id, "role_id": "role-viewer"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, viewer_write) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{allowed_id}/comments"),
+            Some(json!({"body": "Viewer cannot write"})),
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{viewer_write}");
+}
+
+#[tokio::test]
+async fn model_member_cannot_read_another_models_job() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Job scope"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let mut models = Vec::new();
+    for name in ["Allowed Job", "Hidden Job"] {
+        let (status, model) = app
+            .json(
+                "POST",
+                &format!("/api/v1/projects/{project_id}/threat-models"),
+                Some(json!({"name": name, "profile": "sdl"})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{model}");
+        models.push(model["id"].as_str().unwrap().to_string());
+    }
+    for model_id in &models {
+        let (status, run) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+                Some(json!({})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{run}");
+    }
+    let (status, allowed_runs) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{}/analysis-runs", models[0]),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{allowed_runs}");
+    let allowed_job = allowed_runs[0]["job_id"].as_str().unwrap();
+    let allowed_run = allowed_runs[0]["id"].as_str().unwrap();
+    let (status, hidden_runs) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{}/analysis-runs", models[1]),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{hidden_runs}");
+    let hidden_job = hidden_runs[0]["job_id"].as_str().unwrap();
+    let hidden_run = hidden_runs[0]["id"].as_str().unwrap();
+
+    let (status, role) = app
+        .json(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "job-none", "permissions": []})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (_, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "job-scope@example.com",
+                "password": "password123",
+                "display_name": "Job Scope",
+                "role": "job-none"
+            })),
+            Some(&token),
+        )
+        .await;
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{}/members", models[0]),
+            Some(json!({"user_id": invited["id"], "role_id": "role-viewer"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "job-scope@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let narrow = login["token"].as_str().unwrap();
+
+    let (status, own) = app
+        .json(
+            "GET",
+            &format!("/api/v1/jobs/{allowed_job}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let (status, other) = app
+        .json(
+            "GET",
+            &format!("/api/v1/jobs/{hidden_job}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+    let (status, _) = app
+        .json(
+            "GET",
+            &format!("/api/v1/analysis-runs/{allowed_run}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, hidden) = app
+        .json(
+            "GET",
+            &format!("/api/v1/analysis-runs/{hidden_run}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{hidden}");
+}
+
+#[tokio::test]
+async fn analysis_run_persists_results_including_skipped_exceptions() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Result history").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, first) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first_id = first["id"].as_str().unwrap();
+    let (status, first_results) = app
+        .json(
+            "GET",
+            &format!("/api/v1/analysis-runs/{first_id}/results"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first_results}");
+    let first_rows = first_results.as_array().unwrap();
+    assert!(
+        first_rows.iter().any(|row| {
+            row["rule_id"] == "stride.spoofing-unauthenticated-entry"
+                && row["disposition"] == "recorded"
+        }),
+        "{first_results}"
+    );
+    assert!(
+        first_rows
+            .iter()
+            .all(|row| row["disposition"] == "recorded"),
+        "{first_results}"
+    );
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "Trusted partner gateway"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, second) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second_id = second["id"].as_str().unwrap();
+    assert_ne!(first_id, second_id);
+    let (status, second_results) = app
+        .json(
+            "GET",
+            &format!("/api/v1/analysis-runs/{second_id}/results"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second_results}");
+    let second_rows = second_results.as_array().unwrap();
+    assert!(
+        second_rows.iter().any(|row| {
+            row["rule_id"] == "stride.spoofing-unauthenticated-entry"
+                && row["disposition"] == "skipped_exception"
+        }),
+        "{second_results}"
+    );
+    assert!(
+        second_rows
+            .iter()
+            .any(|row| row["disposition"] == "recorded"),
+        "{second_results}"
+    );
+
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap();
+    assert!(
+        body.contains("stride.spoofing-unauthenticated-entry")
+            && body.contains("Trusted partner gateway"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn model_reference_cites_a_record_on_that_model_only() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Cited Model").await;
+    let other_id = seed_project_model(&app, &token, "Other Cited Model").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "risk",
+                "related_id": risk_id,
+                "title": "Vendor questionnaire",
+                "url": "https://example.com/vendor-questionnaire"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let reference_id = created["id"].as_str().unwrap();
+    assert_eq!(created["related_type"], "risk");
+    assert_eq!(created["url"], "https://example.com/vendor-questionnaire");
+
+    let (status, ghost) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "risk",
+                "related_id": "missing-risk",
+                "title": "Nope",
+                "url": "https://example.com/nope"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{ghost}");
+    assert!(
+        ghost["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not on this threat model"),
+        "{ghost}"
+    );
+
+    let (status, bad_url) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "risk",
+                "related_id": risk_id,
+                "title": "Script",
+                "url": "javascript:alert(1)"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_url}");
+
+    let (status, duplicate) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "Risk",
+                "related_id": risk_id,
+                "title": "Again",
+                "url": "https://example.com/vendor-questionnaire"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{duplicate}");
+
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    let (status, other) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{other_id}/references"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    assert!(other.as_array().unwrap().is_empty(), "{other}");
+
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap();
+    assert!(
+        body.contains("Vendor questionnaire")
+            && body.contains("https://example.com/vendor-questionnaire"),
+        "{body}"
+    );
+
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/references/{reference_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(after.as_array().unwrap().is_empty(), "{after}");
+}
+
+#[tokio::test]
+async fn export_round_trips_risks_and_threats() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export security").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("Residual vendor risk"), "{yaml}");
+    assert!(yaml.contains("security:"), "{yaml}");
+
+    let edited = yaml.replace("Residual vendor risk", "Imported vendor risk");
+    let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{risks}");
+    let titles: Vec<_> = risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Imported vendor risk"], "{risks}");
+}
+
+#[tokio::test]
+async fn export_round_trips_findings_and_evidence() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export findings").await;
+    let sarif = include_str!("fixtures/sarif-min.json");
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, findings) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{findings}");
+    let finding_id = findings[0]["id"].as_str().unwrap();
+    let (status, evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Lab capture",
+                "body": "{\"text\":\"seen in staging\"}",
+                "related_type": "finding",
+                "related_id": finding_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains("js/sql-injection: Query built from user input.")
+            && yaml.contains("Lab capture"),
+        "{yaml}"
+    );
+
+    let edited = yaml.replace(
+        "js/sql-injection: Query built from user input.",
+        "Imported scanner finding",
+    );
+    let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    let titles: Vec<_> = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Imported scanner finding"], "{after}");
+    let (status, notes) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{notes}");
+    assert!(
+        notes
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["title"] == "Lab capture" && row["related_id"] == after[0]["id"]),
+        "{notes}"
+    );
+}
+
+#[tokio::test]
+async fn export_round_trips_candidates_and_rule_exceptions() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export review").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (status, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let original = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["rule_id"] == "stride.spoofing-unauthenticated-entry")
+        .unwrap();
+    let original_title = original["title"].as_str().unwrap();
+    let (status, exception) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "Trusted partner gateway"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{exception}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains(original_title) && yaml.contains("Trusted partner gateway"),
+        "{yaml}"
+    );
+
+    let edited = yaml.replace(original_title, "Imported spoofing candidate");
+    let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(
+        after.as_array().unwrap().iter().any(|row| {
+            row["title"] == "Imported spoofing candidate"
+                && row["rule_id"] == "stride.spoofing-unauthenticated-entry"
+                && row["status"] == "candidate"
+        }),
+        "{after}"
+    );
+    let (status, exceptions) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{exceptions}");
+    assert_eq!(exceptions.as_array().unwrap().len(), 1, "{exceptions}");
+    assert_eq!(
+        exceptions[0]["reason"], "Trusted partner gateway",
+        "{exceptions}"
+    );
+}
+
+#[tokio::test]
+async fn export_round_trips_treatments_and_verifications() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export history").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, treated) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "mitigate",
+                "notes": "Ticket SEC-42"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treated}");
+    let (status, control) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/controls"),
+            Some(json!({"control_id": "authentication-required"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{control}");
+    let control_id = control["id"].as_str().unwrap();
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "fail",
+                "notes": "Auth still optional"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains("Ticket SEC-42") && yaml.contains("Auth still optional"),
+        "{yaml}"
+    );
+
+    let edited = yaml.replace("Ticket SEC-42", "Imported ticket SEC-99");
+    let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{risks}");
+    let imported_risk = risks.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, treatments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/risks/{imported_risk}/treatments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treatments}");
+    assert!(
+        treatments.as_array().unwrap().iter().any(|row| {
+            row["strategy"] == "mitigate" && row["notes"] == "Imported ticket SEC-99"
+        }),
+        "{treatments}"
+    );
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(
+        body.contains("verification fail") && body.contains("Auth still optional"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn export_keeps_accepted_threat_linked_to_its_candidate() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export origin").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (status, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let original = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["rule_id"] == "stride.spoofing-unauthenticated-entry")
+        .unwrap();
+    let candidate_id = original["id"].as_str().unwrap();
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{candidate_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    let (status, committed) = app.import_and_commit(&token, &model_id, &yaml).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+
+    let (status, threats) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threats}");
+    let linked = threats
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["candidate_id"].is_string())
+        .expect("accepted threat should still cite its candidate");
+    let linked_id = linked["candidate_id"].as_str().unwrap();
+    let (status, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{after}");
+    assert!(
+        after.as_array().unwrap().iter().any(|row| {
+            row["id"] == linked_id && row["rule_id"] == "stride.spoofing-unauthenticated-entry"
+        }),
+        "{after}"
+    );
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_security_records() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Snapshot rollback").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, empty) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "empty"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{empty}");
+    let empty_id = empty["id"].as_str().unwrap().to_string();
+
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Baseline vendor risk", "likelihood": 2, "impact": 2})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let (status, baseline) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "baseline"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{baseline}");
+    let baseline_id = baseline["id"].as_str().unwrap().to_string();
+
+    let (status, later) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Later vendor risk", "likelihood": 4, "impact": 4})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{later}");
+    let sarif = include_str!("fixtures/sarif-min.json");
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{baseline_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{risks}");
+    let titles: Vec<_> = risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, vec!["Baseline vendor risk"], "{risks}");
+    let (status, findings) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{findings}");
+    assert!(findings.as_array().unwrap().is_empty(), "{findings}");
+
+    let (status, rolled) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{empty_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rolled}");
+    let (status, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{risks}");
+    assert!(risks.as_array().unwrap().is_empty(), "{risks}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_comments() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Snapshot comments").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Baseline vendor risk", "likelihood": 2, "impact": 2})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, comment) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({
+                "body": "Baseline review note",
+                "related_type": "risk",
+                "related_id": risk_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{comment}");
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "with note"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, later) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({"body": "Later review note"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{later}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, comments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{comments}");
+    let rows = comments.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{comments}");
+    assert_eq!(rows[0]["body"], "Baseline review note", "{comments}");
+    let (status, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{risks}");
+    assert_eq!(
+        rows[0]["related_id"],
+        risks.as_array().unwrap()[0]["id"],
+        "{comments}"
+    );
+}
+
+#[tokio::test]
+async fn technical_report_lists_model_comments() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Report comments").await;
+    let (status, comment) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({"body": "Please review the auth boundary."})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{comment}");
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("Please review the auth boundary."), "{body}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_analysis_policy() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Policy snapshot").await;
+    let (status, policy) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/analysis-policy"),
+            Some(json!({"on_save": true, "on_publish": false, "schedule_hours": null})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{policy}");
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("on_save: true"), "{yaml}");
+
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "save on"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, cleared) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/analysis-policy"),
+            Some(json!({"on_save": false, "on_publish": true, "schedule_hours": null})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["analysis_policy"]["on_save"], true, "{model}");
+    assert_eq!(model["analysis_policy"]["on_publish"], false, "{model}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_modeling_profile() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Profile snapshot").await;
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("name: sdl"), "{yaml}");
+
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "sdl kit"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({"profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["profile"], "web-api", "{patched}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["profile"], "sdl", "{model}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_assets_and_data() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Inventory snapshot").await;
+    let (status, asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Customer records", "classification": "confidential"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Payment card", "sensitivity": "restricted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "inventory"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, later_asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Later cache"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{later_asset}");
+    let (status, later_data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Later token"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{later_data}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, assets) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{assets}");
+    let asset_names: Vec<_> = assets
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(asset_names, vec!["Customer records"], "{assets}");
+    let (status, data_rows) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{data_rows}");
+    let data_names: Vec<_> = data_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(data_names, vec!["Payment card"], "{data_rows}");
+    assert_eq!(data_rows[0]["sensitivity"], "restricted", "{data_rows}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_rolls_back_model_identity() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Identity snapshot").await;
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "baseline"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({
+                "name": "Renamed model",
+                "environment": "staging",
+                "tags": ["later"]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    assert_eq!(patched["name"], "Renamed model", "{patched}");
+
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (status, model) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    assert_eq!(model["name"], "Identity snapshot", "{model}");
+    assert!(model["environment"].is_null(), "{model}");
+    assert_eq!(model["tags_json"], "[]", "{model}");
 }

@@ -25,7 +25,44 @@ describe("Findings Center candidates queue", () => {
       findings.indexOf('id="findings"'),
     );
     expect(candidatesBlock).toContain("Open");
+    expect(candidatesBlock).toContain("Assignee");
+    expect(candidatesBlock).toContain("row.assignee");
+    expect(candidatesBlock).toContain("Candidate assignee filter");
     expect(findings.indexOf('id="candidates"')).toBeLessThan(findings.indexOf('id="findings"'));
+  });
+});
+
+describe("Projects model access", () => {
+  it("grants a role that applies to one threat model", () => {
+    expect(projects).toContain("addModelMember");
+    expect(projects).toContain("Model access");
+    expect(projects).toContain("Grant model role");
+    expect(projects).toContain("Revoke model role");
+  });
+});
+
+describe("Workspace references", () => {
+  it("records an external link against a model record", () => {
+    expect(workspace).toContain("createReference");
+    expect(workspace).toContain("Record reference");
+    expect(workspace).toContain("Remove reference");
+    expect(workspace).toContain("No external references on this model yet.");
+  });
+});
+
+describe("Workspace analysis results", () => {
+  it("lists the latest run's recorded and skipped hits", () => {
+    expect(workspace).toContain("analysisResults");
+    expect(workspace).toContain("Latest run results");
+    expect(workspace).toContain("Skipped by exception");
+    expect(workspace).toContain("This run recorded no rule hits.");
+  });
+});
+
+describe("Workspace model audit", () => {
+  it("lists audit events for the open model", () => {
+    expect(workspace).toContain("modelAudit");
+    expect(workspace).toContain("No audit events for this threat model yet.");
   });
 });
 
@@ -42,6 +79,14 @@ describe("Workspace selected query", () => {
     expect(workspace).toContain('searchParams.get("selected")');
     expect(workspace).toContain("selectedQueryValue");
     expect(workspace).toContain("setSelectedId(selected)");
+  });
+});
+
+describe("Workspace control verification", () => {
+  it("refuses pass until catalog evidence is linked to the control", () => {
+    expect(workspace).toContain("Pass requires evidence linked to this control.");
+    expect(workspace).toContain("passBlocked");
+    expect(workspace).toContain('related_type ?? "") === "control"');
   });
 });
 
@@ -122,12 +167,51 @@ describe("Workspace control implementations", () => {
   });
 });
 
+describe("Workspace architecture export", () => {
+  it("offers markdown and html wrappers that re-import", () => {
+    expect(workspace).toContain("Export architecture as Markdown");
+    expect(workspace).toContain("Export architecture as HTML");
+    expect(workspace).toContain('exportModel.mutate("markdown")');
+    expect(workspace).toContain('exportModel.mutate("html")');
+  });
+});
+
+describe("Workspace candidate explanation", () => {
+  it("cites recorded condition values and linked inventory", () => {
+    expect(workspace).toContain("explainCandidate");
+    expect(workspace).toContain("{row.expr} → {row.actual}");
+    expect(workspace).toContain("parsed.citations");
+    expect(workspace).toContain("recommendationLines");
+    expect(workspace).toContain("CandidateRecommendations");
+    expect(workspace).toContain("originForThreat");
+    expect(workspace).toContain("The originating candidate is no longer on this model.");
+    expect(workspace).toContain("Created from library");
+  });
+});
+
 describe("Workspace revision compare", () => {
   it("opens materialized controls, findings, and remediation from the diff", () => {
     expect(workspace).toContain('section("Controls"');
     expect(workspace).toContain('openDomain("controls"');
     expect(workspace).toContain('section("Findings"');
     expect(workspace).toContain('section("Remediation"');
+  });
+});
+
+describe("Workspace scenarios", () => {
+  it("adds another scenario on an existing threat", () => {
+    expect(workspace).toContain("createScenario");
+    expect(workspace).toContain("Add scenario");
+    expect(workspace).toContain("Scenario threat");
+  });
+});
+
+describe("Workspace rule exceptions", () => {
+  it("records a model rule exception from Review", () => {
+    expect(workspace).toContain("createRuleException");
+    expect(workspace).toContain("Record exception");
+    expect(workspace).toContain("Rule exception id");
+    expect(workspace).toContain("Remove exception");
   });
 });
 
@@ -138,5 +222,8 @@ describe("Workspace risk lifecycle", () => {
     expect(workspace).toContain("patchRiskStatus");
     expect(workspace).toContain("Save risk status");
     expect(workspace).toContain("riskTreatments");
+    expect(workspace).toContain("Record risk");
+    expect(workspace).toContain("createRisk");
+    expect(workspace).toContain("scenarioTitleForRisk");
   });
 });

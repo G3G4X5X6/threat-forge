@@ -14,6 +14,9 @@ Examples:
 - missing protocol (`MISSING_PROTOCOL`)
 - externally exposed component without required metadata (`EXPOSED_WITHOUT_AUTH_METADATA`)
 - duplicate IDs (`DUPLICATE_ID`)
+- flow `data_ids` that do not match an inventory data record (`UNKNOWN_DATA`)
+- data-record `element_ids` that do not match an architecture element (`UNKNOWN_DATA_ELEMENT`)
+- asset `element_ids` that do not match an architecture element (`UNKNOWN_ASSET_ELEMENT`)
 
 Invalid taxonomy references are rejected on threat, library, and control mapping writes (`invalid taxonomy reference`), not by architecture validate. Invalid revision ids 404 on restore and diff.
 

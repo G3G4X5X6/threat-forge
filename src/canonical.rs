@@ -14,6 +14,8 @@ pub struct CanonicalModel {
     pub description: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
     #[serde(default)]
     pub environment: Option<String>,
     #[serde(default)]
@@ -40,6 +42,21 @@ pub struct CanonicalModel {
     pub findings: Vec<DomainObjectSummary>,
     #[serde(default)]
     pub remediations: Vec<DomainObjectSummary>,
+    /// Full security records for export and revision restore. Omitted on a file export
+    /// when every collection is empty. Revision snapshots always include the block,
+    /// including empty collections, so restore can roll the workspace back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub security: Option<SecurityExport>,
+    /// Analyze triggers. Present on export and revision snapshots, including the
+    /// default of all triggers off, so restore can roll the policy back. Older files
+    /// omit it and leave the stored policy alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis_policy: Option<crate::domain::AnalysisPolicy>,
+    /// Modeling kit. Present on export and revision snapshots, including a null name
+    /// when the model has no kit, so restore can roll the kit back. Older files omit
+    /// it and leave the stored profile alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ExportedProfile>,
 }
 
 /// Compact domain-object fingerprint stored inside revision snapshots for Compare.
@@ -51,6 +68,299 @@ pub struct DomainObjectSummary {
     pub severity: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<String>,
+}
+
+fn default_open() -> String {
+    "open".into()
+}
+
+fn default_medium() -> String {
+    "medium".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedProfile {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+fn default_not_implemented() -> String {
+    "not_implemented".into()
+}
+
+/// Threats, scenarios, risks, controls, and the review records that travel with a model.
+/// Newer collections are optional so an older `security` block does not erase them.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SecurityExport {
+    #[serde(default)]
+    pub threats: Vec<ExportedThreat>,
+    #[serde(default)]
+    pub scenarios: Vec<ExportedScenario>,
+    #[serde(default)]
+    pub risks: Vec<ExportedRisk>,
+    #[serde(default)]
+    pub controls: Vec<ExportedControl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub findings: Option<Vec<ExportedFinding>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remediations: Option<Vec<ExportedRemediation>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<Vec<ExportedEvidence>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub references: Option<Vec<ExportedReference>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidates: Option<Vec<ExportedCandidate>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_exceptions: Option<Vec<ExportedRuleException>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub treatments: Option<Vec<ExportedTreatment>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verifications: Option<Vec<ExportedVerification>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comments: Option<Vec<ExportedComment>>,
+}
+
+impl SecurityExport {
+    pub fn is_empty(&self) -> bool {
+        self.threats.is_empty()
+            && self.scenarios.is_empty()
+            && self.risks.is_empty()
+            && self.controls.is_empty()
+            && self.findings.as_ref().is_none_or(Vec::is_empty)
+            && self.remediations.as_ref().is_none_or(Vec::is_empty)
+            && self.evidence.as_ref().is_none_or(Vec::is_empty)
+            && self.references.as_ref().is_none_or(Vec::is_empty)
+            && self.candidates.as_ref().is_none_or(Vec::is_empty)
+            && self.rule_exceptions.as_ref().is_none_or(Vec::is_empty)
+            && self.treatments.as_ref().is_none_or(Vec::is_empty)
+            && self.verifications.as_ref().is_none_or(Vec::is_empty)
+            && self.comments.as_ref().is_none_or(Vec::is_empty)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedThreat {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default = "default_open")]
+    pub status: String,
+    #[serde(default = "default_medium")]
+    pub severity: String,
+    #[serde(default)]
+    pub stride: Option<String>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub candidate_id: Option<String>,
+    #[serde(default)]
+    pub generated_by: Option<String>,
+    #[serde(default)]
+    pub affected_element_ids: Vec<String>,
+    #[serde(default)]
+    pub taxonomy: Vec<crate::domain::TaxonomyMapping>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedScenario {
+    pub id: String,
+    pub threat_id: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedRisk {
+    pub id: String,
+    pub title: String,
+    #[serde(default = "default_open")]
+    pub status: String,
+    #[serde(default)]
+    pub threat_id: Option<String>,
+    #[serde(default)]
+    pub scenario_id: Option<String>,
+    #[serde(default)]
+    pub calculated_likelihood: i64,
+    #[serde(default)]
+    pub calculated_impact: i64,
+    #[serde(default)]
+    pub calculated_score: i64,
+    #[serde(default)]
+    pub final_likelihood: i64,
+    #[serde(default)]
+    pub final_impact: i64,
+    #[serde(default)]
+    pub final_score: i64,
+    #[serde(default)]
+    pub override_likelihood: Option<i64>,
+    #[serde(default)]
+    pub override_impact: Option<i64>,
+    #[serde(default)]
+    pub override_score: Option<i64>,
+    #[serde(default)]
+    pub override_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedControl {
+    pub id: String,
+    pub control_id: String,
+    #[serde(default = "default_not_implemented")]
+    pub status: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub threat_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedFinding {
+    pub id: String,
+    pub title: String,
+    #[serde(default = "default_open")]
+    pub status: String,
+    #[serde(default = "default_medium")]
+    pub severity: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub threat_id: Option<String>,
+    #[serde(default)]
+    pub risk_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedRemediation {
+    pub id: String,
+    pub finding_id: String,
+    pub title: String,
+    #[serde(default = "default_open")]
+    pub status: String,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub due_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedEvidence {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub related_type: Option<String>,
+    #[serde(default)]
+    pub related_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedReference {
+    pub id: String,
+    pub related_type: String,
+    pub related_id: String,
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedCandidate {
+    pub id: String,
+    pub rule_id: String,
+    pub rule_version: String,
+    #[serde(default)]
+    pub rule_pack_version: Option<String>,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    pub fingerprint: String,
+    pub title: String,
+    #[serde(default = "default_candidate")]
+    pub status: String,
+    #[serde(default = "default_medium")]
+    pub severity: String,
+    #[serde(default)]
+    pub confidence: f64,
+    #[serde(default = "default_rule_engine")]
+    pub generated_by: String,
+    #[serde(default)]
+    pub affected_element_ids: Vec<String>,
+    #[serde(default)]
+    pub evidence: Value,
+    #[serde(default)]
+    pub recommendations: Value,
+    #[serde(default)]
+    pub explanation: Value,
+    #[serde(default)]
+    pub taxonomy: Vec<crate::domain::TaxonomyMapping>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub suppression_reason: Option<String>,
+    #[serde(default)]
+    pub suppression_expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedRuleException {
+    pub id: String,
+    pub rule_id: String,
+    pub reason: String,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+fn default_candidate() -> String {
+    "candidate".into()
+}
+
+fn default_rule_engine() -> String {
+    "rule_engine".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedTreatment {
+    pub id: String,
+    pub risk_id: String,
+    pub strategy: String,
+    #[serde(default = "default_planned")]
+    pub status: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedVerification {
+    pub id: String,
+    pub implementation_id: String,
+    pub result: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+}
+
+fn default_planned() -> String {
+    "planned".into()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedComment {
+    pub id: String,
+    pub author_id: String,
+    pub body: String,
+    #[serde(default)]
+    pub related_type: Option<String>,
+    #[serde(default)]
+    pub related_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -203,6 +513,7 @@ impl CanonicalModel {
             name: name.to_string(),
             description,
             project_id: None,
+            project_name: None,
             environment,
             tags,
             elements: architecture
@@ -256,6 +567,9 @@ impl CanonicalModel {
             controls: vec![],
             findings: vec![],
             remediations: vec![],
+            security: None,
+            analysis_policy: None,
+            profile: None,
         }
     }
 }
@@ -328,6 +642,12 @@ impl CanonicalFlow {
     }
 
     pub fn as_context(&self) -> Value {
+        let classification = property_text(&self.properties, "classification");
+        let confidentiality = property_text(&self.properties, "confidentiality");
+        let integrity = property_text(&self.properties, "integrity");
+        let availability = property_text(&self.properties, "availability");
+        let classified =
+            is_sensitive_label(&classification) || is_sensitive_label(&confidentiality);
         json!({
             "id": self.id,
             "source_id": self.source_id,
@@ -338,6 +658,11 @@ impl CanonicalFlow {
             "encryption": self.encryption,
             "data_ids": self.data_ids,
             "properties": self.properties,
+            "classification": classification,
+            "confidentiality": confidentiality,
+            "integrity": integrity,
+            "availability": availability,
+            "classified": classified,
         })
     }
 
@@ -354,6 +679,22 @@ impl CanonicalFlow {
             .and_then(Value::as_bool)
             .unwrap_or(false)
     }
+}
+
+fn property_text(properties: &Value, key: &str) -> String {
+    properties
+        .get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+fn is_sensitive_label(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "confidential" | "restricted" | "secret" | "high"
+    )
 }
 
 impl CanonicalBoundary {
@@ -650,6 +991,7 @@ mod tests {
             name: "Model".into(),
             description: None,
             project_id: None,
+            project_name: None,
             environment: None,
             tags: vec![],
             elements: vec![],
@@ -663,6 +1005,9 @@ mod tests {
             controls: vec![],
             findings: vec![],
             remediations: vec![],
+            security: None,
+            analysis_policy: None,
+            profile: None,
         }
     }
 

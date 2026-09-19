@@ -4,10 +4,10 @@ Commands:
 - `server`
 - `migrate`
 - `import` (parse/validate a canonical JSON/YAML file, or Markdown/HTML wrapping that payload; does not write a stored model)
-- `export`
+- `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; PDF is deferred)
 - `analyze`
 - `validate`
-- `report`
+- `report` (reads the same wrappers as import; prints Markdown)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)

@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::{HashSet, VecDeque};
 
 use crate::canonical::CanonicalModel;
 use crate::domain::CandidateHit;
@@ -27,10 +28,29 @@ pub struct RuleDef {
     pub tags: Vec<String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RuleScope {
     #[serde(default)]
     pub primary: Option<String>,
+    #[serde(default = "default_traversal_depth")]
+    pub max_depth: u8,
+}
+
+impl Default for RuleScope {
+    fn default() -> Self {
+        Self {
+            primary: None,
+            max_depth: default_traversal_depth(),
+        }
+    }
+}
+
+fn default_traversal_depth() -> u8 {
+    3
+}
+
+fn traversal_depth(rule: &RuleDef) -> u8 {
+    rule.scope.max_depth.clamp(1, 3)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -106,17 +126,22 @@ pub fn builtin_rules() -> Vec<RuleDef> {
     const FILES: &[&str] = &[
         include_str!("../../rules/example-api-missing-authentication.yaml"),
         include_str!("../../rules/core.unencrypted-data-flow.yaml"),
+        include_str!("../../rules/core.disclosure-unencrypted-classified-flow.yaml"),
         include_str!("../../rules/stride.spoofing-unauthenticated-entry.yaml"),
         include_str!("../../rules/stride.spoofing-unauthenticated-mesh.yaml"),
         include_str!("../../rules/stride.repudiation-missing-audit.yaml"),
         include_str!("../../rules/stride.dos-missing-rate-limit.yaml"),
+        include_str!("../../rules/stride.dos-high-availability-unrated.yaml"),
         include_str!("../../rules/core.trust-boundary-crossing-unencrypted.yaml"),
         include_str!("../../rules/web.missing-csrf-protection.yaml"),
         include_str!("../../rules/web.insecure-cookies.yaml"),
         include_str!("../../rules/api.missing-authorization.yaml"),
         include_str!("../../rules/microservice.missing-mtls.yaml"),
         include_str!("../../rules/stride.tampering-mass-assignment.yaml"),
+        include_str!("../../rules/stride.tampering-unauthenticated-integrity.yaml"),
         include_str!("../../rules/stride.disclosure-public-data-store.yaml"),
+        include_str!("../../rules/stride.disclosure-restricted-data.yaml"),
+        include_str!("../../rules/stride.disclosure-reachable-restricted-data.yaml"),
         include_str!("../../rules/stride.elevation-privileged-workload.yaml"),
         include_str!("../../rules/cloud.unencrypted-data-store.yaml"),
         include_str!("../../rules/cloud.exposed-queue.yaml"),
@@ -196,12 +221,13 @@ pub fn analyze_model(
             for flow in &model.flows {
                 let source = model.elements.iter().find(|e| e.id == flow.source_id);
                 let target = model.elements.iter().find(|e| e.id == flow.target_id);
+                let depth = traversal_depth(rule);
                 let ctx = json!({
                     "element": Value::Null,
                     "flow": flow.as_context(),
-                    "source": source.map(crate::canonical::CanonicalElement::as_context),
-                    "target": target.map(crate::canonical::CanonicalElement::as_context),
-                    "model": { "id": model.id, "name": model.name, "environment": model.environment, "tags": model.tags },
+                    "source": source.map(|element| element_context(model, element, depth)),
+                    "target": target.map(|element| element_context(model, element, depth)),
+                    "model": model_view(model),
                 });
                 if matches_conditions(rule, &ctx)? {
                     let mut ids = vec![
@@ -235,11 +261,12 @@ pub fn analyze_model(
                     .filter(|f| f.source_id == element.id)
                     .map(crate::canonical::CanonicalFlow::as_context)
                     .collect();
+                let depth = traversal_depth(rule);
                 let ctx = json!({
-                    "element": element.as_context(),
+                    "element": element_context(model, element, depth),
                     "incoming_flows": incoming,
                     "outgoing_flows": outgoing,
-                    "model": { "id": model.id, "name": model.name, "environment": model.environment, "tags": model.tags },
+                    "model": model_view(model),
                 });
                 if matches_conditions(rule, &ctx)? {
                     hits.push(hit_from_rule(
@@ -253,6 +280,206 @@ pub fn analyze_model(
         }
     }
     Ok(hits)
+}
+
+fn model_view(model: &CanonicalModel) -> Value {
+    json!({
+        "id": model.id,
+        "name": model.name,
+        "environment": model.environment,
+        "tags": model.tags,
+        "project_id": model.project_id,
+        "project": {
+            "id": model.project_id,
+            "name": model.project_name,
+        },
+        "assets": model.assets,
+        "data": model.data,
+    })
+}
+
+fn element_context(
+    model: &CanonicalModel,
+    element: &crate::canonical::CanonicalElement,
+    max_depth: u8,
+) -> Value {
+    let mut view = element_view(model, element);
+    let nodes = traverse(model, &element.id, max_depth);
+    let reaches_restricted_data = nodes.iter().any(|node| {
+        node.get("handles_restricted_data")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
+    if let Value::Object(map) = &mut view {
+        map.insert(
+            "reaches_restricted_data".into(),
+            json!(reaches_restricted_data),
+        );
+        map.insert(
+            "traversal".into(),
+            json!({ "max_depth": max_depth, "nodes": nodes }),
+        );
+    }
+    view
+}
+
+fn traverse(model: &CanonicalModel, start_id: &str, max_depth: u8) -> Vec<Value> {
+    let mut visited = HashSet::new();
+    visited.insert(start_id.to_string());
+    let mut queue = VecDeque::new();
+    for (id, direction) in flow_neighbors(model, start_id) {
+        if visited.insert(id.clone()) {
+            queue.push_back((id, 1_u8, direction));
+        }
+    }
+    let mut nodes = Vec::new();
+    while let Some((id, depth, direction)) = queue.pop_front() {
+        if depth > max_depth {
+            continue;
+        }
+        if let Some(element) = model.elements.iter().find(|element| element.id == id) {
+            let view = element_view(model, element);
+            let data = merged_records(
+                view.get("data").and_then(Value::as_array),
+                &carried_records(model, &element.id),
+            );
+            let handles_restricted_data = data.iter().any(is_restricted_record);
+            nodes.push(json!({
+                "id": element.id,
+                "name": element.name,
+                "type": element.type_name,
+                "depth": depth,
+                "direction": direction,
+                "data": data,
+                "assets": view.get("assets").cloned().unwrap_or_else(|| json!([])),
+                "boundaries": view.get("boundaries").cloned().unwrap_or_else(|| json!([])),
+                "handles_restricted_data": handles_restricted_data,
+            }));
+        }
+        if depth == max_depth {
+            continue;
+        }
+        for (next, direction) in flow_neighbors(model, &id) {
+            if visited.insert(next.clone()) {
+                queue.push_back((next, depth + 1, direction));
+            }
+        }
+    }
+    nodes
+}
+
+fn carried_records(model: &CanonicalModel, element_id: &str) -> Vec<Value> {
+    let mut ids = Vec::new();
+    for flow in &model.flows {
+        if flow.source_id == element_id || flow.target_id == element_id {
+            ids.extend(flow.data_ids.iter().cloned());
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    model
+        .data
+        .iter()
+        .filter(|item| {
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| ids.iter().any(|wanted| wanted == id))
+        })
+        .cloned()
+        .collect()
+}
+
+fn merged_records(linked: Option<&Vec<Value>>, carried: &[Value]) -> Vec<Value> {
+    let mut data = linked.cloned().unwrap_or_default();
+    for record in carried {
+        let id = record.get("id").and_then(Value::as_str);
+        let already = id.is_some_and(|id| {
+            data.iter()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        });
+        if !already {
+            data.push(record.clone());
+        }
+    }
+    data
+}
+
+fn flow_neighbors(model: &CanonicalModel, id: &str) -> Vec<(String, &'static str)> {
+    let mut neighbors = Vec::new();
+    for flow in &model.flows {
+        if flow.source_id == id && flow.target_id != id {
+            neighbors.push((flow.target_id.clone(), "downstream"));
+        } else if flow.target_id == id && flow.source_id != id {
+            neighbors.push((flow.source_id.clone(), "upstream"));
+        }
+    }
+    neighbors
+}
+
+fn element_view(model: &CanonicalModel, element: &crate::canonical::CanonicalElement) -> Value {
+    let mut view = element.as_context();
+    let boundaries: Vec<Value> = model
+        .boundaries
+        .iter()
+        .filter(|boundary| element.boundary_ids.iter().any(|id| id == &boundary.id))
+        .map(|boundary| json!({ "id": boundary.id, "name": boundary.name }))
+        .collect();
+    let assets = linked_records(&model.assets, &element.id);
+    let data = linked_records(&model.data, &element.id);
+    let handles_restricted_data = data.iter().any(is_restricted_record);
+    if let Value::Object(map) = &mut view {
+        map.insert("boundaries".into(), json!(boundaries));
+        map.insert("assets".into(), json!(assets));
+        map.insert("data".into(), json!(data));
+        map.insert(
+            "handles_restricted_data".into(),
+            json!(handles_restricted_data),
+        );
+    }
+    view
+}
+
+fn linked_records(items: &[Value], element_id: &str) -> Vec<Value> {
+    items
+        .iter()
+        .filter(|item| record_element_ids(item).iter().any(|id| id == element_id))
+        .cloned()
+        .collect()
+}
+
+fn record_element_ids(item: &Value) -> Vec<String> {
+    let mut ids = string_list(item.get("element_ids"));
+    if let Some(properties) = item.get("properties") {
+        ids.extend(string_list(properties.get("element_ids")));
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn is_restricted_record(item: &Value) -> bool {
+    const LEVELS: &[&str] = &["confidential", "restricted", "secret", "high"];
+    ["sensitivity", "classification"].into_iter().any(|key| {
+        item.get(key).and_then(Value::as_str).is_some_and(|value| {
+            let lower = value.trim().to_ascii_lowercase();
+            LEVELS.contains(&lower.as_str())
+        })
+    })
 }
 
 fn matches_element(rule: &RuleDef, element: &crate::canonical::CanonicalElement) -> bool {
@@ -671,6 +898,55 @@ boundaries: []
     }
 
     #[test]
+    fn project_name_is_available_to_rule_expressions() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: api
+elements:
+  - id: api
+    type: process
+    name: API
+flows: []
+boundaries: []
+"#;
+        let mut model = CanonicalModel::from_yaml(yaml).unwrap();
+        model.project_id = Some("p1".into());
+        model.project_name = Some("Payments".into());
+        let rule = parse_rule(
+            r#"
+id: test.project-name
+version: 1.0.0
+name: Payments project
+scope:
+  primary: process
+match:
+  element_type: process
+conditions:
+  all:
+    - expr: model.project.name == "Payments"
+threat:
+  title: Payments process
+  severity: low
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&model, std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(
+            hits[0].explanation["context"]["model"]["project"]["name"],
+            "Payments"
+        );
+        assert_eq!(
+            hits[0].explanation["context"]["model"]["project"]["id"],
+            "p1"
+        );
+        model.project_name = None;
+        let misses = analyze_model(&model, std::slice::from_ref(&rule)).unwrap();
+        assert!(misses.is_empty(), "{misses:?}");
+    }
+
+    #[test]
     fn encrypted_trust_boundary_crossing_is_negative() {
         let yaml = r#"
 schema_version: "1.0"
@@ -699,6 +975,159 @@ boundaries: []
         .unwrap();
         let hits = analyze_model(&model, &[rule]).unwrap();
         assert!(hits.is_empty());
+    }
+
+    #[test]
+    fn unencrypted_classified_flow_is_high_disclosure_not_the_generic_flow() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: classified
+elements:
+  - id: api
+    type: process
+    name: API
+  - id: store
+    type: data_store
+    name: Store
+flows:
+  - id: flow-1
+    source_id: api
+    target_id: store
+    protocol: HTTP
+    encryption: { enabled: false }
+    properties: { classification: restricted, confidentiality: high }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &builtin_rules()).unwrap();
+        let ids: Vec<_> = hits.iter().map(|hit| hit.rule_id.as_str()).collect();
+        assert!(
+            ids.contains(&"core.disclosure-unencrypted-classified-flow"),
+            "{ids:?}"
+        );
+        assert!(!ids.contains(&"core.unencrypted-data-flow"), "{ids:?}");
+        let hit = hits
+            .iter()
+            .find(|hit| hit.rule_id == "core.disclosure-unencrypted-classified-flow")
+            .unwrap();
+        assert_eq!(hit.severity, "high");
+        assert!(hit
+            .recommendations
+            .iter()
+            .any(|text| text == "Apply control `encrypt-in-transit`"));
+    }
+
+    #[test]
+    fn unencrypted_unclassified_flow_stays_on_the_generic_rule() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: plain
+elements:
+  - id: api
+    type: process
+    name: API
+  - id: store
+    type: data_store
+    name: Store
+flows:
+  - id: flow-1
+    source_id: api
+    target_id: store
+    protocol: HTTP
+    encryption: { enabled: false }
+    properties: { classification: public, confidentiality: low }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &builtin_rules()).unwrap();
+        let ids: Vec<_> = hits.iter().map(|hit| hit.rule_id.as_str()).collect();
+        assert!(ids.contains(&"core.unencrypted-data-flow"), "{ids:?}");
+        assert!(
+            !ids.contains(&"core.disclosure-unencrypted-classified-flow"),
+            "{ids:?}"
+        );
+    }
+
+    #[test]
+    fn high_integrity_flow_without_authentication_is_tampering() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: integrity
+elements:
+  - id: api
+    type: process
+    name: API
+  - id: store
+    type: data_store
+    name: Store
+flows:
+  - id: flow-1
+    source_id: api
+    target_id: store
+    protocol: HTTPS
+    authentication: { required: false }
+    encryption: { enabled: true }
+    properties: { integrity: high }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &builtin_rules()).unwrap();
+        let hit = hits
+            .iter()
+            .find(|hit| hit.rule_id == "stride.tampering-unauthenticated-integrity")
+            .unwrap_or_else(|| panic!("{hits:?}"));
+        assert_eq!(hit.severity, "high");
+        assert_eq!(
+            hit.library_id.as_deref(),
+            Some("unauthenticated-high-integrity")
+        );
+        assert!(hit
+            .recommendations
+            .iter()
+            .any(|text| text == "Apply control `authenticate-high-integrity`"));
+    }
+
+    #[test]
+    fn high_availability_flow_without_target_rate_limit_is_denial_of_service() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm
+name: availability
+elements:
+  - id: api
+    type: process
+    name: API
+    properties: { internet_exposed: false, rate_limiting: false }
+  - id: store
+    type: data_store
+    name: Store
+    properties: { internet_exposed: false, rate_limiting: false }
+flows:
+  - id: flow-1
+    source_id: api
+    target_id: store
+    protocol: SQL
+    properties: { availability: high }
+boundaries: []
+"#;
+        let model = CanonicalModel::from_yaml(yaml).unwrap();
+        let hits = analyze_model(&model, &builtin_rules()).unwrap();
+        let hit = hits
+            .iter()
+            .find(|hit| hit.rule_id == "stride.dos-high-availability-unrated")
+            .unwrap_or_else(|| panic!("{hits:?}"));
+        assert_eq!(hit.severity, "high");
+        assert_eq!(hit.library_id.as_deref(), Some("missing-rate-limit"));
+        assert!(hit
+            .recommendations
+            .iter()
+            .any(|text| text == "Apply control `rate-limiting`"));
+        assert!(!hits
+            .iter()
+            .any(|hit| hit.rule_id == "stride.dos-missing-rate-limit"));
     }
 
     #[test]
@@ -1428,5 +1857,336 @@ boundaries: []
         assert!(!ids.contains(&"web.missing-csrf-protection"), "{ids:?}");
         assert!(!ids.contains(&"web.insecure-cookies"), "{ids:?}");
         assert!(!ids.contains(&"microservice.missing-mtls"), "{ids:?}");
+    }
+
+    #[test]
+    fn restricted_data_on_an_internet_element_is_information_disclosure() {
+        let exposed = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm-data
+name: Data
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties:
+      internet_exposed: true
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+    element_ids: ["api"]
+"#,
+        )
+        .unwrap();
+        let rule = parse_rule(
+            r#"
+id: stride.disclosure-restricted-data
+version: 1.0.0
+match:
+  element_type: api_endpoint
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.handles_restricted_data == true
+threat:
+  library_id: restricted-data-exposure
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed and linked to restricted data."
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&exposed, std::slice::from_ref(&rule)).unwrap();
+        assert!(
+            hits.iter()
+                .any(|hit| hit.rule_id == "stride.disclosure-restricted-data"),
+            "{hits:?}"
+        );
+
+        let internal = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm-data
+name: Data
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties:
+      internet_exposed: false
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+    element_ids: ["api"]
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&internal, std::slice::from_ref(&rule)).unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
+
+        let shipped = parse_rule(include_str!(
+            "../../rules/stride.disclosure-restricted-data.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&exposed, std::slice::from_ref(&shipped)).unwrap();
+        assert!(
+            hits.iter().any(|hit| {
+                hit.recommendations
+                    .iter()
+                    .any(|text| text == "Apply control `isolate-restricted-data`")
+            }),
+            "{hits:?}"
+        );
+    }
+
+    #[test]
+    fn internet_element_reaching_restricted_data_within_depth_is_disclosure() {
+        let rule = parse_rule(
+            r#"
+id: stride.disclosure-reachable-restricted-data
+version: 1.0.0
+scope:
+  max_depth: 3
+match:
+  element_type: api_endpoint
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.reaches_restricted_data == true
+    - expr: element.handles_restricted_data == false
+threat:
+  library_id: reachable-restricted-data
+  severity: high
+  stride: information-disclosure
+"#,
+        )
+        .unwrap();
+        let near = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: Near
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties: { internet_exposed: true }
+  - id: hop
+    type: process
+    name: Worker
+  - id: store
+    type: data_store
+    name: Orders DB
+flows:
+  - id: f1
+    source_id: api
+    target_id: hop
+    protocol: https
+  - id: f2
+    source_id: hop
+    target_id: store
+    protocol: sql
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+    element_ids: ["store"]
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&near, std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].affected_element_ids, vec!["api".to_string()]);
+        let nodes = hits[0].explanation["context"]["element"]["traversal"]["nodes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            nodes
+                .iter()
+                .any(|node| node["id"] == "store" && node["depth"] == 2),
+            "{nodes:?}"
+        );
+
+        let far = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: Far
+elements:
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties: { internet_exposed: true }
+  - id: a
+    type: process
+    name: A
+  - id: b
+    type: process
+    name: B
+  - id: c
+    type: process
+    name: C
+  - id: store
+    type: data_store
+    name: Orders DB
+flows:
+  - id: f1
+    source_id: api
+    target_id: a
+    protocol: https
+  - id: f2
+    source_id: a
+    target_id: b
+    protocol: https
+  - id: f3
+    source_id: b
+    target_id: c
+    protocol: https
+  - id: f4
+    source_id: c
+    target_id: store
+    protocol: sql
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+    element_ids: ["store"]
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&far, std::slice::from_ref(&rule)).unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
+
+        let upstream = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: Upstream
+elements:
+  - id: store
+    type: data_store
+    name: Orders DB
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties: { internet_exposed: true }
+flows:
+  - id: f1
+    source_id: store
+    target_id: api
+    protocol: sql
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+    element_ids: ["store"]
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&upstream, std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0].explanation["context"]["element"]["traversal"]["nodes"]
+                .as_array()
+                .is_some_and(|nodes| nodes.iter().any(|node| node["direction"] == "upstream")),
+            "{hits:?}"
+        );
+
+        let shipped = parse_rule(include_str!(
+            "../../rules/stride.disclosure-reachable-restricted-data.yaml"
+        ))
+        .unwrap();
+        let hits = analyze_model(&near, std::slice::from_ref(&shipped)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(
+            hits[0]
+                .recommendations
+                .iter()
+                .any(|text| text == "Apply control `isolate-restricted-data`"),
+            "{hits:?}"
+        );
+    }
+
+    #[test]
+    fn restricted_data_carried_on_a_flow_is_reachable_disclosure() {
+        let rule = parse_rule(include_str!(
+            "../../rules/stride.disclosure-reachable-restricted-data.yaml"
+        ))
+        .unwrap();
+        let carried = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: Carried
+elements:
+  - id: store
+    type: data_store
+    name: Orders DB
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties: { internet_exposed: true }
+flows:
+  - id: f1
+    source_id: store
+    target_id: api
+    protocol: sql
+    data_ids: ["pii"]
+data:
+  - id: pii
+    name: Customer PII
+    sensitivity: restricted
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&carried, std::slice::from_ref(&rule)).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        let nodes = hits[0].explanation["context"]["element"]["traversal"]["nodes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            nodes.iter().any(|node| {
+                node["id"] == "store"
+                    && node["data"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["name"] == "Customer PII"))
+            }),
+            "{nodes:?}"
+        );
+
+        let public = CanonicalModel::from_yaml(
+            r#"
+schema_version: "1.0"
+id: tm
+name: Public
+elements:
+  - id: store
+    type: data_store
+    name: Orders DB
+  - id: api
+    type: api_endpoint
+    name: Orders API
+    properties: { internet_exposed: true }
+flows:
+  - id: f1
+    source_id: store
+    target_id: api
+    protocol: sql
+    data_ids: ["catalog"]
+data:
+  - id: catalog
+    name: Product catalog
+    sensitivity: public
+"#,
+        )
+        .unwrap();
+        let hits = analyze_model(&public, std::slice::from_ref(&rule)).unwrap();
+        assert!(hits.is_empty(), "{hits:?}");
     }
 }

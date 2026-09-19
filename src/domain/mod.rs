@@ -476,6 +476,17 @@ pub struct AnalysisRun {
     pub completed_at: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnalysisResult {
+    pub id: String,
+    pub analysis_run_id: String,
+    pub rule_id: String,
+    pub title: String,
+    pub severity: String,
+    pub fingerprint: String,
+    pub disposition: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct Job {
     pub id: String,
@@ -632,6 +643,31 @@ pub struct ModelSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RuleException {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub rule_id: String,
+    pub reason: String,
+    pub expires_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelReference {
+    pub id: String,
+    pub organization_id: Option<String>,
+    pub model_id: Option<String>,
+    pub related_type: String,
+    pub related_id: String,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub created_by: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct RemediationTask {
     pub id: String,
     pub organization_id: String,
@@ -683,6 +719,7 @@ pub struct CandidateInboxItem {
     pub severity: String,
     pub rule_id: String,
     pub status: String,
+    pub assignee: Option<String>,
     pub model_name: String,
     pub project_id: String,
     pub project_name: String,
@@ -748,6 +785,16 @@ pub struct ProjectMember {
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct ProjectMemberView {
     pub project_id: String,
+    pub user_id: String,
+    pub role_id: String,
+    pub email: String,
+    pub display_name: String,
+    pub role_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ModelMemberView {
+    pub model_id: String,
     pub user_id: String,
     pub role_id: String,
     pub email: String,

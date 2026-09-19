@@ -26,6 +26,21 @@
 ## Threats
 {{threats}}
 
+## Scenarios
+{{scenarios}}
+
+## Candidates
+{{candidates}}
+
+## Rule exceptions
+{{exceptions}}
+
+## References
+{{references}}
+
+## Comments
+{{comments}}
+
 ## Risks
 {{risks}}
 

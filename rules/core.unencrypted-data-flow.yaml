@@ -8,6 +8,7 @@ match:
 conditions:
   all:
     - expr: flow.encryption.enabled == false
+    - expr: flow.classified == false
 threat:
   library_id: missing-encryption
   severity: medium

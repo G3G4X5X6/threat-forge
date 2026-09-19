@@ -17,13 +17,14 @@ use utoipa::OpenApi;
 
 use crate::application::{
     self, ArchitectureWrite, ChangePassword, CreateAsset, CreateComment, CreateControl,
-    CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReport,
-    CreateThreatFromLibrary, EmailVerifyConfirm, ImportSarif, LinkControlThreat, LoginRequest,
-    PasswordResetConfirm, PasswordResetRequest, PatchAsset, PatchControl, PatchDataObject,
-    PatchFinding, PatchModel, PatchProject, PatchRiskStatus, PatchScenario, PatchThreat,
-    ReviewAction, RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
+    CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReference, CreateReport,
+    CreateRisk, CreateRuleException, CreateScenario, CreateThreatFromLibrary, EmailVerifyConfirm,
+    ImportSarif, LinkControlThreat, LoginRequest, PasswordResetConfirm, PasswordResetRequest,
+    PatchAsset, PatchControl, PatchDataObject, PatchFinding, PatchModel, PatchProject,
+    PatchRiskStatus, PatchScenario, PatchThreat, ReviewAction, RiskOverride, RiskTreat,
+    SetupRequest, UploadEvidenceMeta, VerifyControl,
 };
-use crate::domain::{AuthUser, Permission, TenantCtx};
+use crate::domain::{AuthUser, TenantCtx};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
@@ -71,6 +72,11 @@ const SESSION_COOKIE: &str = "tm_session";
         attack_navigator,
         import_sarif_findings,
         patch_risk_status,
+        create_risk,
+        create_scenario,
+        create_rule_exception,
+        delete_rule_exception,
+        add_model_member,
         list_risk_treatments,
         patch_control,
         list_control_threats,
@@ -116,6 +122,14 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}",
             get(get_model).patch(patch_model).delete(delete_model),
         )
+        .route(
+            "/threat-models/{id}/members",
+            get(list_model_members).post(add_model_member),
+        )
+        .route(
+            "/threat-models/{id}/members/{user_id}",
+            delete(remove_model_member),
+        )
         .route("/threat-models/{id}/lock", post(lock_model))
         .route("/threat-models/{id}/unlock", post(unlock_model))
         .route(
@@ -135,9 +149,20 @@ pub fn router(state: AppState) -> Router {
             get(list_threats).post(create_threat_from_library),
         )
         .route("/threats/{id}", axum::routing::patch(patch_threat))
-        .route("/threat-models/{id}/scenarios", get(list_scenarios))
+        .route(
+            "/threat-models/{id}/scenarios",
+            get(list_scenarios).post(create_scenario),
+        )
+        .route(
+            "/threat-models/{id}/rule-exceptions",
+            get(list_rule_exceptions).post(create_rule_exception),
+        )
+        .route("/rule-exceptions/{id}", delete(delete_rule_exception))
         .route("/scenarios/{id}", axum::routing::patch(patch_scenario))
-        .route("/threat-models/{id}/risks", get(list_risks))
+        .route(
+            "/threat-models/{id}/risks",
+            get(list_risks).post(create_risk),
+        )
         .route(
             "/threat-models/{id}/controls",
             get(list_controls).post(create_control),
@@ -151,6 +176,11 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/evidence",
             get(list_evidence).post(create_evidence),
         )
+        .route(
+            "/threat-models/{id}/references",
+            get(list_references).post(create_reference),
+        )
+        .route("/references/{id}", delete(delete_reference))
         .route("/threat-models/{id}/evidence/upload", post(upload_evidence))
         .route("/evidence/{id}/content", get(download_evidence_content))
         .route(
@@ -168,6 +198,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/comments/{id}", delete(delete_comment))
         .route("/threat-models/{id}/activity", get(list_model_activity))
+        .route("/threat-models/{id}/audit", get(list_model_audit))
         .route("/rule-packs", get(list_rule_packs))
         .route("/dashboard", get(dashboard))
         .route("/users", get(list_users).post(invite_user))
@@ -269,6 +300,7 @@ pub fn router(state: AppState) -> Router {
             "/controls/{id}/threats",
             get(list_control_threats).post(link_control_threat),
         )
+        .route("/analysis-runs/{id}/results", get(list_run_results))
         .route("/analysis-runs/{id}", get(get_run))
         .route("/analysis-runs/{id}/events", get(analysis_events))
         .route("/jobs/{id}", get(get_job))
@@ -775,6 +807,56 @@ async fn list_scenarios(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/scenarios")]
+async fn create_scenario(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateScenario>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_scenario(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn list_rule_exceptions(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_rule_exceptions(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/rule-exceptions")]
+async fn create_rule_exception(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateRuleException>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_rule_exception(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/rule-exceptions/{id}")]
+async fn delete_rule_exception(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_rule_exception(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn patch_scenario(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -794,6 +876,21 @@ async fn list_risks(
     Ok(Json(serde_json::to_value(
         application::list_risks(&state.pool, &ctx, &id).await?,
     )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/risks")]
+async fn create_risk(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateRisk>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_risk(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
 }
 
 async fn list_controls(
@@ -853,13 +950,20 @@ async fn patch_finding(
     )?))
 }
 
+#[derive(Debug, Deserialize)]
+struct CandidateInboxQuery {
+    assignee: Option<String>,
+}
+
 #[utoipa::path(get, path = "/api/v1/candidates")]
 async fn list_candidates_inbox(
     State(state): State<AppState>,
     Auth(ctx): Auth,
+    Query(query): Query<CandidateInboxQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::v1::list_candidates_inbox(&state.pool, &ctx).await?,
+        application::v1::list_candidates_inbox(&state.pool, &ctx, query.assignee.as_deref())
+            .await?,
     )?))
 }
 
@@ -879,6 +983,39 @@ async fn list_remediation_inbox(
     Ok(Json(serde_json::to_value(
         application::v1::list_remediation_inbox(&state.pool, &ctx).await?,
     )?))
+}
+
+async fn list_references(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_references(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn create_reference(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<CreateReference>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_reference(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+async fn delete_reference(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_reference(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list_evidence(
@@ -1123,12 +1260,7 @@ async fn export_model(
     Query(q): Query<ExportQuery>,
 ) -> AppResult<impl IntoResponse> {
     let format = q.format.unwrap_or_else(|| "json".into());
-    let body = application::export_model(&state.pool, &ctx, &id, &format).await?;
-    let ctype = if format == "yaml" {
-        "application/yaml"
-    } else {
-        "application/json"
-    };
+    let (body, ctype) = application::export_model(&state.pool, &ctx, &id, &format).await?;
     Ok(([(header::CONTENT_TYPE, ctype)], body))
 }
 
@@ -1352,6 +1484,16 @@ async fn link_control_threat(
     )?))
 }
 
+async fn list_run_results(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_analysis_results(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
 async fn get_run(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1367,11 +1509,7 @@ async fn get_job(
     Auth(ctx): Auth,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
-    ctx.require(Permission::ModelRead)?;
-    let job = crate::jobs::get(&state.pool, &id).await?;
-    if job.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
-        return Err(AppError::NotFound("job".into()));
-    }
+    let job = application::read_job(&state.pool, &ctx, &id).await?;
     Ok(Json(serde_json::to_value(job)?))
 }
 
@@ -1381,11 +1519,7 @@ async fn job_events(
     Auth(ctx): Auth,
     Path(id): Path<String>,
 ) -> AppResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
-    ctx.require(Permission::ModelRead)?;
-    let job = crate::jobs::get(&state.pool, &id).await?;
-    if job.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
-        return Err(AppError::NotFound("job".into()));
-    }
+    let _ = application::read_job(&state.pool, &ctx, &id).await?;
     Ok(sse_for_job(&state, id))
 }
 
@@ -1394,7 +1528,6 @@ async fn analysis_events(
     Auth(ctx): Auth,
     Path(id): Path<String>,
 ) -> AppResult<Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>>> {
-    ctx.require(Permission::ModelRead)?;
     let run = application::get_analysis_run(&state.pool, &ctx, &id).await?;
     let job_id = run
         .job_id
@@ -1478,6 +1611,16 @@ async fn list_model_activity(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::list_model_activity(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+async fn list_model_audit(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_model_audit(&state.pool, &ctx, &id).await?,
     )?))
 }
 
@@ -2083,5 +2226,40 @@ async fn remove_project_member(
     Path((id, user_id)): Path<(String, String)>,
 ) -> AppResult<StatusCode> {
     application::v1::remove_project_member(&state.pool, &ctx, &id, &user_id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn list_model_members(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_model_members(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/members")]
+async fn add_model_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v1::AddModelMember>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::v1::add_model_member(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+#[utoipa::path(delete, path = "/api/v1/threat-models/{id}/members/{user_id}")]
+async fn remove_model_member(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, user_id)): Path<(String, String)>,
+) -> AppResult<StatusCode> {
+    application::v1::remove_model_member(&state.pool, &ctx, &id, &user_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

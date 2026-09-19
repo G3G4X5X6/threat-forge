@@ -340,6 +340,22 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"OWASP","key":"A01:2021"},{"scheme":"ATT&CK","key":"T1213"}]"#,
         ),
         (
+            "restricted-data-exposure",
+            "Restricted Data Exposure",
+            "An internet-exposed component is linked to restricted data in the inventory.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"}]"#,
+        ),
+        (
+            "reachable-restricted-data",
+            "Reachable Restricted Data",
+            "An internet-exposed component can reach restricted data within three flow hops.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"}]"#,
+        ),
+        (
             "privileged-workload",
             "Privileged Workload",
             "Process or workload running with extra authority.",
@@ -354,6 +370,14 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "medium",
             "tampering",
             r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-915"},{"scheme":"OWASP","key":"A04:2021"},{"scheme":"ATT&CK","key":"T1190"}]"#,
+        ),
+        (
+            "unauthenticated-high-integrity",
+            "Unauthenticated High-Integrity Flow",
+            "A flow marked high integrity does not require authentication.",
+            "high",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-345"}]"#,
         ),
         (
             "missing-audit",
@@ -475,6 +499,12 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             r#"[{"scheme":"CWE","key":"CWE-319"},{"scheme":"OWASP","key":"A02:2021"}]"#,
         ),
         (
+            "authenticate-high-integrity",
+            "Authenticate High-Integrity Flow",
+            "Require channel authentication or a signature on flows marked high integrity.",
+            r#"[{"scheme":"CWE","key":"CWE-345"}]"#,
+        ),
+        (
             "csrf-protection",
             "CSRF Protection",
             "Require anti-CSRF tokens on cookie-authenticated browser endpoints.",
@@ -546,6 +576,12 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Require mutual TLS so service mesh identities cannot be spoofed in transit.",
             r#"[{"scheme":"CWE","key":"CWE-287"}]"#,
         ),
+        (
+            "isolate-restricted-data",
+            "Isolate Restricted Data",
+            "Keep restricted data off flow paths that touch internet-exposed components.",
+            r#"[{"scheme":"OWASP","key":"A01:2021"}]"#,
+        ),
     ];
     for (control_id, name, description, taxonomy_json) in controls {
         let evidence_requirements = match control_id {
@@ -554,6 +590,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             }
             "encrypt-in-transit" => {
                 "Record TLS (or equivalent) configuration or a packet capture showing encryption on the crossing flow."
+            }
+            "authenticate-high-integrity" => {
+                "Record the channel authentication or message signature that protects the high-integrity flow."
             }
             "csrf-protection" => {
                 "Record anti-CSRF token configuration or a browser test that a state-changing request without the token is rejected."
@@ -590,6 +629,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             }
             "require-mtls" => {
                 "Record mesh or service TLS policy showing mutual authentication is required."
+            }
+            "isolate-restricted-data" => {
+                "Record the flow or network policy showing restricted data is not reachable from the internet-exposed component."
             }
             _ => "Record configuration or test evidence that the control is in place.",
         };

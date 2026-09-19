@@ -1,0 +1,21 @@
+id: stride.dos-high-availability-unrated
+version: 1.0.0
+name: High-availability flow without rate limiting
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: flow.availability == "high"
+    - expr: target.rate_limiting == false
+    - expr: target.internet_exposed == false
+threat:
+  library_id: missing-rate-limit
+  severity: high
+  stride: denial-of-service
+evidence:
+  template: "Flow {{flow.id}} is marked high availability and {{target.name}} has no rate limiting."
+recommendations:
+  - control_id: rate-limiting
+tags: [stride, denial-of-service, availability]

@@ -89,6 +89,46 @@ fn parse_canonical(
     }
 }
 
+/// Serialize a canonical model for `GET /export`. Markdown and HTML wrap YAML so the same bytes re-import.
+pub fn render_export(
+    model: &CanonicalModel,
+    format: &str,
+) -> Result<(String, &'static str), String> {
+    let yaml = || {
+        model
+            .to_yaml()
+            .map_err(|err| format!("yaml export failed: {err}"))
+    };
+    match format.trim().to_ascii_lowercase().as_str() {
+        "" | "json" => {
+            let body = model
+                .to_json_pretty()
+                .map_err(|err| format!("json export failed: {err}"))?;
+            Ok((body, "application/json"))
+        }
+        "yaml" | "yml" => Ok((yaml()?, "application/yaml")),
+        "markdown" | "md" => Ok((format!("```yaml\n{}```\n", yaml()?), "text/markdown")),
+        "html" | "htm" => Ok((
+            format!(
+                "<!DOCTYPE html><html><body><pre>{}</pre></body></html>\n",
+                escape_html(&yaml()?)
+            ),
+            "text/html",
+        )),
+        "pdf" => Err("PDF export is deferred".into()),
+        other => Err(format!("unsupported export format: {other}")),
+    }
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +164,26 @@ mod tests {
     fn html_without_pre_is_rejected() {
         let err = parse_import("<html><body><p>not a model</p></body></html>").unwrap_err();
         assert!(err.contains("<pre>"), "{err}");
+    }
+
+    #[test]
+    fn markdown_and_html_export_round_trip_and_pdf_is_deferred() {
+        let model = CanonicalModel::from_yaml(YAML).unwrap();
+        let (markdown, markdown_type) = render_export(&model, "markdown").unwrap();
+        assert_eq!(markdown_type, "text/markdown");
+        let (parsed, format) = parse_import(&markdown).unwrap();
+        assert_eq!(format, "markdown");
+        assert!(parsed.elements.iter().any(|el| el.id == "api"));
+
+        let (html, html_type) = render_export(&model, "html").unwrap();
+        assert_eq!(html_type, "text/html");
+        let (parsed, format) = parse_import(&html).unwrap();
+        assert_eq!(format, "html");
+        assert!(parsed.elements.iter().any(|el| el.id == "api"));
+
+        let err = render_export(&model, "pdf").unwrap_err();
+        assert!(err.contains("deferred"), "{err}");
+        let err = render_export(&model, "docx").unwrap_err();
+        assert!(err.contains("unsupported"), "{err}");
     }
 }

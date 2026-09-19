@@ -137,6 +137,7 @@ function CanvasInner({
   const scenarios = useQuery({ queryKey: ["scenarios", modelId], queryFn: () => client.scenarios(modelId) });
   const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
   const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const dataObjects = useQuery({ queryKey: ["data-objects", modelId], queryFn: () => client.dataObjects(modelId) });
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<Selection | null>(null);
@@ -1167,6 +1168,13 @@ function CanvasInner({
           locked={locked}
           selection={selected}
           linked={selected && selected.kind !== "many" ? linkedRecordsFor(selected.id, catalog) : []}
+          dataOptions={(dataObjects.data ?? [])
+            .map((row) => ({
+              id: String(row.id ?? ""),
+              name: String(row.name ?? row.id ?? ""),
+              sensitivity: typeof row.sensitivity === "string" ? row.sensitivity : undefined,
+            }))
+            .filter((row) => row.id.length > 0)}
           stride={
             selected?.kind === "flow"
               ? (strideById.get(selected.id) ?? [])
@@ -1205,6 +1213,7 @@ function CanvasInner({
                       ...e.data,
                       authentication_json: patch.authentication_json,
                       encryption_json: patch.encryption_json,
+                      ...(patch.data_ids_json !== undefined ? { data_ids_json: patch.data_ids_json } : {}),
                     },
                   }
                 : e,

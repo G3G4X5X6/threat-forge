@@ -3,6 +3,7 @@ use minijinja::{context, Environment};
 use crate::canonical::CanonicalModel;
 use crate::domain::{
     ControlImplementation, Evidence, Finding, RemediationTask, Risk, Threat, ThreatCandidate,
+    ThreatScenario,
 };
 use crate::error::{AppError, AppResult};
 
@@ -53,6 +54,34 @@ pub fn builtin_template(kind: &str, format: ReportFormat) -> AppResult<&'static 
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ReportVerification {
+    pub implementation_id: String,
+    pub result: String,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReportException {
+    pub rule_id: String,
+    pub reason: String,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReportReference {
+    pub title: String,
+    pub url: String,
+    pub related_type: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ReportComment {
+    pub author: String,
+    pub body: String,
+    pub related_type: Option<String>,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_technical(
     model: &CanonicalModel,
@@ -62,11 +91,17 @@ pub fn render_technical(
     findings: &[Finding],
     evidence: &[Evidence],
     remediations: &[RemediationTask],
+    candidates: &[ThreatCandidate],
     analysis_id: Option<&str>,
     rule_pack_version: &str,
     format: ReportFormat,
     template_override: Option<&str>,
     catalog: &[(String, String)],
+    verifications: &[ReportVerification],
+    scenarios: &[ThreatScenario],
+    exceptions: &[ReportException],
+    references: &[ReportReference],
+    comments: &[ReportComment],
 ) -> AppResult<String> {
     let remediation_rows = if remediations.is_empty() {
         item_list(
@@ -118,22 +153,21 @@ pub fn render_technical(
             boundaries => architecture_boundaries(model, format),
             diagram => diagram,
         },
-        threats => item_list(
-            threats.iter().map(|t| format!("[{}] {} ({})", t.severity, t.title, t.status)),
-            format,
-        ),
-        risks => item_list(
-            risks.iter().map(|r| format!("{} score={} status={}", r.title, r.final_score, r.status)),
-            format,
-        ),
+        threats => item_list(threat_lines(threats, candidates), format),
+        scenarios => item_list(scenario_lines(scenarios, threats), format),
+        candidates => item_list(pending_candidate_lines(candidates), format),
+        risks => item_list(risk_lines(risks, scenarios), format),
         controls => item_list(
             controls
                 .iter()
-                .map(|c| control_line(c, evidence, catalog)),
+                .map(|c| control_line(c, evidence, catalog, verifications)),
             format,
         ),
         evidence => cited_evidence(threats, controls, evidence, format),
         remediation => remediation_rows,
+        exceptions => item_list(exception_lines(exceptions), format),
+        references => item_list(reference_lines(references), format),
+        comments => item_list(comment_lines(comments), format),
     })
     .map_err(|e| AppError::Internal(e.to_string()))
 }
@@ -246,7 +280,24 @@ fn architecture_flows(model: &CanonicalModel, format: ReportFormat) -> String {
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or("unspecified");
-            format!("{source} → {target} ({protocol})")
+            let mut line = format!("{source} → {target} ({protocol})");
+            for key in [
+                "classification",
+                "confidentiality",
+                "integrity",
+                "availability",
+            ] {
+                let value = flow
+                    .properties
+                    .get(key)
+                    .and_then(|item| item.as_str())
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty());
+                if let Some(value) = value {
+                    line.push_str(&format!(" {key}={value}"));
+                }
+            }
+            line
         }),
         format,
     )
@@ -260,6 +311,7 @@ fn control_line(
     control: &ControlImplementation,
     evidence: &[Evidence],
     catalog: &[(String, String)],
+    verifications: &[ReportVerification],
 ) -> String {
     let mut line = format!("{} ({})", control.control_id, control.status);
     if let Some(owner) = control.owner.as_deref().filter(|value| !value.is_empty()) {
@@ -289,7 +341,300 @@ fn control_line(
     {
         line.push_str(&format!(" — evidence: {text}"));
     }
+    if let Some(verification) = verifications
+        .iter()
+        .find(|row| row.implementation_id == control.id)
+    {
+        let result = verification.result.trim();
+        if !result.is_empty() {
+            line.push_str(&format!(" — verification {result}"));
+            if let Some(notes) = verification
+                .notes
+                .as_deref()
+                .map(str::trim)
+                .filter(|notes| !notes.is_empty())
+            {
+                line.push_str(&format!(": {notes}"));
+            }
+        }
+    }
     line
+}
+
+fn risk_lines<'a>(
+    risks: &'a [Risk],
+    scenarios: &'a [ThreatScenario],
+) -> impl Iterator<Item = String> + 'a {
+    risks.iter().map(move |risk| {
+        let mut line = format!(
+            "{} score={} status={}",
+            risk.title, risk.final_score, risk.status
+        );
+        if let Some(id) = risk
+            .scenario_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            match scenarios.iter().find(|scenario| scenario.id == id) {
+                Some(scenario) => line.push_str(&format!(" — scenario {}", scenario.title)),
+                None => line.push_str(" — scenario missing"),
+            }
+        }
+        line
+    })
+}
+
+fn scenario_lines<'a>(
+    scenarios: &'a [ThreatScenario],
+    threats: &'a [Threat],
+) -> impl Iterator<Item = String> + 'a {
+    scenarios.iter().map(move |scenario| {
+        let mut line = scenario.title.clone();
+        match threats
+            .iter()
+            .find(|threat| threat.id == scenario.threat_id)
+        {
+            Some(threat) => line.push_str(&format!(" — threat {}", threat.title)),
+            None => line.push_str(" — threat missing"),
+        }
+        if let Some(actor) = scenario
+            .actor
+            .as_deref()
+            .map(str::trim)
+            .filter(|actor| !actor.is_empty())
+        {
+            line.push_str(&format!(" — actor {actor}"));
+        }
+        if let Some(description) = scenario
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|description| !description.is_empty())
+        {
+            line.push_str(&format!(": {description}"));
+        }
+        line
+    })
+}
+
+fn threat_lines<'a>(
+    threats: &'a [Threat],
+    candidates: &'a [ThreatCandidate],
+) -> impl Iterator<Item = String> + 'a {
+    threats
+        .iter()
+        .map(move |threat| threat_line(threat, candidates))
+}
+
+fn threat_line(threat: &Threat, candidates: &[ThreatCandidate]) -> String {
+    let mut line = format!("[{}] {} ({})", threat.severity, threat.title, threat.status);
+    let candidate_id = threat
+        .candidate_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    if let Some(id) = candidate_id {
+        if let Some(candidate) = candidates.iter().find(|candidate| candidate.id == id) {
+            append_candidate_origin(&mut line, candidate);
+        } else {
+            line.push_str(" — originating candidate missing");
+        }
+    } else if threat.generated_by.as_deref() == Some("library") {
+        match threat
+            .library_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            Some(library_id) => line.push_str(&format!(" — library {library_id}")),
+            None => line.push_str(" — library"),
+        }
+    }
+    line
+}
+
+fn append_candidate_origin(line: &mut String, candidate: &ThreatCandidate) {
+    line.push_str(&format!(" — {}", candidate.rule_id));
+    if let Some(text) = json_text_field(&candidate.evidence_json) {
+        line.push_str(&format!(" — {text}"));
+    }
+    for cite in explanation_citations(&candidate.explanation_json) {
+        line.push_str(&format!(" — {cite}"));
+    }
+    for recommendation in recommendation_lines(&candidate.recommendations_json) {
+        line.push_str(&format!(" — {recommendation}"));
+    }
+}
+
+fn pending_candidate_lines(candidates: &[ThreatCandidate]) -> impl Iterator<Item = String> + '_ {
+    candidates
+        .iter()
+        .filter(|candidate| candidate.status == "candidate")
+        .map(candidate_line)
+}
+
+fn candidate_line(candidate: &ThreatCandidate) -> String {
+    let mut line = format!(
+        "[{}] {} ({}) {}",
+        candidate.severity, candidate.title, candidate.status, candidate.rule_id
+    );
+    if let Some(text) = json_text_field(&candidate.evidence_json) {
+        line.push_str(&format!(" — {text}"));
+    }
+    for cite in explanation_citations(&candidate.explanation_json) {
+        line.push_str(&format!(" — {cite}"));
+    }
+    for recommendation in recommendation_lines(&candidate.recommendations_json) {
+        line.push_str(&format!(" — {recommendation}"));
+    }
+    line
+}
+
+fn recommendation_lines(raw: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(rows) = value.as_array() else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    for row in rows {
+        let Some(text) = row.as_str().map(str::trim).filter(|text| !text.is_empty()) else {
+            continue;
+        };
+        push_unique(&mut lines, text.to_string());
+    }
+    lines
+}
+
+fn json_text_field(raw: &str) -> Option<String> {
+    let value = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let text = value.get("text")?.as_str()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
+    }
+}
+
+fn explanation_citations(raw: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let Some(context) = value.get("context") else {
+        return Vec::new();
+    };
+    let mut lines = Vec::new();
+    if let Some(name) = context
+        .get("model")
+        .and_then(|model| model.get("project"))
+        .and_then(|project| project.get("name"))
+        .and_then(|name| name.as_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        lines.push(format!("project {name}"));
+    }
+    for side in ["element", "source", "target"] {
+        let Some(node) = context.get(side) else {
+            continue;
+        };
+        push_named_citations(&mut lines, node.get("data"), "sensitivity");
+        push_named_citations(&mut lines, node.get("assets"), "classification");
+        push_boundary_citations(&mut lines, node.get("boundaries"), None);
+        push_traversal_citations(&mut lines, node.get("traversal"));
+    }
+    lines
+}
+
+fn push_boundary_citations(
+    lines: &mut Vec<String>,
+    value: Option<&serde_json::Value>,
+    host: Option<&str>,
+) {
+    let Some(rows) = value.and_then(|value| value.as_array()) else {
+        return;
+    };
+    for row in rows {
+        let Some(name) = row
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let line = match host {
+            Some(host) if !host.is_empty() => format!("{host} / boundary {name}"),
+            _ => format!("boundary {name}"),
+        };
+        push_unique(lines, line);
+    }
+}
+
+fn push_traversal_citations(lines: &mut Vec<String>, value: Option<&serde_json::Value>) {
+    let Some(nodes) = value
+        .and_then(|value| value.get("nodes"))
+        .and_then(|value| value.as_array())
+    else {
+        return;
+    };
+    for node in nodes {
+        let host = node
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        let prefix = host.map(|name| format!("{name} / "));
+        let before = lines.len();
+        push_named_citations(lines, node.get("data"), "sensitivity");
+        push_named_citations(lines, node.get("assets"), "classification");
+        if let Some(prefix) = prefix {
+            for line in lines.iter_mut().skip(before) {
+                if !line.starts_with(&prefix) {
+                    *line = format!("{prefix}{line}");
+                }
+            }
+        }
+        push_boundary_citations(lines, node.get("boundaries"), host);
+    }
+}
+
+fn push_named_citations(
+    lines: &mut Vec<String>,
+    value: Option<&serde_json::Value>,
+    detail_key: &str,
+) {
+    let Some(rows) = value.and_then(|value| value.as_array()) else {
+        return;
+    };
+    for row in rows {
+        let Some(name) = row
+            .get("name")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let detail = row
+            .get(detail_key)
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty());
+        let line = match detail {
+            Some(detail) => format!("{name} ({detail})"),
+            None => name.to_string(),
+        };
+        push_unique(lines, line);
+    }
+}
+
+fn push_unique(lines: &mut Vec<String>, line: String) {
+    if !lines.iter().any(|existing| existing == &line) {
+        lines.push(line);
+    }
 }
 
 fn evidence_text(raw: &str) -> String {
@@ -372,6 +717,37 @@ fn cited_evidence(
         }
     }
     item_list(lines.into_iter(), format)
+}
+
+fn reference_lines(references: &[ReportReference]) -> impl Iterator<Item = String> + '_ {
+    references
+        .iter()
+        .map(|row| format!("{} — {} ({})", row.title, row.url, row.related_type))
+}
+
+fn comment_lines(comments: &[ReportComment]) -> impl Iterator<Item = String> + '_ {
+    comments.iter().map(|row| {
+        let mut line = format!("{}: {}", row.author.trim(), row.body.trim());
+        if let Some(related) = row
+            .related_type
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            line.push_str(&format!(" ({related})"));
+        }
+        line
+    })
+}
+
+fn exception_lines(exceptions: &[ReportException]) -> impl Iterator<Item = String> + '_ {
+    exceptions.iter().map(|row| {
+        let mut line = format!("{} — {}", row.rule_id, row.reason);
+        if let Some(expires) = row.expires_at.as_deref().filter(|value| !value.is_empty()) {
+            line.push_str(&format!(" (expires {expires})"));
+        }
+        line
+    })
 }
 
 fn item_list<I: Iterator<Item = String>>(items: I, format: ReportFormat) -> String {
@@ -528,6 +904,38 @@ boundaries:
         }
     }
 
+    fn pending_candidate() -> ThreatCandidate {
+        ThreatCandidate {
+            id: "c1".into(),
+            organization_id: "org".into(),
+            model_id: "tm-1".into(),
+            analysis_run_id: None,
+            rule_id: "stride.disclosure-restricted-data".into(),
+            rule_version: "1.0.0".into(),
+            rule_pack_version: None,
+            library_id: Some("restricted-data-exposure".into()),
+            fingerprint: "fp".into(),
+            title: "Restricted data on an internet-exposed element".into(),
+            status: "candidate".into(),
+            severity: "high".into(),
+            confidence: 0.8,
+            generated_by: "rule".into(),
+            affected_element_ids_json: "[]".into(),
+            evidence_json: r#"{"text":"Element handles restricted data and is internet exposed"}"#
+                .into(),
+            recommendations_json: r#"["Keep restricted data off internet-exposed components.","",42]"#.into(),
+            explanation_json: r#"{"context":{"element":{"data":[{"name":"Customer PII","sensitivity":"restricted"}],"boundaries":[{"name":"Internet"}]}}}"#.into(),
+            suppression_reason: None,
+            suppression_expires_at: None,
+            reviewed_by: None,
+            reviewed_at: None,
+            created_at: "now".into(),
+            updated_at: "now".into(),
+            taxonomy_json: "[]".into(),
+            assignee: None,
+        }
+    }
+
     #[test]
     fn technical_report_quotes_threat_evidence_instead_of_a_placeholder() {
         let body = render_technical(
@@ -538,10 +946,16 @@ boundaries:
             &[finding()],
             &[],
             &[remediation()],
+            &[],
             None,
             "core@1.0.0+stride@1.0.0+attack@1.0.0",
             ReportFormat::Markdown,
             None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
             &[],
         )
         .unwrap();
@@ -555,6 +969,113 @@ boundaries:
             body.contains("core@1.0.0+stride@1.0.0+attack@1.0.0"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn technical_report_lists_pending_candidates_with_inventory_citations() {
+        let mut rejected = pending_candidate();
+        rejected.status = "rejected".into();
+        rejected.title = "dismissed noise".into();
+        let body = render_technical(
+            &model(),
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[pending_candidate(), rejected],
+            None,
+            "stride@1.0.0",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(body.contains("## Candidates"), "{body}");
+        assert!(
+            body.contains("Restricted data on an internet-exposed element"),
+            "{body}"
+        );
+        assert!(body.contains("stride.disclosure-restricted-data"), "{body}");
+        assert!(
+            body.contains("Element handles restricted data and is internet exposed"),
+            "{body}"
+        );
+        assert!(body.contains("Customer PII (restricted)"), "{body}");
+        assert!(body.contains("boundary Internet"), "{body}");
+        assert!(
+            body.contains("Keep restricted data off internet-exposed components."),
+            "{body}"
+        );
+        assert!(!body.contains("dismissed noise"), "{body}");
+    }
+
+    #[test]
+    fn explanation_citations_include_recorded_project_name() {
+        let named =
+            r#"{"context":{"model":{"project":{"id":"p1","name":" Payments "}},"element":{}}}"#;
+        assert_eq!(
+            explanation_citations(named),
+            vec!["project Payments".to_string()]
+        );
+        let blank = r#"{"context":{"model":{"project":{"id":"p1","name":"  "}}}}"#;
+        assert!(explanation_citations(blank).is_empty());
+    }
+
+    #[test]
+    fn technical_report_cites_the_originating_candidate_for_formal_threats() {
+        let mut linked = threat();
+        linked.candidate_id = Some("c1".into());
+        linked.title = "Restricted data exposure".into();
+        let mut orphan = threat();
+        orphan.id = "t-missing".into();
+        orphan.candidate_id = Some("gone".into());
+        orphan.title = "Orphan threat".into();
+        let mut library = threat();
+        library.id = "t-lib".into();
+        library.title = "Library spoofing".into();
+        library.generated_by = Some("library".into());
+        library.library_id = Some("spoofing-entry".into());
+        let body = render_technical(
+            &model(),
+            &[linked, orphan, library],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[pending_candidate()],
+            None,
+            "stride@1.0.0",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let threats = body.split("## Candidates").next().unwrap_or(&body);
+        assert!(threats.contains("Restricted data exposure"), "{threats}");
+        assert!(threats.contains("Customer PII (restricted)"), "{threats}");
+        assert!(
+            threats.contains("Keep restricted data off internet-exposed components."),
+            "{threats}"
+        );
+        let orphan_line = threats
+            .lines()
+            .find(|line| line.contains("Orphan threat"))
+            .unwrap_or("");
+        assert!(!orphan_line.contains("Customer PII"), "{orphan_line}");
+        assert!(threats.contains("library spoofing-entry"), "{threats}");
     }
 
     #[test]
@@ -589,10 +1110,16 @@ boundaries:
             &[finding()],
             &[],
             &[remediation()],
+            &[],
             Some("run-1"),
             "core@1.0.0",
             ReportFormat::Html,
             None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
             &[],
         )
         .unwrap();
@@ -626,15 +1153,52 @@ boundaries:
             &[finding()],
             &[],
             &[remediation()],
+            &[],
             None,
             "core@1.0.0",
             ReportFormat::Markdown,
             None,
             &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
         )
         .unwrap();
         assert!(!body.contains("<svg"), "{body}");
         assert!(body.contains("Internet User"), "{body}");
+    }
+
+    #[test]
+    fn technical_report_lists_set_flow_classification_and_cia() {
+        let mut recorded = model();
+        recorded.flows[0].properties =
+            serde_json::json!({"classification": "restricted", "integrity": "high"});
+        let body = render_technical(
+            &recorded,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(body.contains("classification=restricted"), "{body}");
+        assert!(body.contains("integrity=high"), "{body}");
+        assert!(!body.contains("confidentiality="), "{body}");
     }
 
     fn control() -> ControlImplementation {
@@ -683,11 +1247,21 @@ boundaries:
             &[finding()],
             &[control_evidence()],
             &[remediation()],
+            &[],
             None,
             "core@1.0.0",
             ReportFormat::Markdown,
             None,
             &catalog,
+            &[ReportVerification {
+                implementation_id: "c1".into(),
+                result: "pass".into(),
+                notes: Some("Checked the login screenshot".into()),
+            }],
+            &[],
+            &[],
+            &[],
+            &[],
         )
         .unwrap();
         assert!(
@@ -698,6 +1272,115 @@ boundaries:
         assert!(body.contains("Okta on the public API"), "{body}");
         assert!(body.contains("Record the login challenge"), "{body}");
         assert!(body.contains("login screenshot from staging"), "{body}");
+        assert!(body.contains("verification pass"), "{body}");
+        assert!(body.contains("Checked the login screenshot"), "{body}");
+    }
+
+    #[test]
+    fn technical_report_lists_scenarios_with_threat_actor_and_description() {
+        let parent = threat();
+        let linked = ThreatScenario {
+            id: "s1".into(),
+            organization_id: "org".into(),
+            threat_id: parent.id.clone(),
+            title: "Insider copies the token".into(),
+            description: Some("A support operator exports a session.".into()),
+            actor: Some("support operator".into()),
+            created_at: "now".into(),
+        };
+        let dangling = ThreatScenario {
+            id: "s2".into(),
+            organization_id: "org".into(),
+            threat_id: "missing-threat".into(),
+            title: "Quiet path".into(),
+            description: None,
+            actor: Some("  ".into()),
+            created_at: "now".into(),
+        };
+        let body = render_technical(
+            &model(),
+            &[parent],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[linked, dangling],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains(
+                "Insider copies the token — threat Missing auth — actor support operator: A support operator exports a session."
+            ),
+            "{body}"
+        );
+        assert!(body.contains("Quiet path — threat missing"), "{body}");
+        assert!(
+            !body.contains("Quiet path — threat missing — actor"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn technical_report_cites_the_scenario_on_a_risk_line() {
+        let mut scored = risk();
+        scored.title = "Stolen session".into();
+        scored.scenario_id = Some("s1".into());
+        scored.final_score = 20;
+        let scenario = ThreatScenario {
+            id: "s1".into(),
+            organization_id: "org".into(),
+            threat_id: "t1".into(),
+            title: "Insider copies the token".into(),
+            description: None,
+            actor: None,
+            created_at: "now".into(),
+        };
+        let mut dangling = risk();
+        dangling.id = "r2".into();
+        dangling.title = "Orphan score".into();
+        dangling.scenario_id = Some("gone".into());
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[scored, dangling],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[scenario],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains(
+                "Stolen session score=20 status=open — scenario Insider copies the token"
+            ),
+            "{body}"
+        );
+        assert!(
+            body.contains("Orphan score score=16 status=open — scenario missing"),
+            "{body}"
+        );
     }
 
     #[test]

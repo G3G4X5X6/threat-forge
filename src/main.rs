@@ -47,6 +47,9 @@ enum Commands {
         model: PathBuf,
         #[arg(long)]
         out: PathBuf,
+        /// json, yaml, markdown, or html. PDF is deferred. Defaults from the output extension.
+        #[arg(long)]
+        format: Option<String>,
     },
     Report {
         #[arg(long)]
@@ -173,17 +176,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             println!("canonical model parsed successfully");
         }
-        Commands::Export { model, out } => {
-            std::fs::copy(&model, &out)?;
-            println!("copied {}", out.display());
+        Commands::Export { model, out, format } => {
+            let text = std::fs::read_to_string(&model)?;
+            let format = format.unwrap_or_else(|| export_format_from_path(&out));
+            let body = application::file_export(&text, &format)?;
+            if let Some(parent) = out.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            std::fs::write(&out, body)?;
+            println!("exported {format} {}", out.display());
         }
         Commands::Report { model, kind } => {
             let text = std::fs::read_to_string(&model)?;
-            let parsed = if text.trim_start().starts_with('{') {
-                threat_modeling::canonical::CanonicalModel::from_json(&text)?
-            } else {
-                threat_modeling::canonical::CanonicalModel::from_yaml(&text)?
-            };
+            let parsed = application::file_model(&text)?;
             let body = if kind == "executive" {
                 threat_modeling::engines::report::render_executive(
                     &parsed,
@@ -206,10 +213,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     &[],
                     &[],
                     &[],
+                    &[],
                     None,
                     "n/a",
                     threat_modeling::engines::report::ReportFormat::Markdown,
                     None,
+                    &[],
+                    &[],
+                    &[],
+                    &[],
+                    &[],
                     &[],
                 )?
             };
@@ -297,4 +310,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn export_format_from_path(path: &std::path::Path) -> String {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "json" => "json".into(),
+        "md" | "markdown" => "markdown".into(),
+        "html" | "htm" => "html".into(),
+        "pdf" => "pdf".into(),
+        _ => "yaml".into(),
+    }
 }

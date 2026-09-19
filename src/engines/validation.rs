@@ -154,7 +154,92 @@ pub fn validate_model(model: &CanonicalModel) -> Vec<ValidationIssue> {
         }
     }
 
+    let known_data: HashSet<&str> = model
+        .data
+        .iter()
+        .filter_map(|row| row.get("id").and_then(|value| value.as_str()))
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .collect();
+    for flow in &model.flows {
+        for data_id in &flow.data_ids {
+            let data_id = data_id.trim();
+            if data_id.is_empty() {
+                continue;
+            }
+            if !known_data.contains(data_id) {
+                issues.push(issue(
+                    "error",
+                    "UNKNOWN_DATA",
+                    format!("Flow {} references missing data {data_id}", flow.id),
+                    Some(&flow.id),
+                ));
+            }
+        }
+    }
+    for row in &model.data {
+        let data_id = row
+            .get("id")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or("data");
+        for element_id in linked_element_ids(row) {
+            if !element_ids.contains(element_id.as_str()) {
+                issues.push(issue(
+                    "error",
+                    "UNKNOWN_DATA_ELEMENT",
+                    format!("Data {data_id} references missing element {element_id}"),
+                    Some(data_id),
+                ));
+            }
+        }
+    }
+    for row in &model.assets {
+        let asset_id = row
+            .get("id")
+            .and_then(|value| value.as_str())
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or("asset");
+        for element_id in linked_element_ids(row) {
+            if !element_ids.contains(element_id.as_str()) {
+                issues.push(issue(
+                    "error",
+                    "UNKNOWN_ASSET_ELEMENT",
+                    format!("Asset {asset_id} references missing element {element_id}"),
+                    Some(asset_id),
+                ));
+            }
+        }
+    }
+
     issues
+}
+
+fn linked_element_ids(item: &serde_json::Value) -> Vec<String> {
+    let mut ids = string_ids(item.get("element_ids"));
+    if let Some(properties) = item.get("properties") {
+        ids.extend(string_ids(properties.get("element_ids")));
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+fn string_ids(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(|value| value.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str())
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn parent_chain_cycles(model: &CanonicalModel, start: &str) -> bool {
@@ -250,5 +335,61 @@ mod tests {
             "{issues:?}"
         );
         assert!(has_errors(&issues));
+    }
+
+    #[test]
+    fn unknown_data_references_are_errors() {
+        let mut model =
+            CanonicalModel::from_yaml(include_str!("../../examples/example-threat-model.yaml"))
+                .unwrap();
+        let flow_id = model.flows[0].id.clone();
+        model.flows[0].data_ids = vec!["missing-data".into(), "  ".into()];
+        model.data.push(serde_json::json!({
+            "id": "pii",
+            "name": "Customer PII",
+            "element_ids": ["ghost-element"]
+        }));
+        model.assets.push(serde_json::json!({
+            "id": "payments",
+            "name": "Payments",
+            "element_ids": ["ghost-element"]
+        }));
+        let issues = validate_model(&model);
+        assert!(
+            issues.iter().any(|issue| {
+                issue.code == "UNKNOWN_DATA"
+                    && issue.level == "error"
+                    && issue.path.as_deref() == Some(flow_id.as_str())
+            }),
+            "{issues:?}"
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue.code == "UNKNOWN_DATA_ELEMENT" && issue.level == "error"),
+            "{issues:?}"
+        );
+        assert!(
+            issues.iter().any(|issue| {
+                issue.code == "UNKNOWN_ASSET_ELEMENT"
+                    && issue.level == "error"
+                    && issue.path.as_deref() == Some("payments")
+            }),
+            "{issues:?}"
+        );
+        assert!(has_errors(&issues));
+
+        model.flows[0].data_ids = vec!["pii".into()];
+        model.data[0]["element_ids"] = serde_json::json!([model.elements[0].id.clone()]);
+        model.assets[0]["element_ids"] = serde_json::json!([model.elements[0].id.clone()]);
+        let issues = validate_model(&model);
+        assert!(
+            !issues.iter().any(|issue| {
+                issue.code == "UNKNOWN_DATA"
+                    || issue.code == "UNKNOWN_DATA_ELEMENT"
+                    || issue.code == "UNKNOWN_ASSET_ELEMENT"
+            }),
+            "{issues:?}"
+        );
     }
 }

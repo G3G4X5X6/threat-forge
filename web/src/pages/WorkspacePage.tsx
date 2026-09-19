@@ -11,8 +11,10 @@ import {
   acceptedThreatForCandidate,
   affectedIdsForRecord,
   evidenceForRelated,
+  issueOpenTarget,
   parseAffectedIds,
   riskBand,
+  scenarioTitleForRisk,
   workChainForThreat,
   type LinkedRecord,
 } from "../canvas/graph";
@@ -28,6 +30,7 @@ import {
   type AnalysisPolicy,
 } from "../lib/analysis-policy";
 import { commitBlockedMessage, describeTally, hasDiff, inventorySummary, previewLabels } from "../lib/import-draft";
+import { explainCandidate, originForThreat, recommendationLines } from "../lib/explain";
 import { useUi, type WorkspaceTab } from "../store";
 
 function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
@@ -142,15 +145,18 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message),
   });
-  const exportYaml = useMutation({
-    mutationFn: () => client.exportModel(modelId, "yaml"),
-    onSuccess: (yaml) => {
+  const exportModel = useMutation({
+    mutationFn: (format: "yaml" | "markdown" | "html") => client.exportModel(modelId, format),
+    onSuccess: (body, format) => {
       const slug = String(model.data?.name ?? "threat-model")
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, "-")
         .replace(/^-|-$/g, "");
-      downloadText(`${slug || "threat-model"}.yaml`, yaml, "application/yaml");
-      toast("Architecture exported as YAML");
+      const ext = format === "markdown" ? "md" : format === "html" ? "html" : "yaml";
+      const mime =
+        format === "markdown" ? "text/markdown" : format === "html" ? "text/html" : "application/yaml";
+      downloadText(`${slug || "threat-model"}.${ext}`, body, mime);
+      toast(format === "yaml" ? "Architecture exported as YAML" : `Architecture exported as ${format}`);
     },
     onError: (err: Error) => toast(err.message),
   });
@@ -217,7 +223,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const analyzeRun = analyze.mutate;
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
-  const exportRun = exportYaml.mutate;
+  const exportRun = exportModel.mutate;
   const diagramRun = downloadDiagram.mutate;
   const lockRun = lock.mutate;
   const templateList = templates.data ?? [];
@@ -227,7 +233,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     setExtraCommands([
       { id: "analyze", label: "Analyze this model", run: () => analyzeRun() },
       { id: "validate", label: "Validate this model", run: () => validateRun() },
-      { id: "export", label: "Export architecture as YAML", run: () => exportRun() },
+      { id: "export", label: "Export architecture as YAML", run: () => exportRun("yaml") },
+      { id: "export-md", label: "Export architecture as Markdown", run: () => exportRun("markdown") },
+      { id: "export-html", label: "Export architecture as HTML", run: () => exportRun("html") },
       { id: "diagram-svg", label: "Download diagram SVG", run: () => diagramRun("svg") },
       { id: "diagram-png", label: "Download diagram PNG", run: () => diagramRun("png") },
       { id: "import", label: "Import architecture from file", run: pickImportFile },
@@ -304,13 +312,26 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>
                 {locked ? "Unlock" : "Lock"}
               </button>
-              <button
-                className="btn"
-                onClick={() => exportYaml.mutate()}
-                disabled={exportYaml.isPending || !model.data}
-              >
-                Export
-              </button>
+              <DropdownMenu.Root>
+                <DropdownMenu.Trigger asChild>
+                  <button className="btn" disabled={exportModel.isPending || !model.data}>
+                    Export
+                  </button>
+                </DropdownMenu.Trigger>
+                <DropdownMenu.Portal>
+                  <DropdownMenu.Content className="menu" align="end" sideOffset={6}>
+                    <DropdownMenu.Item className="menu-item" onSelect={() => exportModel.mutate("yaml")}>
+                      YAML
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item className="menu-item" onSelect={() => exportModel.mutate("markdown")}>
+                      Markdown
+                    </DropdownMenu.Item>
+                    <DropdownMenu.Item className="menu-item" onSelect={() => exportModel.mutate("html")}>
+                      HTML
+                    </DropdownMenu.Item>
+                  </DropdownMenu.Content>
+                </DropdownMenu.Portal>
+              </DropdownMenu.Root>
               <button
                 className="btn"
                 onClick={pickImportFile}
@@ -405,7 +426,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               queryKey="runs"
               loader={client.runs}
               empty="Run Analyze to create an analysis history."
-              header={<AnalysisPolicyPanel modelId={modelId} model={model.data} />}
+              header={
+                <>
+                  <AnalysisPolicyPanel modelId={modelId} model={model.data} />
+                  <LatestAnalysisResults modelId={modelId} />
+                </>
+              }
             />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="revisions">
@@ -416,6 +442,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="evidence">
             <EvidencePanel modelId={modelId} />
+            <ReferencesPanel modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="libraries">
             <Libraries modelId={modelId} />
@@ -430,7 +457,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
             <Activity modelId={modelId} user={user} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="audit">
-            <Audit />
+            <Audit modelId={modelId} />
           </Tabs.Content>
         </Tabs.Root>
       </div>
@@ -551,6 +578,7 @@ function ImportDiffLines({ draft }: { draft: ImportDraft }) {
 function IssueStrip({ issues }: { issues: Issue[] }) {
   const setTab = useUi((s) => s.setTab);
   const setFocusIds = useUi((s) => s.setFocusIds);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   if (issues.length === 0) {
     return (
       <div className="kicker" style={{ padding: "8px 16px" }}>
@@ -566,9 +594,11 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
           className="btn"
           type="button"
           onClick={() => {
-            if (!issue.path) return;
-            setFocusIds([issue.path]);
-            setTab("canvas");
+            const target = issueOpenTarget(issue);
+            if (!target) return;
+            setFocusIds(target.focusIds);
+            setSelectedId(target.selectedId);
+            setTab(target.tab);
           }}
         >
           {issue.level} {issue.code}
@@ -579,41 +609,167 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
 }
 
 function CandidateExplanation({ raw }: { raw: string }) {
-  type Explained = {
-    rule_id?: string;
-    rule_version?: string;
-    stride?: string;
-    conditions?: { all?: Array<{ expr?: string }> };
-  };
-  let parsed: Explained | null = null;
-  try {
-    parsed = JSON.parse(raw) as Explained;
-  } catch {
-    parsed = null;
-  }
+  const parsed = explainCandidate(raw);
   if (!parsed) {
     return null;
   }
-  const conditions = (parsed.conditions?.all ?? [])
-    .map((row) => row.expr)
-    .filter((expr): expr is string => Boolean(expr));
   return (
     <div className="explain">
       <div className="kicker">Why this candidate</div>
       {parsed.stride ? <div className="mono kicker">STRIDE {prettyStatus(parsed.stride)}</div> : null}
-      {parsed.rule_version ? <div className="mono kicker">rule v{parsed.rule_version}</div> : null}
-      {conditions.length > 0 ? (
+      {parsed.ruleVersion ? <div className="mono kicker">rule v{parsed.ruleVersion}</div> : null}
+      {parsed.conditions.length > 0 ? (
         <ul className="explain-list">
-          {conditions.map((expr) => (
-            <li key={expr} className="mono">
-              {expr}
+          {parsed.conditions.map((row) => (
+            <li key={row.expr} className="mono">
+              {row.expr} → {row.actual}
             </li>
           ))}
         </ul>
       ) : (
         <p className="kicker">No evaluated conditions recorded.</p>
       )}
+      {parsed.citations.length > 0 ? (
+        <ul className="explain-list">
+          {parsed.citations.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
+        </ul>
+      ) : null}
     </div>
+  );
+}
+
+function CandidateRecommendations({ raw }: { raw: string }) {
+  const lines = recommendationLines(raw ?? "");
+  if (lines.length === 0) return null;
+  return (
+    <div className="explain">
+      <div className="kicker">Recommendations</div>
+      <ul className="explain-list">
+        {lines.map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function ThreatOriginView({ origin }: { origin: ReturnType<typeof originForThreat<Candidate>> }) {
+  if (origin.kind === "candidate") {
+    return (
+      <div className="stack" style={{ gap: 8 }}>
+        <div className="mono kicker">{origin.candidate.rule_id}</div>
+        <CandidateExplanation raw={origin.candidate.explanation_json} />
+        <CandidateRecommendations raw={origin.candidate.recommendations_json} />
+      </div>
+    );
+  }
+  if (origin.kind === "library") {
+    return (
+      <p className="kicker">
+        {origin.libraryId ? `Created from library \`${origin.libraryId}\`.` : "Created from the threat library."}
+      </p>
+    );
+  }
+  if (origin.kind === "missing") {
+    return <p className="kicker">The originating candidate is no longer on this model.</p>;
+  }
+  return null;
+}
+
+function RuleExceptions({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [ruleId, setRuleId] = useState("");
+  const [reason, setReason] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const q = useQuery({
+    queryKey: ["rule-exceptions", modelId],
+    queryFn: () => client.ruleExceptions(modelId),
+  });
+  const create = useMutation({
+    mutationFn: () =>
+      client.createRuleException(modelId, {
+        rule_id: ruleId.trim(),
+        reason: reason.trim(),
+        expires_at: expiresAt.trim() || undefined,
+      }),
+    onSuccess: () => {
+      setRuleId("");
+      setReason("");
+      setExpiresAt("");
+      void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
+      toast("Rule exception recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => client.deleteRuleException(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
+      toast("Rule exception removed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  return (
+    <section style={{ marginTop: 16 }}>
+      <div className="kicker">Rule exceptions</div>
+      <p className="muted" style={{ margin: "6px 0 10px" }}>
+        An active exception keeps Analyze from opening new candidates for that rule on this model. Existing pending rows stay until review. An expired timestamp no longer skips the rule.
+      </p>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={ruleId}
+          onChange={(e) => setRuleId(e.target.value)}
+          aria-label="Rule exception id"
+          placeholder="rule id"
+        />
+        <input
+          className="search"
+          style={{ maxWidth: 320 }}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+          aria-label="Rule exception reason"
+          placeholder="Why this rule should not fire"
+        />
+        <input
+          className="search"
+          style={{ maxWidth: 240 }}
+          value={expiresAt}
+          onChange={(e) => setExpiresAt(e.target.value)}
+          aria-label="Rule exception expires"
+          placeholder="Expires RFC3339 or blank"
+        />
+        <button
+          className="btn"
+          type="button"
+          disabled={create.isPending || !ruleId.trim() || !reason.trim()}
+          onClick={() => create.mutate()}
+        >
+          Record exception
+        </button>
+      </div>
+      {(q.data ?? []).length > 0 && (
+        <ul className="stack" style={{ marginTop: 10 }}>
+          {(q.data ?? []).map((row) => (
+            <li key={String(row.id)} className="row" style={{ justifyContent: "space-between" }}>
+              <span>
+                <strong>{String(row.rule_id)}</strong>
+                {" — "}
+                {String(row.reason)}
+                {row.expires_at ? ` — expires ${String(row.expires_at)}` : ""}
+              </span>
+              <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
+                Remove exception
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -759,6 +915,7 @@ function Candidates({ modelId }: { modelId: string }) {
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter by title, rule, or severity"
         />
+        <RuleExceptions modelId={modelId} />
         {pending.length > 0 && (
           <div className="row" style={{ marginTop: 10 }}>
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => bulkReview("accept")}>
@@ -841,6 +998,7 @@ function Candidates({ modelId }: { modelId: string }) {
             ) : null}
             <p>{evidenceText(selected.evidence_json)}</p>
             <CandidateExplanation raw={selected.explanation_json} />
+            <CandidateRecommendations raw={selected.recommendations_json} />
             {selected.suppression_reason ? (
               <p className="kicker">
                 Review reason: {selected.suppression_reason}
@@ -1009,6 +1167,11 @@ function WorkInspector({
   const setSelectedId = useUi((s) => s.setSelectedId);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const [note, setNote] = useState("");
+  const originQuery = useQuery({
+    queryKey: ["candidates", modelId],
+    queryFn: () => client.candidates(modelId),
+    enabled: kind === "threat",
+  });
   const addEvidence = useMutation({
     mutationFn: () => {
       if (!selected) throw new Error("Select a record first");
@@ -1044,6 +1207,7 @@ function WorkInspector({
   const scoreLabel = kind === "risk" && Number.isFinite(score) ? String(score) : "";
   const stride = String(selected.stride ?? "");
   const actor = String(selected.actor ?? "");
+  const scenarioLabel = kind === "risk" ? scenarioTitleForRisk(selected, catalog.scenarios) : null;
   const evidence = evidenceLines(kind, selected, catalog);
   const chain = chainFor(kind, selected, catalog);
   const focusIds = affectedIdsForRecord(selected, catalog);
@@ -1059,9 +1223,30 @@ function WorkInspector({
         {stride ? <span className="chip">{prettyStatus(stride)}</span> : null}
       </div>
       {actor ? <p className="kicker">Actor {actor}</p> : null}
+      {kind === "risk" ? (
+        <p className="kicker">
+          {scenarioLabel === null
+            ? "No scenario"
+            : scenarioLabel === "missing"
+              ? "Scenario missing"
+              : `Scenario ${scenarioLabel}`}
+        </p>
+      ) : null}
       {evidence.length > 0
         ? evidence.map((line, index) => <p key={`${index}-${line.slice(0, 32)}`}>{line}</p>)
         : <p className="kicker">No evidence recorded for this record.</p>}
+      {kind === "threat" && originQuery.isSuccess ? (
+        <ThreatOriginView
+          origin={originForThreat(
+            {
+              candidate_id: typeof selected.candidate_id === "string" ? selected.candidate_id : null,
+              generated_by: typeof selected.generated_by === "string" ? selected.generated_by : null,
+              library_id: typeof selected.library_id === "string" ? selected.library_id : null,
+            },
+            originQuery.data,
+          )}
+        />
+      ) : null}
       <label className="field">
         <span>Add evidence note</span>
         <textarea
@@ -1244,6 +1429,9 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const [scenarioTitle, setScenarioTitle] = useState("");
   const [scenarioDescription, setScenarioDescription] = useState("");
   const [scenarioActor, setScenarioActor] = useState("");
+  const [newScenarioThreat, setNewScenarioThreat] = useState("");
+  const [newScenarioTitle, setNewScenarioTitle] = useState("");
+  const [newScenarioActor, setNewScenarioActor] = useState("");
   const taxonomyCatalog = useQuery({
     queryKey: ["taxonomy"],
     queryFn: () => client.taxonomy(),
@@ -1285,6 +1473,22 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     },
     onError: (err: Error) => toast(err.message),
   });
+  const addScenario = useMutation({
+    mutationFn: () =>
+      client.createScenario(modelId, {
+        threat_id: newScenarioThreat,
+        title: newScenarioTitle.trim(),
+        actor: newScenarioActor.trim() || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      setNewScenarioTitle("");
+      setNewScenarioActor("");
+      setSelectedId(String(row.id));
+      toast("Scenario added");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
 
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -1300,6 +1504,61 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter"
         />
+        {kind === "scenario" ? (
+          <form
+            className="row"
+            style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newScenarioThreat) {
+                toast("Choose a threat for the scenario");
+                return;
+              }
+              if (!newScenarioTitle.trim()) {
+                toast("Scenario title is required");
+                return;
+              }
+              addScenario.mutate();
+            }}
+          >
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Threat</span>
+              <select
+                aria-label="Scenario threat"
+                value={newScenarioThreat}
+                onChange={(e) => setNewScenarioThreat(e.target.value)}
+              >
+                <option value="">Select threat</option>
+                {catalog.threats.map((row) => (
+                  <option key={String(row.id)} value={String(row.id)}>
+                    {String(row.title)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Title</span>
+              <input
+                aria-label="New scenario title"
+                value={newScenarioTitle}
+                onChange={(e) => setNewScenarioTitle(e.target.value)}
+                placeholder="How the threat happens"
+              />
+            </label>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Actor</span>
+              <input
+                aria-label="New scenario actor"
+                value={newScenarioActor}
+                onChange={(e) => setNewScenarioActor(e.target.value)}
+                placeholder="Actor"
+              />
+            </label>
+            <button className="btn" type="submit" disabled={addScenario.isPending}>
+              Add scenario
+            </button>
+          </form>
+        ) : null}
         {q.isLoading && <div className="busy">Loading…</div>}
         {!q.isLoading && rows.length === 0 && <div className="empty">{empty}</div>}
         <div className="table-wrap">
@@ -1746,6 +2005,36 @@ function AnalysisPolicyPanel({
   );
 }
 
+function LatestAnalysisResults({ modelId }: { modelId: string }) {
+  const runs = useQuery({ queryKey: ["runs", modelId], queryFn: () => client.runs(modelId) });
+  const latestId = String(runs.data?.[0]?.id ?? "");
+  const results = useQuery({
+    queryKey: ["analysis-results", latestId],
+    queryFn: () => client.analysisResults(latestId),
+    enabled: latestId.length > 0,
+  });
+  if (!latestId) return null;
+  const rows = results.data ?? [];
+  return (
+    <section>
+      <h3>Latest run results</h3>
+      {results.isLoading && <div className="busy">Loading…</div>}
+      {!results.isLoading && rows.length === 0 && <div className="empty">This run recorded no rule hits.</div>}
+      <ul>
+        {rows.map((row) => (
+          <li key={String(row.id)}>
+            {String(row.disposition) === "skipped_exception" ? "Skipped by exception" : "Recorded"}
+            {" · "}
+            {String(row.rule_id)}
+            {" — "}
+            {String(row.title)}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 function RecordTable({
   modelId,
   queryKey,
@@ -1840,6 +2129,10 @@ function Risks({ modelId }: { modelId: string }) {
   const [likelihood, setLikelihood] = useState(2);
   const [impact, setImpact] = useState(2);
   const [overrideReason, setOverrideReason] = useState("");
+  const [newTitle, setNewTitle] = useState("");
+  const [newLikelihood, setNewLikelihood] = useState(2);
+  const [newImpact, setNewImpact] = useState(2);
+  const [newScenario, setNewScenario] = useState("");
   useEffect(() => {
     if (!selected) return;
     const next = String(selected.status ?? "open");
@@ -1850,6 +2143,8 @@ function Risks({ modelId }: { modelId: string }) {
   useEffect(() => {
     setLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
     setImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
+    setNewLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
+    setNewImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
   }, [axes.likelihood, axes.impact]);
   const treat = useMutation({
     mutationFn: ({
@@ -1885,6 +2180,23 @@ function Risks({ modelId }: { modelId: string }) {
     queryFn: () => client.riskTreatments(String(selected?.id)),
     enabled: Boolean(selected?.id),
   });
+  const create = useMutation({
+    mutationFn: () =>
+      client.createRisk(modelId, {
+        title: newTitle.trim(),
+        likelihood: newLikelihood,
+        impact: newImpact,
+        scenario_id: newScenario || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      setNewTitle("");
+      setNewScenario("");
+      setSelectedId(String(row.id));
+      toast("Risk recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const override = useMutation({
     mutationFn: (id: string) =>
       client.overrideRisk(id, {
@@ -1906,15 +2218,84 @@ function Risks({ modelId }: { modelId: string }) {
     <div className="workspace-body">
       <div className="page" style={{ paddingTop: 12 }}>
         <RiskMatrix items={rows} axes={axes} label={axes.label} />
+        <form
+          className="row"
+          style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newTitle.trim()) {
+              toast("Risk title is required");
+              return;
+            }
+            create.mutate();
+          }}
+        >
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Title</span>
+            <input
+              aria-label="Risk title"
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Residual risk"
+            />
+          </label>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Likelihood</span>
+            <select
+              aria-label="Risk likelihood"
+              value={newLikelihood}
+              onChange={(e) => setNewLikelihood(Number(e.target.value))}
+            >
+              {axes.likelihood.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Impact</span>
+            <select
+              aria-label="Risk impact"
+              value={newImpact}
+              onChange={(e) => setNewImpact(Number(e.target.value))}
+            >
+              {axes.impact.map((value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="stack" style={{ gap: 4 }}>
+            <span className="kicker">Scenario</span>
+            <select
+              aria-label="Risk scenario"
+              value={newScenario}
+              onChange={(e) => setNewScenario(e.target.value)}
+            >
+              <option value="">None</option>
+              {catalog.scenarios.map((row) => (
+                <option key={String(row.id)} value={String(row.id)}>
+                  {String(row.title)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button className="btn" type="submit" disabled={create.isPending}>
+            Record risk
+          </button>
+        </form>
         {q.isLoading && <div className="busy">Loading risks…</div>}
         {!q.isLoading && rows.length === 0 && (
-          <div className="empty">No risks yet. Accept a candidate to create a scored risk.</div>
+          <div className="empty">No risks yet. Accept a candidate or record a scored risk.</div>
         )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
                 <th>Risk</th>
+                <th>Scenario</th>
                 <th>Calculated</th>
                 <th>Final</th>
                 <th>Status</th>
@@ -1929,6 +2310,14 @@ function Risks({ modelId }: { modelId: string }) {
                   onClick={() => setSelectedId(String(r.id))}
                 >
                   <td>{String(r.title)}</td>
+                  <td>
+                    {(() => {
+                      const label = scenarioTitleForRisk(r, catalog.scenarios);
+                      if (label === null) return "—";
+                      if (label === "missing") return "Missing";
+                      return label;
+                    })()}
+                  </td>
                   <td>{String(r.calculated_score)}</td>
                   <td>{String(r.final_score)}</td>
                   <td>{prettyStatus(String(r.status))}</td>
@@ -2127,6 +2516,15 @@ function Controls({ modelId }: { modelId: string }) {
     queryFn: () => client.controlThreats(String(selected?.id)),
     enabled: Boolean(selected?.id),
   });
+  const evidence = useQuery({
+    queryKey: ["evidence", modelId],
+    queryFn: () => client.evidence(modelId),
+  });
+  const evidenceRequired = String(selectedCatalog?.evidence_requirements ?? "").trim().length > 0;
+  const evidenceLinked = (evidence.data ?? []).some(
+    (row) => String(row.related_type ?? "") === "control" && String(row.related_id ?? "") === String(selected?.id),
+  );
+  const passBlocked = result === "pass" && evidenceRequired && !evidenceLinked;
   const verify = useMutation({
     mutationFn: (id: string) =>
       client.verifyControl(id, {
@@ -2394,10 +2792,13 @@ function Controls({ modelId }: { modelId: string }) {
                   placeholder="Cite what you checked — do not invent evidence"
                 />
               </label>
+              {passBlocked ? (
+                <p className="kicker">Pass requires evidence linked to this control.</p>
+              ) : null}
               <button
                 className="btn btn-primary"
                 type="button"
-                disabled={verify.isPending}
+                disabled={verify.isPending || passBlocked}
                 onClick={() => verify.mutate(String(selected.id))}
               >
                 Record verification
@@ -2582,8 +2983,8 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
   );
 }
 
-function Audit() {
-  const q = useQuery({ queryKey: ["audit"], queryFn: client.audit });
+function Audit({ modelId }: { modelId: string }) {
+  const q = useQuery({ queryKey: ["model-audit", modelId], queryFn: () => client.modelAudit(modelId) });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
@@ -2591,7 +2992,7 @@ function Audit() {
     <div className="page">
       {q.isLoading && <div className="busy">Loading audit events…</div>}
       {!q.isLoading && (q.data ?? []).length === 0 && (
-        <div className="empty">No audit events for this organization yet.</div>
+        <div className="empty">No audit events for this threat model yet.</div>
       )}
       <table className="table">
         <thead>
@@ -3034,6 +3435,123 @@ function Revisions({ modelId }: { modelId: string }) {
   );
 }
 
+function ReferencesPanel({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [relatedType, setRelatedType] = useState("threat");
+  const [relatedId, setRelatedId] = useState("");
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const references = useQuery({
+    queryKey: ["references", modelId],
+    queryFn: () => client.references(modelId),
+  });
+  const create = useMutation({
+    mutationFn: () =>
+      client.createReference(modelId, {
+        related_type: relatedType,
+        related_id: relatedId.trim(),
+        title: title.trim(),
+        url: url.trim(),
+      }),
+    onSuccess: async () => {
+      setTitle("");
+      setUrl("");
+      setRelatedId("");
+      toast("Reference recorded");
+      await qc.invalidateQueries({ queryKey: ["references", modelId] });
+    },
+    onError: (error: Error) => toast(error.message),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => client.deleteReference(id),
+    onSuccess: async () => {
+      toast("Reference removed");
+      await qc.invalidateQueries({ queryKey: ["references", modelId] });
+    },
+    onError: (error: Error) => toast(error.message),
+  });
+  const rows = references.data ?? [];
+  return (
+    <div className="page" style={{ paddingTop: 0 }}>
+      <h2 className="display" style={{ fontSize: 22, marginTop: 8 }}>
+        References
+      </h2>
+      <p className="kicker">Link an external page to a record that already exists on this model.</p>
+      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
+        <label className="field" style={{ minWidth: 140 }}>
+          <span>Record</span>
+          <select
+            value={relatedType}
+            onChange={(e) => setRelatedType(e.target.value)}
+            aria-label="Reference record type"
+          >
+            <option value="threat">Threat</option>
+            <option value="scenario">Scenario</option>
+            <option value="risk">Risk</option>
+            <option value="control">Control</option>
+            <option value="finding">Finding</option>
+            <option value="candidate">Candidate</option>
+            <option value="remediation">Remediation</option>
+          </select>
+        </label>
+        <label className="field" style={{ flex: "1 1 160px", minWidth: 140 }}>
+          <span>Record id</span>
+          <input
+            className="search"
+            value={relatedId}
+            onChange={(e) => setRelatedId(e.target.value)}
+            aria-label="Reference record id"
+          />
+        </label>
+        <label className="field" style={{ flex: "1 1 160px", minWidth: 140 }}>
+          <span>Title</span>
+          <input
+            className="search"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            aria-label="Reference title"
+          />
+        </label>
+        <label className="field" style={{ flex: "2 1 220px", minWidth: 180 }}>
+          <span>URL</span>
+          <input
+            className="search"
+            value={url}
+            onChange={(e) => setUrl(e.target.value)}
+            placeholder="https://"
+            aria-label="Reference URL"
+          />
+        </label>
+        <button
+          className="btn primary"
+          type="button"
+          disabled={create.isPending || !title.trim() || !url.trim() || !relatedId.trim()}
+          onClick={() => create.mutate()}
+        >
+          Record reference
+        </button>
+      </div>
+      {references.isLoading && <div className="busy">Loading…</div>}
+      {!references.isLoading && rows.length === 0 && (
+        <div className="empty">No external references on this model yet.</div>
+      )}
+      <ul>
+        {rows.map((row) => (
+          <li key={String(row.id)}>
+            <a href={String(row.url ?? "")}>{String(row.title ?? row.url)}</a>
+            {" · "}
+            {String(row.related_type)} {String(row.related_id)}
+            <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
+              Remove reference
+            </button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function EvidencePanel({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
@@ -3336,6 +3854,11 @@ function AssetsData({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const setTab = useUi((s) => s.setTab);
+  const selectedId = useUi((s) => s.selectedId);
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById(`inventory-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
   const [assetName, setAssetName] = useState("");
   const [assetClass, setAssetClass] = useState("confidential");
   const [dataName, setDataName] = useState("");
@@ -3475,7 +3998,11 @@ function AssetsData({ modelId }: { modelId: string }) {
                   .join(", ");
                 const pick = linkByAsset[assetId] ?? "";
                 return (
-                  <tr key={assetId}>
+                  <tr
+                    key={assetId}
+                    id={`inventory-${assetId}`}
+                    data-selected={selectedId === assetId ? "true" : undefined}
+                  >
                     <td>{String(row.name)}</td>
                     <td className="mono">{String(row.classification ?? "—")}</td>
                     <td>
@@ -3609,7 +4136,11 @@ function AssetsData({ modelId }: { modelId: string }) {
                   .join(", ");
                 const pick = linkByData[dataId] ?? "";
                 return (
-                  <tr key={dataId}>
+                  <tr
+                    key={dataId}
+                    id={`inventory-${dataId}`}
+                    data-selected={selectedId === dataId ? "true" : undefined}
+                  >
                     <td>{String(row.name)}</td>
                     <td className="mono">{String(row.sensitivity ?? "—")}</td>
                     <td>

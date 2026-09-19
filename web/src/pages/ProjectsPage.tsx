@@ -442,12 +442,95 @@ function ProjectMembersPanel({ projectId }: { projectId: string }) {
   );
 }
 
+function ModelMembersPanel({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [userId, setUserId] = useState("");
+  const [roleId, setRoleId] = useState("role-viewer");
+  const members = useQuery({
+    queryKey: ["model-members", modelId],
+    queryFn: () => client.modelMembers(modelId),
+  });
+  const users = useQuery({ queryKey: ["users"], queryFn: client.users });
+  const roles = useQuery({ queryKey: ["roles"], queryFn: client.roles });
+  const grant = useMutation({
+    mutationFn: () => client.addModelMember(modelId, { user_id: userId, role_id: roleId }),
+    onSuccess: () => {
+      setUserId("");
+      void qc.invalidateQueries({ queryKey: ["model-members", modelId] });
+      toast("Model role granted");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const revoke = useMutation({
+    mutationFn: (id: string) => client.removeModelMember(modelId, id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["model-members", modelId] });
+      toast("Model role revoked");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
+  const memberIds = new Set((members.data ?? []).map((m) => String(m.user_id)));
+  const candidates = (users.data ?? []).filter((u) => !memberIds.has(String(u.id)));
+  return (
+    <div className="project-members">
+      <h3 className="display" style={{ fontSize: 16, margin: "4px 0 8px" }}>
+        Model role
+      </h3>
+      <p className="kicker" style={{ marginBottom: 10 }}>
+        Grant a role that applies only to this threat model. It does not open the rest of the project.
+      </p>
+      <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+        <select value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Model member">
+          <option value="">Select user…</option>
+          {candidates.map((u) => (
+            <option key={String(u.id)} value={String(u.id)}>
+              {String(u.display_name)} ({String(u.email)})
+            </option>
+          ))}
+        </select>
+        <select value={roleId} onChange={(e) => setRoleId(e.target.value)} aria-label="Model role">
+          {(roles.data ?? [])
+            .filter((r) => ["viewer", "member", "security_engineer", "admin"].includes(String(r.name)))
+            .map((r) => (
+              <option key={String(r.id)} value={String(r.id)}>
+                {String(r.name)}
+              </option>
+            ))}
+        </select>
+        <button className="btn btn-primary" type="button" disabled={!userId || grant.isPending} onClick={() => grant.mutate()}>
+          Grant model role
+        </button>
+      </div>
+      <table className="table">
+        <tbody>
+          {(members.data ?? []).map((m) => (
+            <tr key={String(m.user_id)}>
+              <td>{String(m.display_name)}</td>
+              <td>{String(m.email)}</td>
+              <td>
+                <span className="chip">{prettyStatus(String(m.role_name))}</span>
+              </td>
+              <td>
+                <button className="btn" type="button" disabled={revoke.isPending} onClick={() => revoke.mutate(String(m.user_id))}>
+                  Revoke model role
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function ModelRow({ projectId, model }: { projectId: string; model: Record<string, unknown> }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const modelId = String(model.id);
   const [name, setName] = useState(String(model.name ?? ""));
   const [editing, setEditing] = useState(false);
+  const [showAccess, setShowAccess] = useState(false);
   useEffect(() => {
     setName(String(model.name ?? ""));
   }, [model.name]);
@@ -513,6 +596,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
 
   const locked = Boolean(model.architecture_locked);
   return (
+    <>
     <tr>
       <td>
         <Link className="model-name-link" to={`/models/${modelId}`}>
@@ -531,6 +615,9 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
           <button className="btn" type="button" onClick={() => setEditing(true)}>
             Rename
           </button>
+          <button className="btn" type="button" onClick={() => setShowAccess((open) => !open)}>
+            Model access
+          </button>
           <button
             className="btn btn-danger"
             type="button"
@@ -545,5 +632,13 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
         </div>
       </td>
     </tr>
+    {showAccess ? (
+      <tr>
+        <td colSpan={7}>
+          <ModelMembersPanel modelId={modelId} />
+        </td>
+      </tr>
+    ) : null}
+    </>
   );
 }

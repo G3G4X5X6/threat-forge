@@ -47,6 +47,7 @@ export function CanvasInspector({
   onBoundary,
   onJump,
   linked,
+  dataOptions,
   stride,
   onBulkFlag,
 }: {
@@ -56,10 +57,11 @@ export function CanvasInspector({
   selection: Selection | null;
   onDelete: () => void;
   onElement: (id: string, patch: { name: string; properties_json: string }) => void;
-  onFlow: (id: string, patch: { name: string; protocol: string; authentication_json: string; encryption_json: string }) => void;
+  onFlow: (id: string, patch: { name: string; protocol: string; authentication_json: string; encryption_json: string; data_ids_json?: string }) => void;
   onBoundary: (id: string, patch: { name: string; properties_json?: string }) => void;
   onJump: (record: LinkedRecord) => void;
   linked: LinkedRecord[];
+  dataOptions: Array<{ id: string; name: string; sensitivity?: string }>;
   stride: StrideBucket[];
   onBulkFlag: (ids: string[], path: string[], value: boolean) => void;
 }) {
@@ -118,6 +120,7 @@ export function CanvasInspector({
           sourceName={sourceName}
           targetName={targetName}
           crosses={crosses}
+          dataOptions={dataOptions}
           onChange={(patch) => onFlow(flow.id, patch)}
         />
       )}
@@ -297,12 +300,50 @@ function ElementEditor({
   );
 }
 
+function parseIdList(raw?: string): string[] {
+  try {
+    const value = JSON.parse(raw || "[]") as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
+
+function writeTextProp(raw: string, key: string, value: string): string {
+  let props: Record<string, unknown> = {};
+  try {
+    const parsed = JSON.parse(raw || "{}") as unknown;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      props = { ...(parsed as Record<string, unknown>) };
+    }
+  } catch {
+    props = {};
+  }
+  const trimmed = value.trim();
+  if (trimmed) props[key] = trimmed;
+  else delete props[key];
+  return JSON.stringify(props);
+}
+
+function readTextProp(raw: string, key: string): string {
+  try {
+    const parsed = JSON.parse(raw || "{}") as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "";
+    const value = (parsed as Record<string, unknown>)[key];
+    return typeof value === "string" ? value : "";
+  } catch {
+    return "";
+  }
+}
+
 function FlowEditor({
   flow,
   locked,
   crosses,
   sourceName,
   targetName,
+  dataOptions,
   onChange,
 }: {
   flow: Architecture["flows"][number];
@@ -310,19 +351,50 @@ function FlowEditor({
   crosses: boolean;
   sourceName: string;
   targetName: string;
-  onChange: (patch: { name: string; protocol: string; authentication_json: string; encryption_json: string }) => void;
+  dataOptions: Array<{ id: string; name: string; sensitivity?: string }>;
+  onChange: (patch: {
+    name: string;
+    protocol: string;
+    authentication_json: string;
+    encryption_json: string;
+    data_ids_json?: string;
+    properties_json?: string;
+  }) => void;
 }) {
   const [name, setName] = useState(flow.name ?? "");
   const [protocol, setProtocol] = useState(flow.protocol ?? "HTTPS");
   const [auth, setAuth] = useState(flow.authentication_json);
   const [enc, setEnc] = useState(flow.encryption_json);
+  const [dataIds, setDataIds] = useState<string[]>(parseIdList(flow.data_ids_json));
+  const [props, setProps] = useState(flow.properties_json);
   useEffect(() => {
     setName(flow.name ?? "");
     setProtocol(flow.protocol ?? "HTTPS");
     setAuth(flow.authentication_json);
     setEnc(flow.encryption_json);
-  }, [flow.id, flow.name, flow.protocol, flow.authentication_json, flow.encryption_json]);
-  const commit = (next = { name, protocol, authentication_json: auth, encryption_json: enc }) => onChange(next);
+    setDataIds(parseIdList(flow.data_ids_json));
+    setProps(flow.properties_json);
+  }, [flow.id, flow.name, flow.protocol, flow.authentication_json, flow.encryption_json, flow.data_ids_json, flow.properties_json]);
+  const commit = (
+    next: { name: string; protocol: string; authentication_json: string; encryption_json: string; data_ids_json?: string } = {
+      name,
+      protocol,
+      authentication_json: auth,
+      encryption_json: enc,
+      data_ids_json: JSON.stringify(dataIds),
+    },
+  ) => onChange(next);
+  const toggleData = (id: string, checked: boolean) => {
+    const nextIds = checked ? [...new Set([...dataIds, id])] : dataIds.filter((item) => item !== id);
+    setDataIds(nextIds);
+    commit({
+      name,
+      protocol,
+      authentication_json: auth,
+      encryption_json: enc,
+      data_ids_json: JSON.stringify(nextIds),
+    });
+  };
   return (
     <>
       <p className="kicker">
@@ -367,6 +439,75 @@ function FlowEditor({
         />
         Authenticated
       </label>
+      <label className="field">
+        <span>Classification</span>
+        <select
+          aria-label="Flow classification"
+          disabled={locked}
+          value={readTextProp(props, "classification")}
+          onChange={(e) => {
+            const next = writeTextProp(props, "classification", e.target.value);
+            setProps(next);
+            commit({
+              name,
+              protocol,
+              authentication_json: auth,
+              encryption_json: enc,
+              data_ids_json: JSON.stringify(dataIds),
+              properties_json: next,
+            });
+          }}
+        >
+          <option value="">unset</option>
+          <option value="public">public</option>
+          <option value="internal">internal</option>
+          <option value="confidential">confidential</option>
+          <option value="restricted">restricted</option>
+        </select>
+      </label>
+      {(["confidentiality", "integrity", "availability"] as const).map((key) => (
+        <label key={key} className="field">
+          <span>{key[0]!.toUpperCase() + key.slice(1)}</span>
+          <select
+            aria-label={`Flow ${key}`}
+            disabled={locked}
+            value={readTextProp(props, key)}
+            onChange={(e) => {
+              const next = writeTextProp(props, key, e.target.value);
+              setProps(next);
+              commit({
+                name,
+                protocol,
+                authentication_json: auth,
+                encryption_json: enc,
+                data_ids_json: JSON.stringify(dataIds),
+                properties_json: next,
+              });
+            }}
+          >
+            <option value="">unset</option>
+            <option value="low">low</option>
+            <option value="medium">medium</option>
+            <option value="high">high</option>
+          </select>
+        </label>
+      ))}
+      <div className="stack" style={{ gap: 6 }}>
+        <span className="kicker">Data on this flow</span>
+        {dataOptions.length === 0 ? <p className="kicker">No data objects in the inventory.</p> : null}
+        {dataOptions.map((row) => (
+          <label key={row.id} className="check">
+            <input
+              type="checkbox"
+              disabled={locked}
+              checked={dataIds.includes(row.id)}
+              onChange={(e) => toggleData(row.id, e.target.checked)}
+            />
+            {row.name}
+            {row.sensitivity ? ` (${row.sensitivity})` : ""}
+          </label>
+        ))}
+      </div>
       <p className="kicker">{crosses ? "Crosses a trust boundary." : "Stays inside the same trust zones."}</p>
     </>
   );

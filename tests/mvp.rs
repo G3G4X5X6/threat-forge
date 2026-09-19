@@ -428,3 +428,17 @@ async fn cli_file_analyze_example_has_findings() {
         .iter()
         .any(|h| h.rule_id == "api.missing-authentication"));
 }
+
+#[tokio::test]
+async fn cli_file_export_rewrites_wrappers_and_rejects_pdf() {
+    let yaml = include_str!("../examples/example-threat-model.yaml");
+    let markdown = format!("```yaml\n{yaml}```\n");
+    let html = application::file_export(&markdown, "html").unwrap();
+    assert!(html.contains("<pre>"), "{html}");
+    let (issues, _) = application::file_analyze(&html).unwrap();
+    assert!(!threat_modeling::engines::validation::has_errors(&issues));
+    let err = application::file_export(yaml, "pdf").unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("deferred"), "{err}");
+    let model = application::file_model(&markdown).unwrap();
+    assert!(model.elements.iter().any(|el| el.id == "api"));
+}

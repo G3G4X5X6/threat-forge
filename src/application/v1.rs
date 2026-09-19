@@ -97,40 +97,141 @@ pub struct RevisionDiff {
     pub removed_elements: Vec<String>,
 }
 
-pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboard> {
-    ctx.require(Permission::ProjectRead)?;
-    let org = &ctx.organization_id;
-    let projects = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE organization_id=?")
-        .bind(org)
-        .fetch_one(pool)
-        .await?;
-    let models = sqlx::query_scalar("SELECT COUNT(*) FROM threat_models WHERE organization_id=?")
-        .bind(org)
-        .fetch_one(pool)
-        .await?;
-    let open_candidates = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM threat_candidates WHERE organization_id=? AND status='candidate'",
+fn model_visibility_sql(column: &str) -> String {
+    format!(
+        "{column} IN (
+            SELECT scoped.id FROM threat_models scoped
+            WHERE scoped.organization_id = ?
+              AND (
+                EXISTS (
+                    SELECT 1 FROM project_members pm
+                    JOIN role_permissions rp ON rp.role_id = pm.role_id
+                    JOIN permissions perm ON perm.id = rp.permission_id
+                    WHERE pm.project_id = scoped.project_id AND pm.user_id = ?
+                      AND (perm.key = 'model.read' OR perm.key = 'admin.*')
+                )
+                OR EXISTS (
+                    SELECT 1 FROM threat_model_members mm
+                    JOIN role_permissions mm_rp ON mm_rp.role_id = mm.role_id
+                    JOIN permissions mm_perm ON mm_perm.id = mm_rp.permission_id
+                    WHERE mm.model_id = scoped.id AND mm.user_id = ?
+                      AND (mm_perm.key = 'model.read' OR mm_perm.key = 'admin.*')
+                )
+              )
+        )"
     )
-    .bind(org)
-    .fetch_one(pool)
-    .await?;
-    let open_risks =
-        sqlx::query_scalar("SELECT COUNT(*) FROM risks WHERE organization_id=? AND status='open'")
+}
+
+fn project_visibility_sql(column: &str) -> String {
+    format!(
+        "{column} IN (
+            SELECT visible_project.id FROM projects visible_project
+            WHERE visible_project.organization_id = ?
+              AND (
+                EXISTS (
+                    SELECT 1 FROM project_members pm
+                    JOIN role_permissions rp ON rp.role_id = pm.role_id
+                    JOIN permissions perm ON perm.id = rp.permission_id
+                    WHERE pm.project_id = visible_project.id AND pm.user_id = ?
+                      AND (perm.key = 'project.read' OR perm.key = 'model.read' OR perm.key = 'admin.*')
+                )
+                OR EXISTS (
+                    SELECT 1 FROM threat_models tm
+                    JOIN threat_model_members mm ON mm.model_id = tm.id
+                    JOIN role_permissions mm_rp ON mm_rp.role_id = mm.role_id
+                    JOIN permissions mm_perm ON mm_perm.id = mm_rp.permission_id
+                    WHERE tm.project_id = visible_project.id
+                      AND tm.organization_id = visible_project.organization_id
+                      AND mm.user_id = ?
+                      AND (mm_perm.key = 'model.read' OR mm_perm.key = 'admin.*')
+                )
+              )
+        )"
+    )
+}
+
+pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboard> {
+    let org = &ctx.organization_id;
+    let user = &ctx.user_id;
+    let projects: i64 = if ctx.has(Permission::ProjectRead) {
+        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE organization_id=?")
             .bind(org)
             .fetch_one(pool)
-            .await?;
-    let open_findings = sqlx::query_scalar(
+            .await?
+    } else {
+        let sql = format!(
+            "SELECT COUNT(*) FROM projects WHERE organization_id=? AND {}",
+            project_visibility_sql("id")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(org)
+            .bind(org)
+            .bind(user)
+            .bind(user)
+            .fetch_one(pool)
+            .await?
+    };
+    let models: i64 = if ctx.has(Permission::ModelRead) {
+        sqlx::query_scalar("SELECT COUNT(*) FROM threat_models WHERE organization_id=?")
+            .bind(org)
+            .fetch_one(pool)
+            .await?
+    } else {
+        let sql = format!(
+            "SELECT COUNT(*) FROM threat_models WHERE organization_id=? AND {}",
+            model_visibility_sql("id")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(org)
+            .bind(org)
+            .bind(user)
+            .bind(user)
+            .fetch_one(pool)
+            .await?
+    };
+    let open_candidates = count_scoped(
+        pool,
+        ctx,
+        "SELECT COUNT(*) FROM threat_candidates WHERE organization_id=? AND status='candidate'",
+        "model_id",
+    )
+    .await?;
+    let open_risks = count_scoped(
+        pool,
+        ctx,
+        "SELECT COUNT(*) FROM risks WHERE organization_id=? AND status='open'",
+        "model_id",
+    )
+    .await?;
+    let open_findings = count_scoped(
+        pool,
+        ctx,
         "SELECT COUNT(*) FROM findings WHERE organization_id=? AND status='open'",
+        "model_id",
     )
-    .bind(org)
-    .fetch_one(pool)
     .await?;
-    let open_remediation = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status='open'",
-    )
-    .bind(org)
-    .fetch_one(pool)
-    .await?;
+    let open_remediation: i64 = if ctx.has(Permission::ModelRead) {
+        sqlx::query_scalar(
+            "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status='open'",
+        )
+        .bind(org)
+        .fetch_one(pool)
+        .await?
+    } else {
+        let sql = format!(
+            "SELECT COUNT(*) FROM remediation_tasks r
+             JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
+             WHERE r.organization_id=? AND r.status='open' AND {}",
+            model_visibility_sql("f.model_id")
+        );
+        sqlx::query_scalar(&sql)
+            .bind(org)
+            .bind(org)
+            .bind(user)
+            .bind(user)
+            .fetch_one(pool)
+            .await?
+    };
     Ok(Dashboard {
         projects,
         models,
@@ -141,12 +242,33 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
     })
 }
 
+async fn count_scoped(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    sql: &str,
+    model_column: &str,
+) -> AppResult<i64> {
+    if ctx.has(Permission::ModelRead) {
+        return Ok(sqlx::query_scalar(sql)
+            .bind(&ctx.organization_id)
+            .fetch_one(pool)
+            .await?);
+    }
+    let scoped = format!("{sql} AND {}", model_visibility_sql(model_column));
+    Ok(sqlx::query_scalar(&scoped)
+        .bind(&ctx.organization_id)
+        .bind(&ctx.organization_id)
+        .bind(&ctx.user_id)
+        .bind(&ctx.user_id)
+        .fetch_one(pool)
+        .await?)
+}
+
 pub async fn list_findings_inbox(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::FindingInboxItem>> {
-    ctx.require(Permission::ProjectRead)?;
-    Ok(sqlx::query_as(
+    let mut sql = String::from(
         "SELECT f.id, f.organization_id, f.model_id, f.threat_id, f.risk_id, f.title, f.status, f.severity, f.source,
                 f.created_at, f.updated_at,
                 tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
@@ -155,40 +277,68 @@ pub async fn list_findings_inbox(
          FROM findings f
          JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = f.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = f.organization_id
-         WHERE f.organization_id = ?
-         ORDER BY f.updated_at DESC",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?)
+         WHERE f.organization_id = ?",
+    );
+    let scoped = !ctx.has(Permission::ModelRead);
+    if scoped {
+        sql.push_str(" AND ");
+        sql.push_str(&model_visibility_sql("f.model_id"));
+    }
+    sql.push_str(" ORDER BY f.updated_at DESC");
+    let mut query =
+        sqlx::query_as::<_, crate::domain::FindingInboxItem>(&sql).bind(&ctx.organization_id);
+    if scoped {
+        query = query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    Ok(query.fetch_all(pool).await?)
 }
 
 pub async fn list_candidates_inbox(
     pool: &SqlitePool,
     ctx: &TenantCtx,
+    assignee: Option<&str>,
 ) -> AppResult<Vec<crate::domain::CandidateInboxItem>> {
-    ctx.require(Permission::ProjectRead)?;
-    Ok(sqlx::query_as(
-        "SELECT c.id, c.organization_id, c.model_id, c.title, c.severity, c.rule_id, c.status,
+    let assignee = assignee.map(str::trim).filter(|value| !value.is_empty());
+    let mut sql = String::from(
+        "SELECT c.id, c.organization_id, c.model_id, c.title, c.severity, c.rule_id, c.status, c.assignee,
                 tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
                 c.updated_at
          FROM threat_candidates c
          JOIN threat_models tm ON tm.id = c.model_id AND tm.organization_id = c.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = c.organization_id
-         WHERE c.organization_id = ? AND c.status = 'candidate'
-         ORDER BY c.updated_at DESC",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?)
+         WHERE c.organization_id = ? AND c.status = 'candidate'",
+    );
+    let scoped = !ctx.has(Permission::ModelRead);
+    if scoped {
+        sql.push_str(" AND ");
+        sql.push_str(&model_visibility_sql("c.model_id"));
+    }
+    if assignee.is_some() {
+        sql.push_str(" AND c.assignee = ?");
+    }
+    sql.push_str(" ORDER BY c.updated_at DESC");
+    let mut query =
+        sqlx::query_as::<_, crate::domain::CandidateInboxItem>(&sql).bind(&ctx.organization_id);
+    if scoped {
+        query = query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    if let Some(assignee) = assignee {
+        query = query.bind(assignee);
+    }
+    Ok(query.fetch_all(pool).await?)
 }
 
 pub async fn list_remediation_inbox(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::RemediationInboxItem>> {
-    ctx.require(Permission::ProjectRead)?;
-    Ok(sqlx::query_as(
+    let mut sql = String::from(
         "SELECT r.id, r.organization_id, r.finding_id, r.title, r.status, r.assignee, r.due_at, r.created_at, r.updated_at,
                 f.title AS finding_title, f.model_id AS model_id,
                 tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name
@@ -196,12 +346,23 @@ pub async fn list_remediation_inbox(
          JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
          JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = r.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
-         WHERE r.organization_id = ?
-         ORDER BY r.updated_at DESC",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?)
+         WHERE r.organization_id = ?",
+    );
+    let scoped = !ctx.has(Permission::ModelRead);
+    if scoped {
+        sql.push_str(" AND ");
+        sql.push_str(&model_visibility_sql("f.model_id"));
+    }
+    sql.push_str(" ORDER BY r.updated_at DESC");
+    let mut query =
+        sqlx::query_as::<_, crate::domain::RemediationInboxItem>(&sql).bind(&ctx.organization_id);
+    if scoped {
+        query = query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    Ok(query.fetch_all(pool).await?)
 }
 
 pub async fn list_users(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<User>> {
@@ -485,7 +646,7 @@ pub async fn restore_snapshot(
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("revision".into()))?;
-    import_model(pool, ctx, &snap.model_id, &yaml).await
+    import_model(pool, ctx, &snap.model_id, &yaml, true).await
 }
 
 pub async fn diff_revisions(
@@ -731,7 +892,7 @@ pub async fn patch_remediation(
 }
 
 pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     #[derive(sqlx::FromRow)]
     struct CatalogRow {
         control_id: String,
@@ -775,7 +936,7 @@ pub async fn list_taxonomy(
     ctx: &TenantCtx,
     scheme: Option<&str>,
 ) -> AppResult<Vec<crate::domain::TaxonomyItem>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     if let Some(scheme) = scheme.filter(|s| !s.trim().is_empty()) {
         return Ok(sqlx::query_as::<_, crate::domain::TaxonomyItem>(
             "SELECT * FROM taxonomy_items
@@ -901,7 +1062,7 @@ pub async fn get_attack_catalog(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<AttackCatalogMeta> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     sqlx::query_as::<_, AttackCatalogMeta>(
         "SELECT spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256
          FROM attack_catalog WHERE id='attack-catalog'",
@@ -1129,7 +1290,7 @@ pub async fn list_control_packs(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::ControlPack>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     Ok(sqlx::query_as::<_, crate::domain::ControlPack>(
         "SELECT id, organization_id, pack_id, version, name, status, immutable, created_at
          FROM control_packs
@@ -1237,7 +1398,7 @@ pub async fn list_libraries(
     ctx: &TenantCtx,
     project_id: Option<&str>,
 ) -> AppResult<Vec<Value>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     if let Some(project_id) = project_id {
         on_project(pool, ctx, project_id, Permission::ProjectRead).await?;
     }
@@ -1406,12 +1567,11 @@ pub async fn simulate_rule(
     ctx: &TenantCtx,
     req: SimulateRule,
 ) -> AppResult<Value> {
-    ctx.require(Permission::AnalysisRun)?;
     let model_id = req.model_id.trim();
     if model_id.is_empty() {
         return Err(AppError::Validation("model_id is required".into()));
     }
-    let _ = get_model(pool, ctx, model_id).await?;
+    let _ = super::get_model_for(pool, ctx, model_id, Permission::AnalysisRun).await?;
 
     let yaml = if let Some(version_id) = req.rule_version_id.as_deref() {
         let trimmed = version_id.trim();
@@ -1525,7 +1685,7 @@ pub async fn list_rule_versions(
     ctx: &TenantCtx,
     pack_id: Option<&str>,
 ) -> AppResult<Vec<crate::domain::RuleVersion>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     if let Some(pack_id) = pack_id.filter(|s| !s.trim().is_empty()) {
         return Ok(sqlx::query_as::<_, crate::domain::RuleVersion>(
             "SELECT * FROM rule_versions
@@ -1605,7 +1765,6 @@ pub struct SearchResponse {
 }
 
 pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResult<SearchResponse> {
-    ctx.require(Permission::ProjectRead)?;
     let q = query.trim();
     if q.len() < 2 {
         return Err(AppError::Validation(
@@ -1614,16 +1773,27 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
     }
     let pattern = format!("%{}%", q.to_ascii_lowercase());
     let mut hits = Vec::new();
+    let scope_projects = !ctx.has(Permission::ProjectRead);
+    let scope_models = !ctx.has(Permission::ModelRead);
 
-    let projects: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, name FROM projects
-         WHERE organization_id=? AND lower(name) LIKE ?
-         ORDER BY name LIMIT 8",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&pattern)
-    .fetch_all(pool)
-    .await?;
+    let mut project_sql = String::from(
+        "SELECT id, name FROM projects WHERE organization_id=? AND lower(name) LIKE ?",
+    );
+    if scope_projects {
+        project_sql.push_str(" AND ");
+        project_sql.push_str(&project_visibility_sql("id"));
+    }
+    project_sql.push_str(" ORDER BY name LIMIT 8");
+    let mut project_query = sqlx::query_as::<_, (String, String)>(&project_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern);
+    if scope_projects {
+        project_query = project_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let projects = project_query.fetch_all(pool).await?;
     for (id, name) in projects {
         hits.push(SearchHit {
             kind: "project".into(),
@@ -1636,17 +1806,27 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         });
     }
 
-    let models: Vec<(String, String, String, String)> = sqlx::query_as(
+    let mut model_sql = String::from(
         "SELECT m.id, m.name, m.project_id, p.name FROM threat_models m
          JOIN projects p ON p.id = m.project_id
-         WHERE m.organization_id=? AND (lower(m.name) LIKE ? OR lower(COALESCE(m.description,'')) LIKE ?)
-         ORDER BY m.name LIMIT 8",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&pattern)
-    .bind(&pattern)
-    .fetch_all(pool)
-    .await?;
+         WHERE m.organization_id=? AND (lower(m.name) LIKE ? OR lower(COALESCE(m.description,'')) LIKE ?)",
+    );
+    if scope_models {
+        model_sql.push_str(" AND ");
+        model_sql.push_str(&model_visibility_sql("m.id"));
+    }
+    model_sql.push_str(" ORDER BY m.name LIMIT 8");
+    let mut model_query = sqlx::query_as::<_, (String, String, String, String)>(&model_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        model_query = model_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let models = model_query.fetch_all(pool).await?;
     for (id, name, project_id, project_name) in models {
         hits.push(SearchHit {
             kind: "threat_model".into(),
@@ -1659,17 +1839,28 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         });
     }
 
-    let threats: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
+    let mut threat_sql = String::from(
         "SELECT id, title, model_id, severity FROM threats
-         WHERE organization_id=? AND (lower(title) LIKE ? OR lower(COALESCE(description,'')) LIKE ? OR lower(taxonomy_json) LIKE ?)
-         ORDER BY updated_at DESC LIMIT 10",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(&pattern)
-    .fetch_all(pool)
-    .await?;
+         WHERE organization_id=? AND (lower(title) LIKE ? OR lower(COALESCE(description,'')) LIKE ? OR lower(taxonomy_json) LIKE ?)",
+    );
+    if scope_models {
+        threat_sql.push_str(" AND ");
+        threat_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    threat_sql.push_str(" ORDER BY updated_at DESC LIMIT 10");
+    let mut threat_query =
+        sqlx::query_as::<_, (String, String, String, Option<String>)>(&threat_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(&pattern);
+    if scope_models {
+        threat_query = threat_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let threats = threat_query.fetch_all(pool).await?;
     for (id, title, model_id, severity) in threats {
         hits.push(SearchHit {
             kind: "threat".into(),
@@ -1682,15 +1873,25 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         });
     }
 
-    let findings: Vec<(String, String, String, String)> = sqlx::query_as(
+    let mut finding_sql = String::from(
         "SELECT id, title, model_id, status FROM findings
-         WHERE organization_id=? AND lower(title) LIKE ?
-         ORDER BY updated_at DESC LIMIT 8",
-    )
-    .bind(&ctx.organization_id)
-    .bind(&pattern)
-    .fetch_all(pool)
-    .await?;
+         WHERE organization_id=? AND lower(title) LIKE ?",
+    );
+    if scope_models {
+        finding_sql.push_str(" AND ");
+        finding_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    finding_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let mut finding_query = sqlx::query_as::<_, (String, String, String, String)>(&finding_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern);
+    if scope_models {
+        finding_query = finding_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let findings = finding_query.fetch_all(pool).await?;
     for (id, title, model_id, status) in findings {
         hits.push(SearchHit {
             kind: "finding".into(),
@@ -1733,7 +1934,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
 }
 
 pub async fn list_templates(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<ModelTemplate>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     Ok(sqlx::query_as::<_, ModelTemplate>(
         "SELECT * FROM model_templates WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
@@ -1772,7 +1973,7 @@ pub async fn list_report_templates(
     pool: &SqlitePool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<ReportTemplateView>> {
-    ctx.require(Permission::ReportGenerate)?;
+    super::require_granted(pool, ctx, Permission::ReportGenerate).await?;
     let overrides: Vec<ReportTemplate> = sqlx::query_as(
         "SELECT * FROM report_templates WHERE organization_id=? ORDER BY kind, format",
     )
@@ -1978,6 +2179,10 @@ pub fn critical_audit_actions() -> &'static [&'static str] {
         "override",
         "treat",
         "verify",
+        "status",
+        "import",
+        "import_commit",
+        "attack_catalog_import",
         "lock",
         "unlock",
         "transition",
@@ -1993,6 +2198,7 @@ pub fn critical_audit_resource_types() -> &'static [&'static str] {
         "organization_settings",
         "role",
         "project_member",
+        "threat_model_member",
         "user",
     ]
 }
@@ -2329,7 +2535,7 @@ pub async fn apply_template(
         .execute(pool)
         .await?;
     }
-    import_model(pool, ctx, model_id, &tmpl.architecture_json).await
+    import_model(pool, ctx, model_id, &tmpl.architecture_json, false).await
 }
 
 pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppResult<RiskModelDef> {
@@ -2431,7 +2637,7 @@ pub fn list_permissions(ctx: &TenantCtx) -> AppResult<Vec<Value>> {
 }
 
 pub async fn list_risk_models(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<RiskModel>> {
-    ctx.require(Permission::ModelRead)?;
+    super::require_granted(pool, ctx, Permission::ModelRead).await?;
     Ok(sqlx::query_as::<_, RiskModel>(
         "SELECT * FROM risk_models WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
@@ -2645,6 +2851,128 @@ pub async fn remove_project_member(
         Some(&ctx.user_id),
         "project_member",
         Some(project_id),
+        "revoke",
+        None,
+        json!({"user_id": user_id}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn list_model_members(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<crate::domain::ModelMemberView>> {
+    let _ = super::get_model(pool, ctx, model_id).await?;
+    Ok(sqlx::query_as(
+        "SELECT mm.model_id, mm.user_id, mm.role_id,
+                u.email AS email, u.display_name AS display_name, r.name AS role_name
+         FROM threat_model_members mm
+         JOIN users u ON u.id = mm.user_id AND u.organization_id = ?
+         JOIN roles r ON r.id = mm.role_id
+         WHERE mm.model_id = ?
+         ORDER BY u.email",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddModelMember {
+    pub user_id: String,
+    pub role_id: String,
+}
+
+pub async fn add_model_member(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    req: AddModelMember,
+) -> AppResult<crate::domain::ModelMemberView> {
+    let model: Option<(String,)> =
+        sqlx::query_as("SELECT project_id FROM threat_models WHERE id=? AND organization_id=?")
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((project_id,)) = model else {
+        return Err(AppError::NotFound("threat model".into()));
+    };
+    super::on_project(pool, ctx, &project_id, Permission::Admin).await?;
+    let user: Option<(String,)> =
+        sqlx::query_as("SELECT id FROM users WHERE id=? AND organization_id=?")
+            .bind(&req.user_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
+    let role: Option<(String,)> = sqlx::query_as(
+        "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+    )
+    .bind(&req.role_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let _ = role.ok_or_else(|| AppError::NotFound("role".into()))?;
+    sqlx::query(
+        "INSERT OR REPLACE INTO threat_model_members (model_id, user_id, role_id) VALUES (?, ?, ?)",
+    )
+    .bind(model_id)
+    .bind(&req.user_id)
+    .bind(&req.role_id)
+    .execute(pool)
+    .await?;
+    super::audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model_member",
+        Some(model_id),
+        "grant",
+        None,
+        json!({"user_id": req.user_id, "role_id": req.role_id}),
+    )
+    .await?;
+    list_model_members(pool, ctx, model_id)
+        .await?
+        .into_iter()
+        .find(|member| member.user_id == req.user_id)
+        .ok_or_else(|| AppError::Internal("model member missing after grant".into()))
+}
+
+pub async fn remove_model_member(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    user_id: &str,
+) -> AppResult<()> {
+    let model: Option<(String,)> =
+        sqlx::query_as("SELECT project_id FROM threat_models WHERE id=? AND organization_id=?")
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+    let Some((project_id,)) = model else {
+        return Err(AppError::NotFound("threat model".into()));
+    };
+    super::on_project(pool, ctx, &project_id, Permission::Admin).await?;
+    let result = sqlx::query("DELETE FROM threat_model_members WHERE model_id=? AND user_id=?")
+        .bind(model_id)
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("model member".into()));
+    }
+    super::audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model_member",
+        Some(model_id),
         "revoke",
         None,
         json!({"user_id": user_id}),

@@ -12,10 +12,10 @@ rule_id, rule_version, rule_pack_version, source, generated_by, confidence, seve
 Candidates are not blindly merged. A deterministic fingerprint identifies equivalent findings while all rule sources/evidence remain traceable.
 
 ## Explainability
-For every candidate expose rule, scope, evaluated conditions, actual values, traversal, evidence and recommendation.
+For every candidate expose rule, scope, evaluated conditions, actual values, traversal, evidence and recommendation. Review and technical reports show the stored recommendation strings; they omit blank or non-string entries and do not invent missing advice.
 
 ## Review
-Accept, reject, suppress, **severity and assignee edits** (`PATCH /candidates/{id}`), and **bulk review** (`POST /candidates/bulk`, max 100 ids). Suppression and rejection still require a reason. Bulk validates every id in the tenant first, then applies. Severity is `info|low|medium|high|critical`; accept materializes the patched severity onto the Threat. Assignee is a free-text owner/team label, not a user-id foreign key.
+Accept, reject, suppress, **severity and assignee edits** (`PATCH /candidates/{id}`), and **bulk review** (`POST /candidates/bulk`, max 100 ids). Suppression and rejection still require a reason. Bulk validates every id in the tenant first, then applies. Severity is `info|low|medium|high|critical`; accept materializes the patched severity onto the Threat. Assignee is a free-text owner/team label, not a user-id foreign key. `GET /candidates` returns that label (null when unset) with each pending row. `assignee` is an optional exact-match query; a blank value lists the whole pending queue. A model rule exception skips new candidates for one rule on later Analyze runs; it does not review rows already stored. Each succeeded run also writes `analysis_results`: one payload per engine hit, marked `recorded` or `skipped_exception`. `GET /analysis-runs/{id}/results` returns those rows to callers who can read the model.
 
 ## Threat library
 Global System Library + Organization Library + Project Custom Library.

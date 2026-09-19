@@ -7,10 +7,11 @@ project.read, project.write, model.read, model.write, model.lock, threat.review,
 `rule.publish` gates `POST /rule-versions/{id}/publish` (draft → published). Draft rule versions are created with `POST /rule-versions` (admin). Published versions are treated as immutable.
 
 ## Scope
-Organization roles can be overridden at Project membership level.
+Organization roles can be overridden at Project membership level, and again on a single threat model.
 `GET/POST /projects/{id}/members` lists and grants enriched memberships (`email`, `display_name`, `role_name`).
 `DELETE /projects/{id}/members/{user_id}` revokes a project override.
-Authorization checks (`on_project`) accept either the caller’s organization permissions or a matching permission from the project membership role.
+`GET/POST /threat-models/{id}/members` and `DELETE /threat-models/{id}/members/{user_id}` grant a role that applies only to that model. Grant and revoke require project admin, not the model role itself, so a model member cannot widen access.
+Authorization checks (`on_project`, then `on_model`) accept the caller’s organization permissions, a matching project-membership permission, or a matching model-membership permission. A model role does not open sibling models or other projects. The same role's permissions apply to that model's writes: architecture, threats, risks, controls, evidence, comments, analysis, and reports. Shared catalogs (libraries, taxonomy, control catalog, templates) are readable when any membership grants `model.read`. Analysis jobs and runs are readable only when the caller can read the model named in the job payload or run. Projects and model lists for a caller without organization `project.read` include only the projects and models that membership actually opens. Dashboard counts, search, and the organization candidate/finding/remediation inboxes use the same scope: organization `model.read` sees every model; otherwise only models the caller can read. Workspace Audit lists events for the open model (`GET /threat-models/{id}/audit`) for anyone who can read that model. `GET /audit-events` remains organization-wide and requires `audit.read`.
 
 ## Audit
 Immutable AuditEvent includes actor, organization, resource type/id, action, timestamp, IP, user agent, before/after, request ID and metadata.
@@ -18,7 +19,7 @@ Immutable AuditEvent includes actor, organization, resource type/id, action, tim
 ## Retention
 Critical security events retained long-term; routine events follow organization policy configured at `GET/PUT /api/v1/retention-policy` (admin). `POST /api/v1/retention-policy/purge` deletes aged routine audit events, reports, jobs, and analysis runs for the organization.
 
-Critical examples: permission/token/user lifecycle, risk overrides/acceptance, risk status changes (`risk` / `status`), model lock/transition, control verification, password/email auth events, retention changes, import commit, ATT&CK catalog import (`attack_catalog_import`), SARIF finding import (`finding` / `import`).
-Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical, import draft create/discard.
+Critical examples: permission/token/user lifecycle, project and model membership grants (`project_member`, `threat_model_member`), risk overrides/acceptance, risk status changes (`status`), model lock/transition, control verification (`verify`), password/email auth events, retention changes, import commit (`import_commit`), ATT&CK catalog import (`attack_catalog_import`), SARIF finding import (`import`). These actions are never purged. Recording a manual risk uses action `create` on resource `risk` and is routine.
+Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical, import draft create/discard, rule exception create/delete (`rule_exception`), external reference create/delete (`reference`).
 
 Defaults: routine audit 365d, reports 365d, jobs 90d, analysis runs 365d (1–3650 allowed).

@@ -14,7 +14,11 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
   const toast = useUi((s) => s.toast);
   const [statusFilter, setStatusFilter] = useState("open");
   const [query, setQuery] = useState("");
-  const candidates = useQuery({ queryKey: ["candidates-inbox"], queryFn: client.candidatesInbox });
+  const [assigneeFilter, setAssigneeFilter] = useState("");
+  const candidates = useQuery({
+    queryKey: ["candidates-inbox", assigneeFilter.trim()],
+    queryFn: () => client.candidatesInbox(assigneeFilter),
+  });
   const findings = useQuery({ queryKey: ["findings-inbox"], queryFn: client.findingsInbox });
   const remediation = useQuery({
     queryKey: ["remediation-inbox"],
@@ -59,10 +63,21 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
           </div>
         </div>
 
+        <section id="candidates">
         <h2 className="display" style={{ fontSize: 22 }}>
           Candidates
         </h2>
         <p className="kicker">Pending rule hits waiting for a human decision on the model.</p>
+        <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
+          <input
+            className="search"
+            style={{ maxWidth: 280 }}
+            value={assigneeFilter}
+            onChange={(e) => setAssigneeFilter(e.target.value)}
+            placeholder="Assignee"
+            aria-label="Candidate assignee filter"
+          />
+        </div>
         {candidates.isError && (
           <QueryError
             message={(candidates.error as Error).message}
@@ -71,13 +86,14 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
         )}
         {candidates.isLoading && <div className="busy">Loading candidates…</div>}
         {!candidates.isLoading && !candidates.isError && (
-          <div className="table-wrap" id="candidates">
+          <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
                   <th>Title</th>
                   <th>Severity</th>
                   <th>Rule</th>
+                  <th>Assignee</th>
                   <th>Project</th>
                   <th>Model</th>
                   <th>Updated</th>
@@ -87,7 +103,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
               <tbody>
                 {(candidates.data ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="muted">
+                    <td colSpan={8} className="muted">
                       No candidates waiting for review.
                     </td>
                   </tr>
@@ -101,6 +117,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                           <span className="chip">{prettyStatus(String(row.severity))}</span>
                         </td>
                         <td className="mono">{String(row.rule_id)}</td>
+                        <td>{String(row.assignee ?? "—")}</td>
                         <td>{String(row.project_name)}</td>
                         <td>
                           <Link className="model-name-link" to={href}>
@@ -121,6 +138,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             </table>
           </div>
         )}
+        </section>
 
         <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
           <select

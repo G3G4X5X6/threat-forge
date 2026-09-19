@@ -228,6 +228,14 @@ export const client = {
     body: { status?: string; taxonomy?: Array<{ scheme: string; key: string }> },
   ) => api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
+  createScenario: (
+    modelId: string,
+    body: { threat_id: string; title: string; description?: string; actor?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/scenarios`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   patchScenario: (
     id: string,
     body: { title?: string; description?: string; actor?: string },
@@ -237,6 +245,14 @@ export const client = {
       body: JSON.stringify(body),
     }),
   risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
+  createRisk: (
+    modelId: string,
+    body: { title: string; likelihood: number; impact: number; threat_id?: string; scenario_id?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/risks`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   controls: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/controls`),
   createControl: (
     modelId: string,
@@ -252,12 +268,26 @@ export const client = {
       `/threat-models/${id}/findings/import`,
       { method: "POST", body: JSON.stringify({ content }) },
     ),
-  candidatesInbox: () => api<Array<Record<string, unknown>>>("/candidates"),
+  candidatesInbox: (assignee?: string) => {
+    const trimmed = assignee?.trim();
+    const query = trimmed ? `?assignee=${encodeURIComponent(trimmed)}` : "";
+    return api<Array<Record<string, unknown>>>(`/candidates${query}`);
+  },
   findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
   remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
   patchFinding: (id: string, body: { status: string }) =>
     api<Record<string, unknown>>(`/findings/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   evidence: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/evidence`),
+  references: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/references`),
+  createReference: (
+    modelId: string,
+    body: { related_type: string; related_id: string; title: string; url: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/references`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteReference: (id: string) => api<void>(`/references/${id}`, { method: "DELETE" }),
   assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
   createAsset: (modelId: string, body: { name: string; description?: string; classification?: string }) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/assets`, {
@@ -427,7 +457,7 @@ export const client = {
     api<Architecture>(`/threat-models/${id}/import-draft/commit`, { method: "POST" }),
   discardImportDraft: (id: string) =>
     api<void>(`/threat-models/${id}/import-draft`, { method: "DELETE" }),
-  exportModel: (id: string, format: "yaml" | "json" = "yaml") =>
+  exportModel: (id: string, format: "yaml" | "json" | "markdown" | "html" = "yaml") =>
     apiText(`/threat-models/${id}/export?format=${format}`),
   downloadDiagram: async (id: string, format: "svg" | "png" = "svg") => {
     const headers = new Headers();
@@ -455,8 +485,21 @@ export const client = {
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
+  modelAudit: (modelId: string) =>
+    api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/audit`),
   comments: (modelId: string) =>
     api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/comments`),
+  ruleExceptions: (modelId: string) =>
+    api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/rule-exceptions`),
+  createRuleException: (
+    modelId: string,
+    body: { rule_id: string; reason: string; expires_at?: string },
+  ) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/rule-exceptions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deleteRuleException: (id: string) => api<void>(`/rule-exceptions/${id}`, { method: "DELETE" }),
   createComment: (
     modelId: string,
     body: { body: string; related_type?: string; related_id?: string },
@@ -478,6 +521,8 @@ export const client = {
       open_remediation: number;
     }>("/dashboard"),
   runs: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/analysis-runs`),
+  analysisResults: (runId: string) =>
+    api<Array<Record<string, unknown>>>(`/analysis-runs/${runId}/results`),
   revisions: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/revisions`),
   snapshots: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/snapshots`),
   createSnapshot: (id: string, name: string) =>
@@ -611,6 +656,15 @@ export const client = {
     }),
   removeProjectMember: (projectId: string, userId: string) =>
     api<void>(`/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
+  modelMembers: (modelId: string) =>
+    api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/members`),
+  addModelMember: (modelId: string, body: object) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/members`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  removeModelMember: (modelId: string, userId: string) =>
+    api<void>(`/threat-models/${modelId}/members/${userId}`, { method: "DELETE" }),
   diff: (modelId: string, from: string, to: string) =>
     api<RevisionDiff>(`/threat-models/${modelId}/diff?from=${from}&to=${to}`),
   reports: (modelId: string) => api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/reports`),
@@ -713,6 +767,7 @@ export type Candidate = {
   rule_pack_version?: string | null;
   evidence_json: string;
   explanation_json: string;
+  recommendations_json: string;
   affected_element_ids_json: string;
   suppression_reason?: string | null;
   assignee?: string | null;
@@ -740,6 +795,7 @@ export type Architecture = {
     protocol?: string | null;
     authentication_json: string;
     encryption_json: string;
+    data_ids_json?: string;
     properties_json: string;
   }>;
   boundaries: Array<{
@@ -775,6 +831,7 @@ export type ArchitectureWrite = {
     protocol?: string;
     authentication?: unknown;
     encryption?: unknown;
+    data_ids?: string[];
     properties?: unknown;
   }>;
   boundaries: Array<{
@@ -787,6 +844,16 @@ export type ArchitectureWrite = {
     properties?: unknown;
   }>;
 };
+
+function parseIdList(raw?: string): string[] {
+  try {
+    const value = JSON.parse(raw || "[]") as unknown;
+    if (!Array.isArray(value)) return [];
+    return value.filter((id): id is string => typeof id === "string" && id.trim().length > 0);
+  } catch {
+    return [];
+  }
+}
 
 export function toWrite(arch: Architecture): ArchitectureWrite {
   return {
@@ -809,6 +876,7 @@ export function toWrite(arch: Architecture): ArchitectureWrite {
       protocol: f.protocol ?? undefined,
       authentication: JSON.parse(f.authentication_json || "{}"),
       encryption: JSON.parse(f.encryption_json || "{}"),
+      data_ids: parseIdList(f.data_ids_json),
       properties: JSON.parse(f.properties_json || "{}"),
     })),
     boundaries: arch.boundaries.map((b) => ({

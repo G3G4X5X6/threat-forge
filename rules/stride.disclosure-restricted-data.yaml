@@ -1,0 +1,21 @@
+id: stride.disclosure-restricted-data
+version: 1.0.0
+name: Internet-exposed component handles restricted data
+scope:
+  primary: process
+match:
+  element_type: process
+  element_types: [process, application, api_endpoint, microservice, data_store]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.handles_restricted_data == true
+threat:
+  library_id: restricted-data-exposure
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed and is linked to restricted data in the model inventory."
+recommendations:
+  - control_id: isolate-restricted-data
+tags: [stride, disclosure]

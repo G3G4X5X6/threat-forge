@@ -1,0 +1,23 @@
+id: stride.disclosure-reachable-restricted-data
+version: 1.0.0
+name: Internet-exposed component can reach restricted data
+scope:
+  primary: process
+  max_depth: 3
+match:
+  element_type: process
+  element_types: [process, application, api_endpoint, microservice]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.reaches_restricted_data == true
+    - expr: element.handles_restricted_data == false
+threat:
+  library_id: reachable-restricted-data
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed and can reach restricted data through the model flows."
+recommendations:
+  - control_id: isolate-restricted-data
+tags: [stride, disclosure]

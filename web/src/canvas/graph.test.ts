@@ -12,6 +12,7 @@ import {
   flowCrossesTrustBoundary,
   isElementPair,
   isFlowStamp,
+  issueOpenTarget,
   issuesBySubject,
   kitFromProfile,
   kitOf,
@@ -20,6 +21,7 @@ import {
   linkedRecordsFor,
   acceptedThreatForCandidate,
   evidenceForRelated,
+  scenarioTitleForRisk,
   membershipsFromGeometry,
   workChainForThreat,
   nestedParentId,
@@ -633,6 +635,30 @@ describe("canvas architecture projection", () => {
     expect(byId.has("db")).toBe(false);
   });
 
+  it("opens inventory validation issues on Assets and canvas issues on the sheet", () => {
+    expect(issueOpenTarget({ code: "UNKNOWN_DATA_ELEMENT", path: "pii" })).toEqual({
+      tab: "assets",
+      focusIds: [],
+      selectedId: "pii",
+    });
+    expect(issueOpenTarget({ code: "UNKNOWN_ASSET_ELEMENT", path: "payments" })).toEqual({
+      tab: "assets",
+      focusIds: [],
+      selectedId: "payments",
+    });
+    expect(issueOpenTarget({ code: "UNKNOWN_DATA", path: "flow-1" })).toEqual({
+      tab: "canvas",
+      focusIds: ["flow-1"],
+      selectedId: null,
+    });
+    expect(issueOpenTarget({ code: "DANGLING_FLOW", path: "flow-1" })).toEqual({
+      tab: "canvas",
+      focusIds: ["flow-1"],
+      selectedId: null,
+    });
+    expect(issueOpenTarget({ code: "UNKNOWN_DATA_ELEMENT", path: "  " })).toBeNull();
+  });
+
   it("projects STRIDE coverage from threats and candidate explanations onto an affected component", () => {
     const buckets = strideCoverage("api", {
       candidates: [
@@ -1015,6 +1041,64 @@ describe("canvas architecture projection", () => {
     });
   });
 
+  it("keeps classified flow properties when projecting the sheet", () => {
+    const current: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "flow-1",
+          source_id: "store",
+          target_id: "api",
+          authentication_json: "{}",
+          encryption_json: '{"enabled":false}',
+          properties_json: '{"classification":"restricted","confidentiality":"high"}',
+          data_ids_json: "[]",
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    const next = architectureFromGraph(
+      [
+        { id: "store", type: "element", position: { x: 40, y: 40 }, data: { label: "DB", type: "data_store" } },
+        { id: "api", type: "element", position: { x: 240, y: 40 }, data: { label: "API", type: "api_endpoint" } },
+      ],
+      [{ id: "flow-1", source: "store", target: "api", label: "SQL" }],
+      current,
+    );
+    const properties = JSON.parse(next.flows[0]?.properties_json ?? "{}") as Record<string, unknown>;
+    expect(properties.classification).toBe("restricted");
+    expect(properties.confidentiality).toBe("high");
+  });
+
+  it("keeps data ids already stored on a flow", () => {
+    const current: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "flow-1",
+          source_id: "store",
+          target_id: "api",
+          authentication_json: "{}",
+          encryption_json: "{}",
+          properties_json: "{}",
+          data_ids_json: "[\"pii\"]",
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    const next = architectureFromGraph(
+      [
+        { id: "store", type: "element", position: { x: 40, y: 40 }, data: { label: "DB", type: "data_store" } },
+        { id: "api", type: "element", position: { x: 240, y: 40 }, data: { label: "API", type: "api_endpoint" } },
+      ],
+      [{ id: "flow-1", source: "store", target: "api", label: "SQL" }],
+      current,
+    );
+    expect(next.flows[0]?.data_ids_json).toBe("[\"pii\"]");
+  });
+
   it("persists and projects the source/target handle sides chosen while connecting", () => {
     const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
     const next = architectureFromGraph(
@@ -1352,6 +1436,9 @@ describe("canvas architecture projection", () => {
     expect(kitFromProfile("cloud-native")).toBe("cloud");
     expect(kitFromProfile("services")).toBe("microservice");
     expect(kitFromProfile("unknown")).toBe("web-api");
+    for (const kit of kits()) {
+      expect(kit.method, kit.id).toMatch(/restricted data/i);
+    }
   });
 
   it("paints threat overlay marks onto flows as well as components", () => {
@@ -1411,6 +1498,13 @@ describe("accepted threat work chain", () => {
       { id: "e2", title: "Other", related_type: "threat", related_id: "t2", body: "{}" },
     ],
   };
+
+  it("names the scenario a risk was recorded against", () => {
+    expect(scenarioTitleForRisk({ scenario_id: "s1" }, catalog.scenarios)).toBe("Missing auth scenario");
+    expect(scenarioTitleForRisk({ scenario_id: "  " }, catalog.scenarios)).toBeNull();
+    expect(scenarioTitleForRisk({}, catalog.scenarios)).toBeNull();
+    expect(scenarioTitleForRisk({ scenario_id: "gone" }, catalog.scenarios)).toBe("missing");
+  });
 
   it("finds the threat created from an accepted candidate", () => {
     expect(acceptedThreatForCandidate("c1", catalog.threats)?.id).toBe("t1");

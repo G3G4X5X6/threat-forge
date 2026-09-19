@@ -25,4 +25,24 @@ describe("architecture projection", () => {
     expect(write.elements[0]?.position).toEqual({ x: 120, y: 40 });
     expect(write.elements[0]?.properties).toEqual({ internet_exposed: true });
   });
+
+  it("keeps data ids carried on a flow", () => {
+    const arch: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "f1",
+          source_id: "store",
+          target_id: "api",
+          authentication_json: "{}",
+          encryption_json: "{}",
+          properties_json: "{}",
+          data_ids_json: '["pii"," "]',
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    expect(toWrite(arch).flows[0]?.data_ids).toEqual(["pii"]);
+  });
 });

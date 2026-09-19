@@ -1,0 +1,20 @@
+id: core.disclosure-unencrypted-classified-flow
+version: 1.0.0
+name: Unencrypted flow carries classified data
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: flow.encryption.enabled == false
+    - expr: flow.classified == true
+threat:
+  library_id: missing-encryption
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "Flow {{flow.id}} carries classified data ({{flow.classification}}) without encryption in transit."
+recommendations:
+  - control_id: encrypt-in-transit
+tags: [core, encryption, disclosure]

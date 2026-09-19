@@ -1,0 +1,20 @@
+id: stride.tampering-unauthenticated-integrity
+version: 1.0.0
+name: High-integrity flow without authentication
+scope:
+  primary: data_flow
+match:
+  flow: true
+conditions:
+  all:
+    - expr: flow.integrity == "high"
+    - expr: flow.authentication.required == false
+threat:
+  library_id: unauthenticated-high-integrity
+  severity: high
+  stride: tampering
+evidence:
+  template: "Flow {{flow.id}} is marked high integrity and does not require authentication."
+recommendations:
+  - control_id: authenticate-high-integrity
+tags: [stride, tampering, integrity]

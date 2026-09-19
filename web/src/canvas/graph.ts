@@ -578,6 +578,24 @@ export function overlayByElement(
   return marks;
 }
 
+export type IssueOpenTarget = {
+  tab: "canvas" | "assets";
+  focusIds: string[];
+  selectedId: string | null;
+};
+
+export function issueOpenTarget(issue: {
+  code?: string;
+  path?: string | null;
+}): IssueOpenTarget | null {
+  const path = String(issue.path ?? "").trim();
+  if (!path) return null;
+  if (issue.code === "UNKNOWN_DATA_ELEMENT" || issue.code === "UNKNOWN_ASSET_ELEMENT") {
+    return { tab: "assets", focusIds: [], selectedId: path };
+  }
+  return { tab: "canvas", focusIds: [path], selectedId: null };
+}
+
 export function issuesBySubject(
   issues: Array<{ level: string; path?: string | null; code?: string; message?: string }>,
 ): Map<string, IssueMark> {
@@ -682,6 +700,18 @@ export function acceptedThreatForCandidate(
   threats: Array<Record<string, unknown>>,
 ): Record<string, unknown> | undefined {
   return threats.find((row) => String(row.candidate_id ?? "") === candidateId);
+}
+
+export function scenarioTitleForRisk(
+  risk: { scenario_id?: unknown },
+  scenarios: Array<Record<string, unknown>>,
+): string | null {
+  const id = String(risk.scenario_id ?? "").trim();
+  if (!id) return null;
+  const row = scenarios.find((item) => String(item.id ?? "") === id);
+  if (!row) return "missing";
+  const title = String(row.title ?? "").trim();
+  return title || "missing";
 }
 
 export function workChainForThreat(threatId: string, catalog: WorkCatalog): LinkedRecord[] {
@@ -1221,7 +1251,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   sdl: {
     id: "sdl",
     label: "SDL",
-    method: "Stamp actor, process, and store. Wrap a trust boundary. Analyze, then walk STRIDE on each process.",
+    method: "Stamp actor, process, and store. Link restricted data in the inventory or on a flow. Wrap a trust boundary. Analyze, then walk STRIDE on each process.",
     packs: ["core", "stride", "attack"],
     stamps: [
       { type: "external_entity", label: "Actor" },
@@ -1236,7 +1266,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   "web-api": {
     id: "web-api",
     label: "Web/API",
-    method: "Internet to application and API to store. Mark exposure, authentication, authorization, CSRF, and cookie flags, then Analyze.",
+    method: "Internet to application and API to store. Mark exposure, authentication, authorization, CSRF, and cookie flags. Link restricted data on the component or the flow, then Analyze.",
     packs: ["core", "stride", "web", "api", "attack"],
     stamps: [
       { type: "external_entity", label: "Internet" },
@@ -1249,7 +1279,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   cloud: {
     id: "cloud",
     label: "Cloud",
-    method: "Place workloads, stores, and queues inside VPC or Cluster. Flag encryption at rest, public data, privileged pods, and host network, then Analyze.",
+    method: "Place workloads, stores, and queues inside VPC or Cluster. Flag encryption at rest, public data, privileged pods, and host network. Link restricted data, then Analyze.",
     packs: ["core", "stride", "cloud", "container", "attack"],
     stamps: [
       { type: "external_entity", label: "Internet" },
@@ -1266,7 +1296,7 @@ const KITS: Record<ModelingKitId, ModelingKit> = {
   microservice: {
     id: "microservice",
     label: "Services",
-    method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls and missing mTLS become spoofing candidates.",
+    method: "Client to gateway to services and queues. Connect services with gRPC; unauthenticated mesh calls and missing mTLS become spoofing candidates. Link restricted data before Analyze.",
     packs: ["core", "stride", "api", "container", "microservice", "attack"],
     stamps: [
       { type: "external_entity", label: "Client" },
@@ -1406,6 +1436,7 @@ export type GraphEdge = {
   data?: {
     authentication_json?: string;
     encryption_json?: string;
+    data_ids_json?: string;
     waypoints?: FlowWaypoint[];
   };
 };
@@ -1739,6 +1770,7 @@ export function architectureFromGraph(
         protocol: String(e.label ?? prev?.protocol ?? draft.protocol),
         authentication_json: data.authentication_json ?? prev?.authentication_json ?? draft.authentication_json,
         encryption_json: data.encryption_json ?? prev?.encryption_json ?? draft.encryption_json,
+        data_ids_json: data.data_ids_json ?? prev?.data_ids_json ?? "[]",
         properties_json: JSON.stringify(properties),
       };
     })
