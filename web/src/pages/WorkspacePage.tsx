@@ -2991,13 +2991,14 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
 
 function Audit({ modelId }: { modelId: string }) {
   const [action, setAction] = useState("");
+  const [resourceType, setResourceType] = useState("");
   const q = useQuery({
-    queryKey: ["model-audit", modelId, action.trim()],
-    queryFn: () => client.modelAudit(modelId, action),
+    queryKey: ["model-audit", modelId, action.trim(), resourceType.trim()],
+    queryFn: () => client.modelAudit(modelId, action, resourceType),
   });
   return (
     <div className="page">
-      <div className="row" style={{ marginBottom: 12 }}>
+      <div className="row" style={{ marginBottom: 12, gap: 8 }}>
         <input
           className="search"
           style={{ maxWidth: 280 }}
@@ -3005,6 +3006,14 @@ function Audit({ modelId }: { modelId: string }) {
           onChange={(e) => setAction(e.target.value)}
           placeholder="Action"
           aria-label="Audit action filter"
+        />
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={resourceType}
+          onChange={(e) => setResourceType(e.target.value)}
+          placeholder="Resource type"
+          aria-label="Audit resource type filter"
         />
       </div>
       {q.isError && (
@@ -3583,6 +3592,8 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
 function EvidencePanel({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const [kind, setKind] = useState<"note" | "url" | "file">("note");
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
@@ -3592,6 +3603,10 @@ function EvidencePanel({ modelId }: { modelId: string }) {
   const [relatedId, setRelatedId] = useState("");
   const [filter, setFilter] = useState("");
   const evidence = useQuery({ queryKey: ["evidence", modelId], queryFn: () => client.evidence(modelId) });
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById(`evidence-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, evidence.data]);
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
   const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
   const create = useMutation({
@@ -3817,6 +3832,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                 </tr>
               ) : (
                 visible.map((row) => {
+                  const rowId = String(row.id);
                   const kindLabel = String(row.kind ?? "");
                   const content =
                     kindLabel === "url"
@@ -3833,7 +3849,12 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                           )
                         : evidenceText(String(row.body ?? ""));
                   return (
-                    <tr key={String(row.id)}>
+                    <tr
+                      key={rowId}
+                      id={`evidence-${rowId}`}
+                      data-selected={selectedId === rowId ? "true" : undefined}
+                      onClick={() => setSelectedId(rowId)}
+                    >
                       <td>{String(row.title)}</td>
                       <td>
                         <span className="chip">{prettyStatus(kindLabel)}</span>

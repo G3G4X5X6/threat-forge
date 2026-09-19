@@ -486,10 +486,12 @@ export const client = {
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
   audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
-  modelAudit: (modelId: string, action?: string) => {
+  modelAudit: (modelId: string, action?: string, resourceType?: string) => {
     const params = new URLSearchParams();
-    const trimmed = action?.trim();
-    if (trimmed) params.set("action", trimmed);
+    const trimmedAction = action?.trim();
+    if (trimmedAction) params.set("action", trimmedAction);
+    const trimmedResource = resourceType?.trim();
+    if (trimmedResource) params.set("resource_type", trimmedResource);
     const query = params.toString();
     return api<Array<Record<string, unknown>>>(
       `/threat-models/${modelId}/audit${query ? `?${query}` : ""}`,

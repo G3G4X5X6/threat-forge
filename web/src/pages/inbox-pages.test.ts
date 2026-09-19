@@ -70,7 +70,15 @@ describe("Workspace model audit", () => {
   it("lists audit events for the open model", () => {
     expect(workspace).toContain("modelAudit");
     expect(workspace).toContain("Audit action filter");
+    expect(workspace).toContain("Audit resource type filter");
     expect(workspace).toContain("No audit events for this threat model yet.");
+  });
+});
+
+describe("Workspace evidence selection", () => {
+  it("highlights evidence selected from the query string", () => {
+    expect(workspace).toContain("id={`evidence-${rowId}`}");
+    expect(workspace).toContain("data-selected");
   });
 });
 

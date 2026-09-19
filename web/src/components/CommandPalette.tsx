@@ -106,7 +106,8 @@ export default function CommandPalette() {
               kind === "scenario" ||
               kind === "remediation" ||
               kind === "asset" ||
-              kind === "data") &&
+              kind === "data" ||
+              kind === "evidence") &&
             hitModelId
           ) {
             setSelectedId(id);

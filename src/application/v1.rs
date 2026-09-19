@@ -2202,6 +2202,43 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         });
     }
 
+    let mut evidence_sql = String::from(
+        "SELECT id, title, model_id, kind FROM evidence
+         WHERE organization_id=?
+           AND (lower(title) LIKE ?
+                OR lower(COALESCE(body,'')) LIKE ?
+                OR lower(COALESCE(url,'')) LIKE ?)",
+    );
+    if scope_models {
+        evidence_sql.push_str(" AND ");
+        evidence_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    evidence_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let mut evidence_query =
+        sqlx::query_as::<_, (String, String, String, String)>(&evidence_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(&pattern);
+    if scope_models {
+        evidence_query = evidence_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let evidence_rows = evidence_query.fetch_all(pool).await?;
+    for (id, title, model_id, kind) in evidence_rows {
+        hits.push(SearchHit {
+            kind: "evidence".into(),
+            id: id.clone(),
+            title,
+            subtitle: Some(kind),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=evidence&selected={id}"),
+        });
+    }
+
     let library: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT library_id, name, severity FROM threat_library_items
          WHERE (organization_id IS NULL OR organization_id=?)

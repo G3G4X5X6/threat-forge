@@ -10214,3 +10214,46 @@ async fn search_opens_scenarios_remediation_and_inventory() {
         "{found}"
     );
 }
+
+#[tokio::test]
+async fn search_opens_matching_evidence() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search evidence").await;
+    let (status, evidence) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Packet capture of spoofed login",
+                "body": "{\"text\":\"Observed replayed session cookie on the edge\"}"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{evidence}");
+    let evidence_id = evidence["id"].as_str().unwrap();
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=packet%20capture",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "evidence"
+                && hit["id"] == evidence_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=evidence&selected={evidence_id}"))
+        }),
+        "{found}"
+    );
+}
