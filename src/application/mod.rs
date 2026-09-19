@@ -9,10 +9,10 @@ use crate::auth::{generate_session_token, hash_password, hash_token, verify_pass
 use crate::canonical::{ArchitectureDiff, CanonicalModel};
 use crate::domain::{
     AnalysisPolicy, AnalysisResult, AnalysisRun, Architecture, ArchitectureElement, Asset,
-    AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation, DataFlow,
-    DataObject, Evidence, Finding, ModelComment, ModelReference, Permission, Project,
-    RemediationTask, Report, Risk, RiskTreatment, RuleException, TenantCtx, Threat,
-    ThreatCandidate, ThreatModel, ThreatScenario, TrustBoundary, ValidationIssue,
+    AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
+    ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
+    Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RuleException, TenantCtx,
+    Threat, ThreatCandidate, ThreatModel, ThreatScenario, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -4350,6 +4350,22 @@ pub async fn list_risk_treatments(
     .await?)
 }
 
+pub async fn list_control_verifications(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<Vec<ControlVerification>> {
+    let control = get_control(pool, ctx, id).await?;
+    let _ = get_model(pool, ctx, &control.model_id).await?;
+    Ok(sqlx::query_as::<_, ControlVerification>(
+        "SELECT * FROM verifications WHERE implementation_id=? AND organization_id=? ORDER BY created_at ASC",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
 pub async fn list_controls(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -5698,6 +5714,7 @@ pub async fn generate_report(
             &candidates,
             &evidence,
             &findings,
+            &remediations,
             analysis_id,
             rule_pack_version,
             format,
@@ -5761,12 +5778,15 @@ pub async fn generate_report(
 }
 
 pub async fn get_report(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Report> {
-    sqlx::query_as::<_, Report>("SELECT * FROM reports WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?
-        .ok_or_else(|| AppError::NotFound("report".into()))
+    let report =
+        sqlx::query_as::<_, Report>("SELECT * FROM reports WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("report".into()))?;
+    let _ = get_model(pool, ctx, &report.model_id).await?;
+    Ok(report)
 }
 
 pub async fn export_model(
@@ -7972,6 +7992,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &rows.candidates,
             &rows.evidence,
             &rows.findings,
+            &rows.remediations,
             None,
             "n/a",
             report_engine::ReportFormat::Markdown,

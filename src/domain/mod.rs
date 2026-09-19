@@ -414,6 +414,18 @@ pub struct RiskTreatment {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct ControlVerification {
+    pub id: String,
+    pub organization_id: String,
+    pub implementation_id: String,
+    pub result: String,
+    pub procedure: Option<String>,
+    pub notes: Option<String>,
+    pub actor_id: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct ControlImplementation {
     pub id: String,
     pub organization_id: String,

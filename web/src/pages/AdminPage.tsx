@@ -30,6 +30,7 @@ export default function AdminPage({ user }: { user: AuthUser }) {
         <ReportTemplatesPanel />
         <AttackCatalogPanel />
         <RetentionPanel />
+        <OrgAuditPanel user={user} />
       </div>
     </Shell>
   );
@@ -1227,6 +1228,82 @@ function RetentionPanel() {
           Run purge now
         </button>
       </div>
+    </section>
+  );
+}
+
+function OrgAuditPanel({ user }: { user: AuthUser }) {
+  const canRead = user.permissions.includes("audit.read");
+  const [action, setAction] = useState("");
+  const [resourceType, setResourceType] = useState("");
+  const q = useQuery({
+    queryKey: ["org-audit", action.trim(), resourceType.trim()],
+    queryFn: () => client.audit(action, resourceType),
+    enabled: canRead,
+  });
+  if (!canRead) {
+    return (
+      <section className="admin-block" id="organization-audit">
+        <h2 className="display" style={{ fontSize: 22 }}>
+          Organization audit
+        </h2>
+        <p className="kicker">Requires `audit.read` to list organization-wide events.</p>
+      </section>
+    );
+  }
+  return (
+    <section className="admin-block" id="organization-audit">
+      <h2 className="display" style={{ fontSize: 22 }}>
+        Organization audit
+      </h2>
+      <p className="kicker">
+        Tenant-scoped events across models. Exact action and resource type filters match the API.
+      </p>
+      <div className="row" style={{ marginBottom: 12, gap: 8 }}>
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={action}
+          onChange={(e) => setAction(e.target.value)}
+          placeholder="Action"
+          aria-label="Org audit action filter"
+        />
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={resourceType}
+          onChange={(e) => setResourceType(e.target.value)}
+          placeholder="Resource type"
+          aria-label="Org audit resource type filter"
+        />
+      </div>
+      {q.isError && (
+        <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />
+      )}
+      {q.isLoading && <div className="busy">Loading audit events…</div>}
+      {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
+        <div className="empty">No organization audit events match these filters.</div>
+      )}
+      <table className="table">
+        <thead>
+          <tr>
+            <th>Time</th>
+            <th>Action</th>
+            <th>Resource</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(q.data ?? []).map((e) => (
+            <tr key={String(e.id)}>
+              <td className="mono">{String(e.created_at)}</td>
+              <td>{String(e.action)}</td>
+              <td>
+                {String(e.resource_type)} {String(e.resource_id ?? "")}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </section>
   );
 }

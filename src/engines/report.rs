@@ -103,21 +103,7 @@ pub fn render_technical(
     references: &[ReportReference],
     comments: &[ReportComment],
 ) -> AppResult<String> {
-    let remediation_rows = if remediations.is_empty() {
-        item_list(
-            findings
-                .iter()
-                .map(|f| format!("[{}] Remediate {}", f.status, f.title)),
-            format,
-        )
-    } else {
-        item_list(
-            remediations
-                .iter()
-                .map(|t| format!("[{}] {}", t.status, t.title)),
-            format,
-        )
-    };
+    let remediation_rows = item_list(remediation_lines(remediations, findings), format);
     let template_name = "technical";
     let builtin = match format {
         ReportFormat::Markdown => TECHNICAL_MD,
@@ -181,9 +167,10 @@ pub fn render_executive(
     threats: &[Threat],
     risks: &[Risk],
     controls: &[ControlImplementation],
-    candidates: &[ThreatCandidate],
+    _candidates: &[ThreatCandidate],
     evidence: &[Evidence],
     findings: &[Finding],
+    remediations: &[RemediationTask],
     analysis_id: Option<&str>,
     rule_pack_version: &str,
     format: ReportFormat,
@@ -193,6 +180,19 @@ pub fn render_executive(
         .iter()
         .filter(|r| r.final_score >= 12 && r.status == "open")
         .count();
+    let open_high_findings = findings
+        .iter()
+        .filter(|finding| {
+            matches!(finding.severity.as_str(), "high" | "critical")
+                && matches!(finding.status.as_str(), "open" | "in_progress")
+        })
+        .count();
+    let posture = match (open_high > 0, open_high_findings > 0) {
+        (true, true) => "Elevated — high risks and findings remain open",
+        (true, false) => "Elevated — high risks remain open",
+        (false, true) => "Elevated — high findings remain open",
+        (false, false) => "Acceptable pending remaining treatments",
+    };
     let verified = controls
         .iter()
         .filter(|c| c.status == "verified" || c.status == "implemented")
@@ -218,8 +218,13 @@ pub fn render_executive(
         String::new()
     };
     tmpl.render(context! {
-        posture => if open_high == 0 { "Acceptable pending remaining treatments" } else { "Elevated — high risks remain open" },
-        risk_overview => format!("{} risks, {} open high/critical", risks.len(), open_high),
+        posture => posture,
+        risk_overview => format!(
+            "{} risks, {} open high/critical; {} open high findings",
+            risks.len(),
+            open_high,
+            open_high_findings
+        ),
         top_risks => item_list(risks.iter().take(5).map(|r| {
             match r.threat_id.as_deref().and_then(|id| evidence_for_threat(id, threats, evidence)) {
                 Some(text) => format!("{} (score {}) — {}", r.title, r.final_score, text),
@@ -228,7 +233,7 @@ pub fn render_executive(
         }), format),
         control_coverage => format!("{}/{} controls implemented or verified", verified, controls.len()),
         findings => item_list(finding_lines(findings), format),
-        remediation_summary => format!("{} formal threats, {} candidates awaiting review", threats.len(), candidates.iter().filter(|c| c.status == "candidate").count()),
+        remediation_summary => item_list(remediation_lines(remediations, findings), format),
         analysis_snapshot => format!(
             "Model `{}` / analysis {} / packs {}",
             model.name,
@@ -793,6 +798,36 @@ fn exception_lines(exceptions: &[ReportException]) -> impl Iterator<Item = Strin
     })
 }
 
+fn remediation_lines<'a>(
+    tasks: &'a [RemediationTask],
+    findings: &'a [Finding],
+) -> impl Iterator<Item = String> + 'a {
+    tasks.iter().map(|task| {
+        let finding = findings.iter().find(|row| row.id == task.finding_id);
+        let mut line = match finding {
+            Some(row) => format!("[{}] {} — finding {}", task.status, task.title, row.title),
+            None => format!("[{}] {} — finding missing", task.status, task.title),
+        };
+        if let Some(assignee) = task
+            .assignee
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            line.push_str(&format!(", assignee {assignee}"));
+        }
+        if let Some(due) = task
+            .due_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            line.push_str(&format!(", due {due}"));
+        }
+        line
+    })
+}
+
 fn finding_lines(findings: &[Finding]) -> impl Iterator<Item = String> + '_ {
     findings.iter().map(|finding| {
         format!(
@@ -1140,6 +1175,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
             None,
             "web@1.0.0+api@1.0.0",
             ReportFormat::Markdown,
@@ -1446,6 +1482,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
             None,
             "core@1.0.0",
             ReportFormat::Html,
@@ -1454,5 +1491,193 @@ boundaries:
         .unwrap();
         assert!(body.contains("<svg"), "{body}");
         assert!(body.contains("Architecture"), "{body}");
+    }
+
+    #[test]
+    fn reports_name_the_finding_behind_each_remediation_task() {
+        let mut task = remediation();
+        task.assignee = Some("secops".into());
+        task.due_at = Some("2026-10-01".into());
+        let technical = render_technical(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[finding()],
+            &[],
+            &[task.clone()],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            technical.contains(
+                "[open] Remediate Missing auth — finding Missing auth, assignee secops, due 2026-10-01"
+            ),
+            "{technical}"
+        );
+
+        let mut orphan = remediation();
+        orphan.finding_id = "gone".into();
+        orphan.title = "Close the dangling task".into();
+        let technical = render_technical(
+            &model(),
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[orphan.clone()],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            technical.contains("[open] Close the dangling task — finding missing"),
+            "{technical}"
+        );
+
+        let empty = render_technical(
+            &model(),
+            &[],
+            &[],
+            &[],
+            &[finding()],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        let remediation = empty.split("## Remediation").nth(1).unwrap_or("");
+        assert!(remediation.contains("_None_"), "{empty}");
+        assert!(!remediation.contains("Remediate Missing auth"), "{empty}");
+
+        let executive = render_executive(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[pending_candidate()],
+            &[],
+            &[finding()],
+            &[task],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+        )
+        .unwrap();
+        let section = executive.split("## Remediation").nth(1).unwrap_or("");
+        assert!(
+            section.contains(
+                "[open] Remediate Missing auth — finding Missing auth, assignee secops, due 2026-10-01"
+            ),
+            "{executive}"
+        );
+        assert!(!section.contains("formal threats"), "{executive}");
+        assert!(
+            !section.contains("candidates awaiting review"),
+            "{executive}"
+        );
+    }
+
+    #[test]
+    fn executive_posture_rises_for_open_high_findings() {
+        let mut low_risk = risk();
+        low_risk.final_score = 4;
+        low_risk.calculated_score = 4;
+        let elevated = render_executive(
+            &model(),
+            &[],
+            &[low_risk.clone()],
+            &[],
+            &[],
+            &[],
+            &[finding()],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+        )
+        .unwrap();
+        assert!(
+            elevated.contains("Elevated — high findings remain open"),
+            "{elevated}"
+        );
+        assert!(
+            !elevated.contains("Acceptable pending remaining treatments"),
+            "{elevated}"
+        );
+
+        let mut closed = finding();
+        closed.status = "resolved".into();
+        let settled = render_executive(
+            &model(),
+            &[],
+            &[low_risk],
+            &[],
+            &[],
+            &[],
+            &[closed],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+        )
+        .unwrap();
+        assert!(
+            settled.contains("Acceptable pending remaining treatments"),
+            "{settled}"
+        );
+
+        let both = render_executive(
+            &model(),
+            &[],
+            &[risk()],
+            &[],
+            &[],
+            &[],
+            &[finding()],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+        )
+        .unwrap();
+        assert!(
+            both.contains("Elevated — high risks and findings remain open"),
+            "{both}"
+        );
     }
 }

@@ -2157,6 +2157,26 @@ async fn risk_treatment_and_control_verification_accept_notes() {
     assert_eq!(status, StatusCode::OK, "{verified}");
     assert_eq!(verified["status"], "verified");
 
+    let (status, history) = app
+        .json(
+            "GET",
+            &format!("/api/v1/controls/{control_id}/verifications"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{history}");
+    let history = history.as_array().expect("verification history");
+    assert!(
+        history.len() >= 2,
+        "expected fail then pass rows, got {history:?}"
+    );
+    assert_eq!(history.last().unwrap()["result"], "pass");
+    assert_eq!(
+        history.last().unwrap()["notes"],
+        "Checked the linked config note"
+    );
+
     let (_, remediations) = app
         .json(
             "GET",
@@ -6366,6 +6386,10 @@ async fn control_status_and_many_to_many_threat_links() {
         spec_text.contains("/api/v1/controls/{id}/threats"),
         "{spec_text}"
     );
+    assert!(
+        spec_text.contains("/api/v1/controls/{id}/verifications"),
+        "{spec_text}"
+    );
 }
 
 #[tokio::test]
@@ -9515,7 +9539,9 @@ async fn revision_compare_includes_treatments_and_verifications() {
         .as_array()
         .expect("treatments added");
     assert!(
-        treatments.iter().any(|row| row["label"] == "Ticket SEC-42"),
+        treatments
+            .iter()
+            .any(|row| { row["label"] == "Ticket SEC-42" && row["open_id"] == risk_id }),
         "{diff}"
     );
     let verifications = diff["verifications"]["added"]
@@ -9524,7 +9550,7 @@ async fn revision_compare_includes_treatments_and_verifications() {
     assert!(
         verifications
             .iter()
-            .any(|row| row["label"] == "Auth still optional"),
+            .any(|row| { row["label"] == "Auth still optional" && row["open_id"] == control_id }),
         "{diff}"
     );
 }
@@ -10253,6 +10279,200 @@ async fn search_opens_matching_evidence() {
                     .as_str()
                     .unwrap()
                     .contains(&format!("tab=evidence&selected={evidence_id}"))
+        }),
+        "{found}"
+    );
+}
+
+#[tokio::test]
+async fn search_opens_matching_comment_and_reference() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search review").await;
+    let (status, comment) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/comments"),
+            Some(json!({"body": "Reviewer note about token replay"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{comment}");
+    let comment_id = comment["id"].as_str().unwrap();
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Residual vendor risk", "likelihood": 2, "impact": 2})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, reference) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/references"),
+            Some(json!({
+                "related_type": "risk",
+                "related_id": risk_id,
+                "title": "Vendor questionnaire packet",
+                "url": "https://example.com/vendor-questionnaire"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{reference}");
+    let reference_id = reference["id"].as_str().unwrap();
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=token%20replay", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "comment"
+                && hit["id"] == comment_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=activity&selected={comment_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=vendor%20questionnaire",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "reference"
+                && hit["id"] == reference_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=evidence&selected={reference_id}"))
+        }),
+        "{found}"
+    );
+}
+
+#[tokio::test]
+async fn stored_report_reopens_only_for_model_readers() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Report reopen").await;
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    let report_id = created["id"].as_str().unwrap();
+    let body = created["body"].as_str().unwrap().to_string();
+    assert!(body.contains("## Findings"), "{body}");
+
+    let (status, stored) = app
+        .json(
+            "GET",
+            &format!("/api/v1/reports/{report_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["body"].as_str().unwrap(), body);
+
+    let (status, role) = app
+        .json(
+            "POST",
+            "/api/v1/roles",
+            Some(json!({"name": "report-none", "permissions": []})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (status, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "report-none@example.com",
+                "password": "password123",
+                "display_name": "No report",
+                "role": "report-none"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{invited}");
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "report-none@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let narrow = login["token"].as_str().unwrap();
+    let (status, denied) = app
+        .json(
+            "GET",
+            &format!("/api/v1/reports/{report_id}"),
+            None,
+            Some(narrow),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+}
+
+#[tokio::test]
+async fn search_opens_matching_rule_exception() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search exception").await;
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "Trusted partner gateway may skip spoofing"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let exception_id = created["id"].as_str().unwrap();
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=trusted%20partner%20gateway",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "exception"
+                && hit["id"] == exception_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=candidates&selected={exception_id}"))
         }),
         "{found}"
     );

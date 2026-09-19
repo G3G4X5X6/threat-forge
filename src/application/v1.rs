@@ -2214,12 +2214,11 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         evidence_sql.push_str(&model_visibility_sql("model_id"));
     }
     evidence_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
-    let mut evidence_query =
-        sqlx::query_as::<_, (String, String, String, String)>(&evidence_sql)
-            .bind(&ctx.organization_id)
-            .bind(&pattern)
-            .bind(&pattern)
-            .bind(&pattern);
+    let mut evidence_query = sqlx::query_as::<_, (String, String, String, String)>(&evidence_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern)
+        .bind(&pattern);
     if scope_models {
         evidence_query = evidence_query
             .bind(&ctx.organization_id)
@@ -2236,6 +2235,103 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
             model_id: Some(model_id.clone()),
             project_id: None,
             href: format!("/models/{model_id}?tab=evidence&selected={id}"),
+        });
+    }
+
+    let mut comment_sql = String::from(
+        "SELECT id, body, model_id, related_type FROM model_comments
+         WHERE organization_id=? AND lower(body) LIKE ?",
+    );
+    if scope_models {
+        comment_sql.push_str(" AND ");
+        comment_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    comment_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let mut comment_query =
+        sqlx::query_as::<_, (String, String, String, Option<String>)>(&comment_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern);
+    if scope_models {
+        comment_query = comment_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let comments = comment_query.fetch_all(pool).await?;
+    for (id, body, model_id, related_type) in comments {
+        hits.push(SearchHit {
+            kind: "comment".into(),
+            id: id.clone(),
+            title: body,
+            subtitle: related_type,
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=activity&selected={id}"),
+        });
+    }
+
+    let mut reference_sql = String::from(
+        "SELECT id, COALESCE(title, url, ''), model_id, related_type FROM references_table
+         WHERE organization_id=? AND model_id IS NOT NULL
+           AND (lower(COALESCE(title,'')) LIKE ? OR lower(COALESCE(url,'')) LIKE ?)",
+    );
+    if scope_models {
+        reference_sql.push_str(" AND ");
+        reference_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    reference_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let mut reference_query = sqlx::query_as::<_, (String, String, String, String)>(&reference_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        reference_query = reference_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let references = reference_query.fetch_all(pool).await?;
+    for (id, title, model_id, related_type) in references {
+        hits.push(SearchHit {
+            kind: "reference".into(),
+            id: id.clone(),
+            title,
+            subtitle: Some(related_type),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=evidence&selected={id}"),
+        });
+    }
+
+    let mut exception_sql = String::from(
+        "SELECT id, rule_id, model_id, reason FROM rule_exceptions
+         WHERE organization_id=? AND (lower(rule_id) LIKE ? OR lower(reason) LIKE ?)",
+    );
+    if scope_models {
+        exception_sql.push_str(" AND ");
+        exception_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    exception_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let mut exception_query = sqlx::query_as::<_, (String, String, String, String)>(&exception_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        exception_query = exception_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let exceptions = exception_query.fetch_all(pool).await?;
+    for (id, rule_id, model_id, reason) in exceptions {
+        hits.push(SearchHit {
+            kind: "exception".into(),
+            id: id.clone(),
+            title: rule_id,
+            subtitle: Some(reason),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=candidates&selected={id}"),
         });
     }
 

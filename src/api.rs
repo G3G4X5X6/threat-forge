@@ -79,6 +79,7 @@ const SESSION_COOKIE: &str = "tm_session";
         delete_rule_exception,
         add_model_member,
         list_risk_treatments,
+        list_control_verifications,
         patch_control,
         list_control_threats,
         link_control_threat,
@@ -296,6 +297,10 @@ pub fn router(state: AppState) -> Router {
             axum::routing::patch(patch_risk_status),
         )
         .route("/risks/{id}/treatments", get(list_risk_treatments))
+        .route(
+            "/controls/{id}/verifications",
+            get(list_control_verifications),
+        )
         .route("/controls/{id}/verify", post(verify_control))
         .route("/controls/{id}", axum::routing::patch(patch_control))
         .route(
@@ -1447,6 +1452,17 @@ async fn list_risk_treatments(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::list_risk_treatments(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/controls/{id}/verifications")]
+async fn list_control_verifications(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_control_verifications(&state.pool, &ctx, &id).await?,
     )?))
 }
 

@@ -54,6 +54,8 @@ describe("Workspace references", () => {
     expect(workspace).toContain("Record reference");
     expect(workspace).toContain("Remove reference");
     expect(workspace).toContain("No external references on this model yet.");
+    expect(workspace).toContain("Reference related record");
+    expect(workspace).not.toContain("Reference record id");
   });
 });
 
@@ -79,6 +81,42 @@ describe("Workspace evidence selection", () => {
   it("highlights evidence selected from the query string", () => {
     expect(workspace).toContain("id={`evidence-${rowId}`}");
     expect(workspace).toContain("data-selected");
+  });
+
+  it("links evidence to every allowed related record type", () => {
+    expect(workspace).toContain('option value="scenario">Scenario</option>');
+    expect(workspace).toContain('option value="risk">Risk</option>');
+    expect(workspace).toContain('option value="finding">Finding</option>');
+    expect(workspace).toContain('option value="candidate">Candidate</option>');
+    expect(workspace).toContain('option value="remediation">Remediation</option>');
+    expect(workspace).toContain(
+      "Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, or remediation.",
+    );
+  });
+});
+
+describe("Workspace activity comments", () => {
+  it("can attach a comment to an existing model record", () => {
+    expect(workspace).toContain("Comment related type");
+    expect(workspace).toContain("related_type: relatedType || undefined");
+    expect(workspace).toContain("related_id: relatedId.trim() || undefined");
+  });
+});
+
+describe("Workspace stored reports", () => {
+  it("reopens a generated report from the history table", () => {
+    expect(workspace).toContain("storedReport");
+    expect(workspace).toContain("Open stored report");
+    expect(workspace).toContain("Download opened report");
+  });
+});
+
+describe("Workspace review record selection", () => {
+  it("highlights the comment and reference opened from search", () => {
+    expect(workspace).toContain("`comment-${id}`");
+    expect(workspace).toContain("id={`reference-${rowId}`}");
+    expect(workspace).toContain("id={`exception-${String(row.id)}`}");
+    expect(workspace).toContain("item.open_id");
   });
 });
 
@@ -180,6 +218,8 @@ describe("Workspace control implementations", () => {
     expect(workspace).toContain("Implementation guidance");
     expect(workspace).toContain("Verification procedure");
     expect(workspace).toContain("Evidence required");
+    expect(workspace).toContain("controlVerifications");
+    expect(workspace).toContain("Verification history");
   });
 });
 

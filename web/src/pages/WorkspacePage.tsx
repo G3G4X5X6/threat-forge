@@ -687,6 +687,7 @@ function ThreatOriginView({ origin }: { origin: ReturnType<typeof originForThrea
 function RuleExceptions({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
   const [ruleId, setRuleId] = useState("");
   const [reason, setReason] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
@@ -694,6 +695,10 @@ function RuleExceptions({ modelId }: { modelId: string }) {
     queryKey: ["rule-exceptions", modelId],
     queryFn: () => client.ruleExceptions(modelId),
   });
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById(`exception-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, q.data]);
   const create = useMutation({
     mutationFn: () =>
       client.createRuleException(modelId, {
@@ -761,7 +766,13 @@ function RuleExceptions({ modelId }: { modelId: string }) {
       {(q.data ?? []).length > 0 && (
         <ul className="stack" style={{ marginTop: 10 }}>
           {(q.data ?? []).map((row) => (
-            <li key={String(row.id)} className="row" style={{ justifyContent: "space-between" }}>
+            <li
+              key={String(row.id)}
+              id={`exception-${String(row.id)}`}
+              className="row"
+              data-selected={selectedId === String(row.id) ? "true" : undefined}
+              style={{ justifyContent: "space-between" }}
+            >
               <span>
                 <strong>{String(row.rule_id)}</strong>
                 {" — "}
@@ -2522,6 +2533,11 @@ function Controls({ modelId }: { modelId: string }) {
     queryFn: () => client.controlThreats(String(selected?.id)),
     enabled: Boolean(selected?.id),
   });
+  const verifications = useQuery({
+    queryKey: ["control-verifications", selected?.id],
+    queryFn: () => client.controlVerifications(String(selected?.id)),
+    enabled: Boolean(selected?.id),
+  });
   const evidence = useQuery({
     queryKey: ["evidence", modelId],
     queryFn: () => client.evidence(modelId),
@@ -2539,6 +2555,7 @@ function Controls({ modelId }: { modelId: string }) {
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
+      void qc.invalidateQueries({ queryKey: ["control-verifications", selected?.id] });
       setNotes("");
       toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
     },
@@ -2809,6 +2826,20 @@ function Controls({ modelId }: { modelId: string }) {
               >
                 Record verification
               </button>
+              {verifications.data && verifications.data.length > 0 ? (
+                <div className="stack" style={{ gap: 4 }}>
+                  <span className="kicker">Verification history</span>
+                  <ol className="kicker" style={{ margin: 0, paddingLeft: 18 }}>
+                    {verifications.data.map((row) => (
+                      <li key={String(row.id)}>
+                        {prettyStatus(String(row.result))}
+                        {row.notes ? ` — ${String(row.notes)}` : ""}
+                        {row.created_at ? ` · ${String(row.created_at)}` : ""}
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ) : null}
             </div>
           ) : null
         }
@@ -2821,11 +2852,13 @@ function Reports({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const [kind, setKind] = useState("technical");
   const [format, setFormat] = useState<"markdown" | "html">("markdown");
+  const [opened, setOpened] = useState<Record<string, string> | null>(null);
   const toast = useUi((s) => s.toast);
   const listed = useQuery({ queryKey: ["reports", modelId], queryFn: () => client.reports(modelId) });
   const report = useMutation({
     mutationFn: () => client.report(modelId, kind, format),
     onSuccess: (data) => {
+      setOpened(data);
       void qc.invalidateQueries({ queryKey: ["reports", modelId] });
       toast("Report generated");
       const body = String(data.body ?? "");
@@ -2834,9 +2867,24 @@ function Reports({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
-  const preview = report.data;
+  const reopen = useMutation({
+    mutationFn: (id: string) => client.storedReport(id),
+    onSuccess: (data) => setOpened(data),
+    onError: (err: Error) => toast(err.message),
+  });
+  const preview = opened;
   const previewFormat = String(preview?.format ?? format);
   const previewBody = String(preview?.body ?? "");
+  const previewKind = String(preview?.kind ?? kind);
+  const downloadOpened = () => {
+    if (!previewBody) return;
+    const ext = previewFormat === "html" ? "html" : "md";
+    downloadText(
+      `${previewKind}-report.${ext}`,
+      previewBody,
+      ext === "html" ? "text/html" : "text/markdown",
+    );
+  };
   return (
     <div className="page">
       <div className="row">
@@ -2856,6 +2904,11 @@ function Reports({ modelId }: { modelId: string }) {
         <button className="btn btn-primary" onClick={() => report.mutate()} disabled={report.isPending}>
           Generate report
         </button>
+        {previewBody ? (
+          <button className="btn" type="button" onClick={downloadOpened} aria-label="Download opened report">
+            Download opened report
+          </button>
+        ) : null}
       </div>
       {previewBody && previewFormat === "html" ? (
         <iframe className="report-frame" title="Generated report" sandbox="" srcDoc={previewBody} />
@@ -2868,6 +2921,7 @@ function Reports({ modelId }: { modelId: string }) {
               <th>Kind</th>
               <th>Format</th>
               <th>Created</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -2876,6 +2930,17 @@ function Reports({ modelId }: { modelId: string }) {
                 <td>{String(r.kind ?? r.id)}</td>
                 <td>{String(r.format ?? "markdown")}</td>
                 <td className="mono">{String(r.created_at ?? "")}</td>
+                <td>
+                  <button
+                    className="btn"
+                    type="button"
+                    aria-label={`Open stored report ${String(r.id)}`}
+                    disabled={reopen.isPending}
+                    onClick={() => reopen.mutate(String(r.id))}
+                  >
+                    Open
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -2891,15 +2956,101 @@ function Reports({ modelId }: { modelId: string }) {
 function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
   const [body, setBody] = useState("");
+  const [relatedType, setRelatedType] = useState("");
+  const [relatedId, setRelatedId] = useState("");
   const activity = useQuery({
     queryKey: ["activity", modelId],
     queryFn: () => client.activity(modelId),
   });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const scenarios = useQuery({
+    queryKey: ["scenarios", modelId],
+    queryFn: () => client.scenarios(modelId),
+  });
+  const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const findings = useQuery({
+    queryKey: ["findings", modelId],
+    queryFn: () => client.findings(modelId),
+  });
+  const candidates = useQuery({
+    queryKey: ["candidates", modelId],
+    queryFn: () => client.candidates(modelId),
+  });
+  const remediations = useQuery({
+    queryKey: ["remediation", modelId],
+    queryFn: () => client.remediation(modelId),
+  });
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById(`comment-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, activity.data]);
+  const relatedOptions = useMemo(() => {
+    if (relatedType === "threat") {
+      return (threats.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "scenario") {
+      return (scenarios.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "risk") {
+      return (risks.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "control") {
+      return (controls.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.control_id ?? row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "finding") {
+      return (findings.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "candidate") {
+      return (candidates.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "remediation") {
+      return (remediations.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    return [];
+  }, [
+    relatedType,
+    threats.data,
+    scenarios.data,
+    risks.data,
+    controls.data,
+    findings.data,
+    candidates.data,
+    remediations.data,
+  ]);
   const post = useMutation({
-    mutationFn: () => client.createComment(modelId, { body }),
+    mutationFn: () =>
+      client.createComment(modelId, {
+        body,
+        related_type: relatedType || undefined,
+        related_id: relatedId.trim() || undefined,
+      }),
     onSuccess: () => {
       setBody("");
+      setRelatedId("");
       void qc.invalidateQueries({ queryKey: ["activity", modelId] });
       void qc.invalidateQueries({ queryKey: ["comments", modelId] });
       toast("Comment posted");
@@ -2920,7 +3071,9 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
         Activity
       </h2>
       <p className="kicker">
-        Async comments and model-scoped audit events. This is not real-time collaborative editing.
+        Async comments and model-scoped audit events. This is not real-time collaborative editing. A
+        comment may point at a threat, scenario, risk, control, finding, candidate, or remediation
+        that already exists on the model.
       </p>
       <form
         className="stack"
@@ -2940,7 +3093,51 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
             required
           />
         </label>
-        <button className="btn btn-primary" type="submit" disabled={post.isPending || !body.trim()}>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end" }}>
+          <label className="field" style={{ minWidth: 140 }}>
+            <span>Related</span>
+            <select
+              value={relatedType}
+              onChange={(e) => {
+                setRelatedType(e.target.value);
+                setRelatedId("");
+              }}
+              aria-label="Comment related type"
+            >
+              <option value="">None</option>
+              <option value="threat">Threat</option>
+              <option value="scenario">Scenario</option>
+              <option value="risk">Risk</option>
+              <option value="control">Control</option>
+              <option value="finding">Finding</option>
+              <option value="candidate">Candidate</option>
+              <option value="remediation">Remediation</option>
+            </select>
+          </label>
+          {relatedType ? (
+            <label className="field" style={{ minWidth: 180 }}>
+              <span>Record</span>
+              <select
+                value={relatedId}
+                onChange={(e) => setRelatedId(e.target.value)}
+                aria-label="Comment related record"
+                required
+              >
+                <option value="">Select…</option>
+                {relatedOptions.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+        </div>
+        <button
+          className="btn btn-primary"
+          type="submit"
+          disabled={post.isPending || !body.trim() || (Boolean(relatedType) && !relatedId.trim())}
+        >
           Post comment
         </button>
       </form>
@@ -2964,7 +3161,13 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
               user.role === "owner" ||
               user.role === "admin");
           return (
-            <article key={`${kind}-${id}`} className="admin-block" style={{ padding: 12 }}>
+            <article
+              key={`${kind}-${id}`}
+              id={kind === "comment" ? `comment-${id}` : undefined}
+              className="admin-block"
+              data-selected={selectedId === id ? "true" : undefined}
+              style={{ padding: 12 }}
+            >
               <div className="row" style={{ justifyContent: "space-between" }}>
                 <div>
                   <span className="chip">{kind}</span>{" "}
@@ -2972,6 +3175,9 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
                   <div className="kicker">
                     {String(item.at)}
                     {item.actor ? ` · ${String(item.actor)}` : ""}
+                    {kind === "comment" && item.resource_type
+                      ? ` · ${String(item.resource_type)} ${String(item.resource_id ?? "")}`
+                      : ""}
                   </div>
                 </div>
                 {canDelete && (
@@ -3308,12 +3514,13 @@ function Revisions({ modelId }: { modelId: string }) {
   };
   const section = (
     title: string,
-    data: { added: Array<{ id: string; label: string }>; removed: Array<{ id: string; label: string }>; changed: Array<{ id: string; label: string; fields: string[] }> } | undefined,
+    data: { added: Array<{ id: string; label: string; open_id?: string }>; removed: Array<{ id: string; label: string; open_id?: string }>; changed: Array<{ id: string; label: string; fields: string[]; open_id?: string }> } | undefined,
     onOpen?: (id: string) => void,
   ) => {
     if (!data) return null;
     const empty = data.added.length === 0 && data.removed.length === 0 && data.changed.length === 0;
     const open = onOpen ?? focusOnCanvas;
+    const targetOf = (item: { id: string; open_id?: string }) => item.open_id || item.id;
     return (
       <div className="stack" style={{ gap: 8 }}>
         <h3 style={{ margin: 0, fontSize: 14 }}>{title}</h3>
@@ -3338,7 +3545,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                    <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
                   </td>
@@ -3350,7 +3557,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                    <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
                   </td>
@@ -3362,7 +3569,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>{item.label}</td>
                   <td>{item.fields.join(", ")}</td>
                   <td>
-                    <button className="btn" type="button" onClick={() => open(item.id)}>
+                    <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
                   </td>
@@ -3475,6 +3682,7 @@ function Revisions({ modelId }: { modelId: string }) {
 function ReferencesPanel({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
   const [relatedType, setRelatedType] = useState("threat");
   const [relatedId, setRelatedId] = useState("");
   const [title, setTitle] = useState("");
@@ -3483,6 +3691,83 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
     queryKey: ["references", modelId],
     queryFn: () => client.references(modelId),
   });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const scenarios = useQuery({
+    queryKey: ["scenarios", modelId],
+    queryFn: () => client.scenarios(modelId),
+  });
+  const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const findings = useQuery({
+    queryKey: ["findings", modelId],
+    queryFn: () => client.findings(modelId),
+  });
+  const candidates = useQuery({
+    queryKey: ["candidates", modelId],
+    queryFn: () => client.candidates(modelId),
+  });
+  const remediations = useQuery({
+    queryKey: ["remediation", modelId],
+    queryFn: () => client.remediation(modelId),
+  });
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById(`reference-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, references.data]);
+  const relatedOptions = useMemo(() => {
+    if (relatedType === "threat") {
+      return (threats.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "scenario") {
+      return (scenarios.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "risk") {
+      return (risks.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "control") {
+      return (controls.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.control_id ?? row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "finding") {
+      return (findings.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "candidate") {
+      return (candidates.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "remediation") {
+      return (remediations.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    return [];
+  }, [
+    relatedType,
+    threats.data,
+    scenarios.data,
+    risks.data,
+    controls.data,
+    findings.data,
+    candidates.data,
+    remediations.data,
+  ]);
   const create = useMutation({
     mutationFn: () =>
       client.createReference(modelId, {
@@ -3520,7 +3805,10 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
           <span>Record</span>
           <select
             value={relatedType}
-            onChange={(e) => setRelatedType(e.target.value)}
+            onChange={(e) => {
+              setRelatedType(e.target.value);
+              setRelatedId("");
+            }}
             aria-label="Reference record type"
           >
             <option value="threat">Threat</option>
@@ -3532,14 +3820,20 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             <option value="remediation">Remediation</option>
           </select>
         </label>
-        <label className="field" style={{ flex: "1 1 160px", minWidth: 140 }}>
-          <span>Record id</span>
-          <input
-            className="search"
+        <label className="field" style={{ minWidth: 180 }}>
+          <span>Record</span>
+          <select
             value={relatedId}
             onChange={(e) => setRelatedId(e.target.value)}
-            aria-label="Reference record id"
-          />
+            aria-label="Reference related record"
+          >
+            <option value="">Select…</option>
+            {relatedOptions.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
         </label>
         <label className="field" style={{ flex: "1 1 160px", minWidth: 140 }}>
           <span>Title</span>
@@ -3574,16 +3868,23 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
         <div className="empty">No external references on this model yet.</div>
       )}
       <ul>
-        {rows.map((row) => (
-          <li key={String(row.id)}>
+        {rows.map((row) => {
+          const rowId = String(row.id);
+          return (
+          <li
+            key={rowId}
+            id={`reference-${rowId}`}
+            data-selected={selectedId === rowId ? "true" : undefined}
+          >
             <a href={String(row.url ?? "")}>{String(row.title ?? row.url)}</a>
             {" · "}
             {String(row.related_type)} {String(row.related_id)}
-            <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
+            <button className="btn" type="button" onClick={() => remove.mutate(rowId)}>
               Remove reference
             </button>
           </li>
-        ))}
+          );
+        })}
       </ul>
     </div>
   );
@@ -3608,7 +3909,24 @@ function EvidencePanel({ modelId }: { modelId: string }) {
     document.getElementById(`evidence-${selectedId}`)?.scrollIntoView({ block: "nearest" });
   }, [selectedId, evidence.data]);
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const scenarios = useQuery({
+    queryKey: ["scenarios", modelId],
+    queryFn: () => client.scenarios(modelId),
+  });
+  const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
   const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const findings = useQuery({
+    queryKey: ["findings", modelId],
+    queryFn: () => client.findings(modelId),
+  });
+  const candidates = useQuery({
+    queryKey: ["candidates", modelId],
+    queryFn: () => client.candidates(modelId),
+  });
+  const remediations = useQuery({
+    queryKey: ["remediation", modelId],
+    queryFn: () => client.remediation(modelId),
+  });
   const create = useMutation({
     mutationFn: () => {
       const related_type = relatedType || undefined;
@@ -3665,14 +3983,53 @@ function EvidencePanel({ modelId }: { modelId: string }) {
         label: String(row.title ?? row.id),
       }));
     }
+    if (relatedType === "scenario") {
+      return (scenarios.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "risk") {
+      return (risks.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
     if (relatedType === "control") {
       return (controls.data ?? []).map((row) => ({
         id: String(row.id),
         label: String(row.control_id ?? row.title ?? row.id),
       }));
     }
+    if (relatedType === "finding") {
+      return (findings.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "candidate") {
+      return (candidates.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
+    if (relatedType === "remediation") {
+      return (remediations.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String(row.title ?? row.id),
+      }));
+    }
     return [];
-  }, [relatedType, threats.data, controls.data]);
+  }, [
+    relatedType,
+    threats.data,
+    scenarios.data,
+    risks.data,
+    controls.data,
+    findings.data,
+    candidates.data,
+    remediations.data,
+  ]);
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return (evidence.data ?? []).filter((row) => {
@@ -3689,7 +4046,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
         Evidence
       </h2>
       <p className="kicker">
-        Cite notes, URLs, or uploaded files against threats or controls. Do not invent evidence.
+        Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, or remediation. Do not invent evidence.
       </p>
       <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
         <label className="field" style={{ minWidth: 140 }}>
@@ -3760,7 +4117,12 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           >
             <option value="">None</option>
             <option value="threat">Threat</option>
+            <option value="scenario">Scenario</option>
+            <option value="risk">Risk</option>
             <option value="control">Control</option>
+            <option value="finding">Finding</option>
+            <option value="candidate">Candidate</option>
+            <option value="remediation">Remediation</option>
           </select>
         </label>
         {relatedType ? (

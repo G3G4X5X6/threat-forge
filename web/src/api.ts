@@ -401,6 +401,8 @@ export const client = {
   patchRiskStatus: (id: string, body: { status: string; notes?: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/status`, { method: "PATCH", body: JSON.stringify(body) }),
   riskTreatments: (id: string) => api<Array<Record<string, unknown>>>(`/risks/${id}/treatments`),
+  controlVerifications: (id: string) =>
+    api<Array<Record<string, unknown>>>(`/controls/${id}/verifications`),
   verifyControl: (id: string, body: { result: string; notes?: string }) =>
     api<Record<string, unknown>>(`/controls/${id}/verify`, { method: "POST", body: JSON.stringify(body) }),
   patchControl: (id: string, body: { status?: string; owner?: string; notes?: string }) =>
@@ -416,6 +418,7 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ kind, format }),
     }),
+  storedReport: (id: string) => api<Record<string, string>>(`/reports/${id}`),
   reportTemplates: () => api<Array<Record<string, unknown>>>("/report-templates"),
   upsertReportTemplate: (
     kind: string,
@@ -485,7 +488,15 @@ export const client = {
   },
   lock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/lock`, { method: "POST" }),
   unlock: (id: string) => api<Record<string, unknown>>(`/threat-models/${id}/unlock`, { method: "POST" }),
-  audit: () => api<Array<Record<string, unknown>>>("/audit-events"),
+  audit: (action?: string, resourceType?: string) => {
+    const params = new URLSearchParams();
+    const trimmedAction = action?.trim();
+    if (trimmedAction) params.set("action", trimmedAction);
+    const trimmedResource = resourceType?.trim();
+    if (trimmedResource) params.set("resource_type", trimmedResource);
+    const query = params.toString();
+    return api<Array<Record<string, unknown>>>(`/audit-events${query ? `?${query}` : ""}`);
+  },
   modelAudit: (modelId: string, action?: string, resourceType?: string) => {
     const params = new URLSearchParams();
     const trimmedAction = action?.trim();

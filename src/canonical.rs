@@ -808,6 +808,9 @@ pub struct EntityDiff {
 pub struct DiffEntry {
     pub id: String,
     pub label: String,
+    /// Parent record to open when this row is a treatment or verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -815,6 +818,8 @@ pub struct ChangedEntry {
     pub id: String,
     pub label: String,
     pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_id: Option<String>,
 }
 
 impl CanonicalModel {
@@ -1240,6 +1245,18 @@ fn boundary_fields(b: &CanonicalBoundary) -> Vec<(String, String)> {
     ]
 }
 
+fn parent_open_id(fields: &[(String, String)]) -> Option<String> {
+    for key in ["risk_id", "implementation_id"] {
+        if let Some((_, value)) = fields.iter().find(|(name, _)| name == key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn diff_entities<I, J>(from: I, to: J) -> EntityDiff
 where
     I: IntoIterator<Item = (String, String, Vec<(String, String)>)>,
@@ -1259,19 +1276,21 @@ where
     let mut removed = Vec::new();
     let mut changed = Vec::new();
 
-    for (id, (label, _)) in &to_map {
+    for (id, (label, fields)) in &to_map {
         if !from_map.contains_key(id) {
             added.push(DiffEntry {
                 id: id.clone(),
                 label: label.clone(),
+                open_id: parent_open_id(fields),
             });
         }
     }
-    for (id, (label, _)) in &from_map {
+    for (id, (label, fields)) in &from_map {
         if !to_map.contains_key(id) {
             removed.push(DiffEntry {
                 id: id.clone(),
                 label: label.clone(),
+                open_id: parent_open_id(fields),
             });
         }
     }
@@ -1303,6 +1322,7 @@ where
                         to_label.clone()
                     },
                     fields,
+                    open_id: parent_open_id(to_fields),
                 });
             }
         }
