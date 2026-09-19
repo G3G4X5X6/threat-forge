@@ -16,6 +16,32 @@ The MVP binary covers the closed loop:
 6. Technical and executive Markdown reports
 7. CLI `server`, `migrate`, `validate`, `analyze`, `rule test|simulate`, `backup`/`restore`
 8. REST `/api/v1`, OpenAPI at `/api/v1/openapi.json`, job SSE
+9. Optional TOTP second factor with single-use recovery codes
+
+## Two-factor authentication
+Set `THREAT_MODEL_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
+
+```bash
+export THREAT_MODEL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+```
+
+Without it the product runs normally, but enrolment is refused rather than storing a plaintext
+secret. The account menu has a Two-factor authentication panel; sign-in asks for a code or a
+recovery code once a factor is confirmed.
+
+## Docker
+```bash
+openssl rand -base64 32   # put this in THREAT_MODEL_ENCRYPTION_KEY
+docker compose up --build # http://127.0.0.1:8080
+```
+
+The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_MODEL_HOME` on a
+named volume. No external database or middleware is required.
+
+To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
+requires it to migrate, answer `/api/v1/health`, serve the embedded UI, and report a non-root uid.
+`python3 scripts/check_docker_context.py` checks offline that `.dockerignore` still keeps everything
+the compile-time `include_str!` and rust-embed reads need.
 
 ## Runtime
 A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent SQLite-backed jobs.
@@ -54,7 +80,9 @@ cd web && npm run lint && npm run typecheck && npm test && npm run build
 Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + SSE.
 
 ## Repository layout
-- `docs/`: compressed engineering specification.
+- `docs/`: the engineering specification, one document per topic.
+- `THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
+- `scripts/`: repository tooling.
 - `schemas/`: canonical JSON Schema and API/domain schemas.
 - `rules/`: YAML rule packs (built-in expression DSL) and tests.
 - `templates/`: report and model templates.

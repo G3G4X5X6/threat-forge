@@ -1,0 +1,20 @@
+id: web.debug-errors-exposed
+version: 1.0.0
+name: Debug Error Detail on Internet-Exposed Application
+scope:
+  primary: application
+match:
+  element_types: [application, process, service, api_endpoint]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.debug_errors == true
+threat:
+  library_id: debug-errors-exposed
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed and returns debug error detail."
+recommendations:
+  - control_id: suppress-debug-errors
+tags: [web, owasp-api8, disclosure]

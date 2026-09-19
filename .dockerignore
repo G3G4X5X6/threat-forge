@@ -1,0 +1,24 @@
+.git
+.github
+.idea
+.vscode
+.DS_Store
+
+# Cargo build output and incremental state
+target
+
+# Frontend dependencies and the bundle (the web stage produces web/dist)
+node_modules
+**/node_modules
+web/dist
+web/dist-ssr
+
+# Local runtime state and data
+.threat-model-home
+.worktrees
+.superpowers
+docs/superpowers
+*.db
+*.db-shm
+*.db-wal
+*.sha256

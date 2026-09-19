@@ -1,0 +1,20 @@
+id: api.deprecated-version-exposed
+version: 1.0.0
+name: Deprecated API Version Still Internet Exposed
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.deprecated == true
+threat:
+  library_id: deprecated-version-exposed
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is a deprecated version that is still internet exposed."
+recommendations:
+  - control_id: retire-deprecated-version
+tags: [api, owasp-api9, inventory]

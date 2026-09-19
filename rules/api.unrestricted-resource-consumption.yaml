@@ -1,0 +1,20 @@
+id: api.unrestricted-resource-consumption
+version: 1.0.0
+name: Unrestricted Resource Consumption on Internet-Exposed API
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.request_size_limit == false
+threat:
+  library_id: unrestricted-resource-consumption
+  severity: medium
+  stride: denial-of-service
+evidence:
+  template: "{{element.name}} is internet exposed without a recorded request size limit."
+recommendations:
+  - control_id: request-size-limit
+tags: [api, owasp-api4, dos]

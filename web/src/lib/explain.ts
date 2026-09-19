@@ -125,6 +125,7 @@ export function recommendationLines(raw: string): string[] {
 export type ThreatOrigin<T extends { id: string }> =
   | { kind: "candidate"; candidate: T }
   | { kind: "library"; libraryId: string | null }
+  | { kind: "manual" }
   | { kind: "missing" }
   | { kind: "none" };
 
@@ -145,6 +146,9 @@ export function originForThreat<T extends { id: string }>(
     const libraryId =
       typeof threat.library_id === "string" && threat.library_id.trim() ? threat.library_id.trim() : null;
     return { kind: "library", libraryId };
+  }
+  if (threat.generated_by === "manual") {
+    return { kind: "manual" };
   }
   return { kind: "none" };
 }

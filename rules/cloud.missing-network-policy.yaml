@@ -1,0 +1,19 @@
+id: cloud.missing-network-policy
+version: 1.0.0
+name: Workload Without a Network Policy
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.network_policy == false
+threat:
+  library_id: missing-network-policy
+  severity: medium
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} does not record a network policy restricting reachable peers."
+recommendations:
+  - control_id: network-policy
+tags: [cloud, container, segmentation, lateral-movement]

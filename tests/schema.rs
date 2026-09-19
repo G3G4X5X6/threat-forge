@@ -1,0 +1,118 @@
+//! Database integrity checks that do not need the HTTP surface.
+
+use tempfile::TempDir;
+use threat_modeling::db;
+
+async fn fresh_pool() -> (TempDir, sqlx::SqlitePool) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::open_path(&dir.path().join("schema.db")).await.unwrap();
+    (dir, pool)
+}
+
+async fn table_exists(pool: &sqlx::SqlitePool, table: &str) -> bool {
+    let count: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?")
+            .bind(table)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    count > 0
+}
+
+/// `relationships` and `integrations` were created in 0001, never populated, and are dropped by
+/// 0017. This fails if a migration or seed reintroduces them without the code that would use them.
+#[tokio::test]
+async fn migrations_do_not_carry_dead_tables() {
+    let (_dir, pool) = fresh_pool().await;
+    for table in ["relationships", "integrations"] {
+        assert!(
+            !table_exists(&pool, table).await,
+            "`{table}` is dead schema and should not exist"
+        );
+    }
+}
+
+#[tokio::test]
+async fn fresh_schema_applies_cleanly() {
+    let (_dir, pool) = fresh_pool().await;
+
+    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(integrity, "ok");
+
+    let violations = sqlx::query("PRAGMA foreign_key_check")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert!(
+        violations.is_empty(),
+        "seeded data violates a foreign key: {} row(s)",
+        violations.len()
+    );
+}
+
+/// The tables the application reads and writes must all exist after migrating, so a renamed or
+/// dropped table is caught here rather than at the first request that touches it.
+#[tokio::test]
+async fn core_tables_exist_after_migrating() {
+    let (_dir, pool) = fresh_pool().await;
+    let expected = [
+        "organizations",
+        "users",
+        "sessions",
+        "api_tokens",
+        "projects",
+        "threat_models",
+        "threat_model_members",
+        "model_revisions",
+        "model_snapshots",
+        "architecture_elements",
+        "data_flows",
+        "trust_boundaries",
+        "boundary_memberships",
+        "assets",
+        "data_objects",
+        "threat_candidates",
+        "threats",
+        "threat_scenarios",
+        "risks",
+        "risk_treatments",
+        "controls",
+        "control_implementations",
+        "threat_controls",
+        "verifications",
+        "evidence",
+        "findings",
+        "remediation_tasks",
+        "references_table",
+        "taxonomy_items",
+        "attack_catalog",
+        "threat_library_items",
+        "rule_packs",
+        "rule_versions",
+        "analysis_runs",
+        "analysis_results",
+        "rule_exceptions",
+        "jobs",
+        "audit_events",
+        "import_drafts",
+        "storage_objects",
+        "model_comments",
+        "user_mfa",
+        "user_mfa_recovery_codes",
+        "mfa_challenges",
+    ];
+
+    let mut missing = Vec::new();
+    for table in expected {
+        if !table_exists(&pool, table).await {
+            missing.push(table);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "missing tables after migrating: {missing:?}"
+    );
+}

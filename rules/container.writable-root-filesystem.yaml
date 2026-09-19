@@ -1,0 +1,19 @@
+id: container.writable-root-filesystem
+version: 1.0.0
+name: Writable Container Root Filesystem
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.readonly_rootfs == false
+threat:
+  library_id: writable-root-filesystem
+  severity: medium
+  stride: tampering
+evidence:
+  template: "{{element.name}} does not record a read-only root filesystem."
+recommendations:
+  - control_id: readonly-root-filesystem
+tags: [container, hardening, tampering]

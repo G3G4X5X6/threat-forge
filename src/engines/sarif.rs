@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 pub const MAX_RESULTS: usize = 500;
@@ -225,6 +225,171 @@ fn file_stem_hint(uri: &str) -> Option<String> {
     }
 }
 
+/// SARIF version emitted by [`render_sarif`]. [`parse_sarif`] accepts any 2.1.x.
+pub const SCHEMA_VERSION: &str = "2.1.0";
+const SCHEMA_URI: &str =
+    "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
+const TOOL_NAME: &str = "Threat Forge";
+
+/// A finding flattened together with the SARIF provenance the importer stored in its evidence.
+#[derive(Debug, Clone, Default)]
+pub struct SarifExportFinding {
+    pub title: String,
+    pub severity: String,
+    pub status: String,
+    pub source: String,
+    pub fingerprint: Option<String>,
+    pub rule_id: Option<String>,
+    pub message: Option<String>,
+    pub tool: Option<String>,
+    pub uri: Option<String>,
+    pub start_line: Option<i64>,
+    pub location_hint: Option<String>,
+    pub element_name: Option<String>,
+}
+
+/// A finding in a terminal state is omitted so a code-scanning client closes the alert it opened
+/// for it earlier. `accepted_risk` is a deliberate decision rather than a fixed issue, so it stays
+/// visible but is downgraded instead of disappearing.
+pub fn exports_status(status: &str) -> bool {
+    !matches!(status.trim(), "resolved" | "closed")
+}
+
+/// SARIF level for a finding. Accepted risk never fails a build.
+pub fn export_level(severity: &str, status: &str) -> &'static str {
+    if status.trim() == "accepted_risk" {
+        return "note";
+    }
+    match severity.trim().to_ascii_lowercase().as_str() {
+        "critical" | "high" => "error",
+        "low" | "info" => "note",
+        _ => "warning",
+    }
+}
+
+/// Render findings as a SARIF 2.1.0 log.
+///
+/// The emitted `ruleId`, `message.text`, `uri` and `startLine` are the values the importer hashed
+/// into `findings.fingerprint`, so re-importing this document matches the existing rows instead of
+/// duplicating them.
+pub fn render_sarif(findings: &[SarifExportFinding], tool_version: &str) -> Value {
+    let mut rules: Vec<Value> = Vec::new();
+    let mut rule_index: Vec<(String, usize)> = Vec::new();
+    let mut results: Vec<Value> = Vec::new();
+
+    for finding in findings.iter().filter(|row| exports_status(&row.status)) {
+        let rule_id = finding
+            .rule_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| {
+                if finding.source.trim().is_empty() {
+                    "threat-forge"
+                } else {
+                    finding.source.as_str()
+                }
+            })
+            .to_string();
+        let message = finding
+            .message
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(finding.title.as_str())
+            .to_string();
+        let level = export_level(&finding.severity, &finding.status);
+
+        let index = match rule_index.iter().find(|(id, _)| id == &rule_id) {
+            Some((_, index)) => *index,
+            None => {
+                let index = rules.len();
+                rules.push(json!({
+                    "id": rule_id.clone(),
+                    "name": rule_id.clone(),
+                    "shortDescription": { "text": finding.title },
+                    "defaultConfiguration": { "level": level },
+                    "properties": {
+                        "severity": finding.severity,
+                        "tool": finding.tool,
+                    },
+                }));
+                rule_index.push((rule_id.clone(), index));
+                index
+            }
+        };
+
+        let fingerprint = finding
+            .fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                fingerprint(
+                    &rule_id,
+                    finding.uri.as_deref(),
+                    finding.start_line,
+                    &message,
+                )
+            });
+
+        let mut result = json!({
+            "ruleId": rule_id,
+            "ruleIndex": index,
+            "level": level,
+            "message": { "text": message },
+            "partialFingerprints": { "threatForgeFinding/v1": fingerprint },
+            "properties": {
+                "status": finding.status,
+                "severity": finding.severity,
+                "source": finding.source,
+            },
+        });
+        if let Some(element) = non_empty(finding.element_name.as_deref()) {
+            result["properties"]["elementName"] = json!(element);
+        }
+        if let Some(tool) = non_empty(finding.tool.as_deref()) {
+            result["properties"]["importedTool"] = json!(tool);
+        }
+        if finding.uri.is_some() || finding.start_line.is_some() || finding.location_hint.is_some()
+        {
+            let mut physical = json!({});
+            if let Some(uri) = non_empty(finding.uri.as_deref()) {
+                physical["artifactLocation"] = json!({ "uri": uri });
+            }
+            if let Some(line) = finding.start_line {
+                physical["region"] = json!({ "startLine": line });
+            }
+            let mut location = json!({ "physicalLocation": physical });
+            if let Some(hint) = non_empty(finding.location_hint.as_deref()) {
+                location["logicalLocations"] = json!([{ "fullyQualifiedName": hint }]);
+            }
+            result["locations"] = json!([location]);
+        }
+        results.push(result);
+    }
+
+    json!({
+        "$schema": SCHEMA_URI,
+        "version": SCHEMA_VERSION,
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": TOOL_NAME,
+                    "version": tool_version,
+                    "rules": rules,
+                }
+            },
+            "results": results,
+        }]
+    })
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|text| !text.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +455,118 @@ mod tests {
             ("api".into(), "API Service".into()),
         ];
         assert_eq!(match_element(&elements, &hit), Some("api"));
+    }
+
+    #[test]
+    fn export_round_trips_so_a_reimport_dedupes() {
+        let hit = parse_sarif(MIN).unwrap().pop().unwrap();
+        let doc = render_sarif(
+            &[SarifExportFinding {
+                title: hit.title.clone(),
+                severity: hit.severity.clone(),
+                status: "open".into(),
+                source: "sarif".into(),
+                fingerprint: Some(hit.fingerprint.clone()),
+                rule_id: Some(hit.rule_id.clone()),
+                message: Some(hit.message.clone()),
+                tool: Some(hit.tool.clone()),
+                uri: hit.uri.clone(),
+                start_line: hit.start_line,
+                location_hint: hit.location_hint.clone(),
+                element_name: None,
+            }],
+            "1.0.0",
+        );
+        assert_eq!(doc["version"], SCHEMA_VERSION);
+
+        let reimported = parse_sarif(&doc.to_string()).unwrap();
+        assert_eq!(reimported.len(), 1);
+        // An identical fingerprint is what makes the importer skip the row instead of duplicating.
+        assert_eq!(reimported[0].fingerprint, hit.fingerprint);
+        assert_eq!(reimported[0].rule_id, hit.rule_id);
+        assert_eq!(reimported[0].severity, hit.severity);
+        assert_eq!(reimported[0].uri, hit.uri);
+        assert_eq!(reimported[0].start_line, hit.start_line);
+    }
+
+    #[test]
+    fn export_omits_terminal_findings_and_downgrades_accepted_risk() {
+        let base = SarifExportFinding {
+            title: "Exposed store".into(),
+            severity: "high".into(),
+            ..Default::default()
+        };
+        let rows = [
+            ("open", 0usize),
+            ("in_progress", 1),
+            ("accepted_risk", 2),
+            ("resolved", 3),
+            ("closed", 4),
+        ]
+        .into_iter()
+        .map(|(status, _)| SarifExportFinding {
+            status: status.into(),
+            ..base.clone()
+        })
+        .collect::<Vec<_>>();
+
+        let doc = render_sarif(&rows, "1.0.0");
+        let results = doc["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3, "{doc}");
+        assert_eq!(results[0]["level"], "error");
+        assert_eq!(results[1]["level"], "error");
+        assert_eq!(
+            results[2]["level"], "note",
+            "accepted risk is a decision, not a build failure"
+        );
+        assert!(!doc.to_string().contains("resolved"), "{doc}");
+    }
+
+    #[test]
+    fn export_shares_one_rule_entry_and_derives_missing_fingerprints() {
+        let rows = [
+            SarifExportFinding {
+                title: "first".into(),
+                severity: "high".into(),
+                status: "open".into(),
+                rule_id: Some("r1".into()),
+                ..Default::default()
+            },
+            SarifExportFinding {
+                title: "second".into(),
+                severity: "low".into(),
+                status: "open".into(),
+                rule_id: Some("r1".into()),
+                ..Default::default()
+            },
+        ];
+        let doc = render_sarif(&rows, "2.5.0");
+        assert_eq!(
+            doc["runs"][0]["tool"]["driver"]["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(doc["runs"][0]["tool"]["driver"]["version"], "2.5.0");
+        let results = doc["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results[1]["ruleIndex"], 0);
+        // Derived the same way the importer derives it, so a later round trip still dedupes.
+        assert_eq!(
+            results[1]["partialFingerprints"]["threatForgeFinding/v1"],
+            fingerprint("r1", None, None, "second")
+        );
+    }
+
+    #[test]
+    fn export_level_maps_severity_and_accepted_risk() {
+        assert_eq!(export_level("critical", "open"), "error");
+        assert_eq!(export_level("high", "open"), "error");
+        assert_eq!(export_level("medium", "open"), "warning");
+        assert_eq!(export_level("low", "open"), "note");
+        assert_eq!(export_level("high", "accepted_risk"), "note");
+        assert!(exports_status("open"));
+        assert!(!exports_status("resolved"));
+        assert!(!exports_status("closed"));
     }
 }

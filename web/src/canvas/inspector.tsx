@@ -376,7 +376,7 @@ function FlowEditor({
     setProps(flow.properties_json);
   }, [flow.id, flow.name, flow.protocol, flow.authentication_json, flow.encryption_json, flow.data_ids_json, flow.properties_json]);
   const commit = (
-    next: { name: string; protocol: string; authentication_json: string; encryption_json: string; data_ids_json?: string } = {
+    next: { name: string; protocol: string; authentication_json: string; encryption_json: string; data_ids_json?: string; properties_json?: string } = {
       name,
       protocol,
       authentication_json: auth,

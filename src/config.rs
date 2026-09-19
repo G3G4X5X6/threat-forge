@@ -7,6 +7,10 @@ pub struct AppConfig {
     pub database_url: String,
     pub dev: bool,
     pub session_ttl_hours: i64,
+    /// Base64-encoded 32-byte key used to encrypt TOTP shared secrets at rest. Read from the
+    /// environment only, never from the database or a checked-in file. When absent, MFA
+    /// enrolment is refused rather than storing a plaintext secret.
+    pub mfa_encryption_key: Option<String>,
 }
 
 impl AppConfig {
@@ -18,12 +22,17 @@ impl AppConfig {
         let bind = bind
             .or_else(|| std::env::var("THREAT_MODEL_BIND").ok())
             .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+        let mfa_encryption_key = std::env::var("THREAT_MODEL_ENCRYPTION_KEY")
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty());
         Self {
             bind,
             database_url: format!("sqlite://{}?mode=rwc", db_path.display()),
             data_dir,
             dev,
             session_ttl_hours: 12,
+            mfa_encryption_key,
         }
     }
 

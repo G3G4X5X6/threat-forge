@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  repo:
+    name: Generated files and packaging
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The compressed spec is a verbatim concatenation of AGENTS.md, README.md and docs/*.md.
+      # Editing a source document without regenerating it would leave the spec contradicting it.
+      - name: Check regenerated spec
+        run: python3 scripts/generate_spec.py --check
+
+      # A `.dockerignore` pattern that drops a path `include_str!` reads breaks only the image
+      # build, which a developer without Docker cannot reproduce. This catches it without Docker.
+      - name: Check Docker build context
+        run: python3 scripts/check_docker_context.py
+
+  backend:
+    name: Backend (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      # --no-fail-fast is required: the default stops at the first failing target, which
+      # previously hid the whole tests/v1.rs suite behind one failing tests/mvp.rs test.
+      - name: Test
+        run: cargo test --locked --no-fail-fast
+
+  frontend:
+    name: Frontend (lint, typecheck, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+  embedded-ui:
+    name: Single binary embeds the built UI
+    runs-on: ubuntu-latest
+    needs: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build frontend
+        working-directory: web
+        run: npm ci && npm run build
+
+      # build.rs only writes a placeholder when web/dist is missing, so this proves the
+      # real Vite bundle is embedded rather than the "Frontend is not built" fallback.
+      - name: Build release binary against the real bundle
+        run: cargo build --release --locked
+
+      - name: Fail if the placeholder was embedded
+        run: |
+          if grep -q "Frontend is not built" web/dist/index.html; then
+            echo "web/dist/index.html is the build.rs placeholder" >&2
+            exit 1
+          fi
+
+  image:
+    name: Container image builds and runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        run: docker build --tag threat-forge:ci .
+
+      # The image's own defaults are what a deployment gets, so exercise those: the binary must
+      # migrate and serve from `THREAT_MODEL_HOME=/data` without any extra volume wiring.
+      - name: Migrate inside the image
+        run: docker run --rm threat-forge:ci migrate
+
+      - name: Serve and answer health
+        run: |
+          docker run --detach --name threat-forge-ci --publish 18080:8080 threat-forge:ci
+          ready=0
+          for _ in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:18080/api/v1/health >/dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          docker logs threat-forge-ci
+          test "$ready" = "1" || { echo "the server never answered /api/v1/health" >&2; exit 1; }
+
+      - name: Embedded UI is served
+        run: curl --fail --silent http://127.0.0.1:18080/ | grep -q "<div"
+
+      - name: Runs as a non-root user
+        run: test "$(docker run --rm --entrypoint id threat-forge:ci -u)" != "0"
+
+      - name: Container logs
+        if: always()
+        run: docker rm --force threat-forge-ci || true

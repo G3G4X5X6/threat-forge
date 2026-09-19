@@ -103,4 +103,14 @@ describe("originForThreat", () => {
       originForThreat({ candidate_id: null, generated_by: "library", library_id: "spoofing-entry" }, []),
     ).toEqual({ kind: "library", libraryId: "spoofing-entry" });
   });
+
+  it("labels a hand-recorded threat as manual rather than inventing an origin", () => {
+    expect(
+      originForThreat({ candidate_id: null, generated_by: "manual", library_id: null }, []),
+    ).toEqual({ kind: "manual" });
+    // A manual threat cannot fall through to the library branch even if a library id lingers.
+    expect(
+      originForThreat({ candidate_id: null, generated_by: "manual", library_id: "spoofing-entry" }, []),
+    ).toEqual({ kind: "manual" });
+  });
 });

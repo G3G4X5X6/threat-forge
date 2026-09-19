@@ -1,0 +1,20 @@
+id: api.unsafe-third-party-consumption
+version: 1.0.0
+name: Unsafe Consumption of a Third-Party API
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.third_party_api == true
+    - expr: element.response_validation == false
+threat:
+  library_id: unsafe-third-party-api-consumption
+  severity: medium
+  stride: tampering
+evidence:
+  template: "{{element.name}} consumes a third-party API without recorded response validation."
+recommendations:
+  - control_id: validate-third-party-response
+tags: [api, owasp-api10, tampering]

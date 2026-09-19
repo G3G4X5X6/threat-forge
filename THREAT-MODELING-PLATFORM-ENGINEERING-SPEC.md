@@ -21,7 +21,7 @@ Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and
 - Default storage: local filesystem; storage abstraction may support S3-compatible backends.
 - Frontend: React + TypeScript + Vite, React Router, TanStack Query, Zustand, Radix UI, XYFlow/React Flow.
 - API: REST `/api/v1` + SSE.
-- OpenAPI is generated from Rust/utoipa and is the API contract.
+- OpenAPI is generated from Rust/utoipa and is the API contract. The frontend may use a hand-maintained client kept in sync with OpenAPI until codegen is wired.
 - CLI and HTTP API must share application/domain services.
 - Threat Model is the canonical domain model; Canvas is only a view/projection.
 - Threat, Threat Scenario, Risk and Control are separate concepts.
@@ -57,10 +57,12 @@ Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
 ## v1 exclusions
-AI Agent, code-to-threat-model generation, real-time collaborative editing, automatic attack-path reasoning, real Jira/GitLab integrations, mandatory MFA, cloud discovery and automated exploit validation.
+AI Agent, code-to-threat-model generation, real-time collaborative editing, automatic attack-path reasoning, real Jira/GitLab integrations.
 
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.
+
+`THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md` is generated verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it: edit the source document, then run `python3 scripts/generate_spec.py`. CI runs `python3 scripts/generate_spec.py --check` and fails when it is stale.
 
 
 ---
@@ -74,23 +76,91 @@ Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contr
 ## Core flow
 Threat Model → Architecture → Analysis Run → Rule Engine → Threat Candidate → Human Review → Threat → Threat Scenario → Risk → Treatment → Control → Verification.
 
+## MVP
+The MVP binary covers the closed loop:
+
+1. First-run setup (organization + owner, Argon2id)
+2. Projects and threat models
+3. Architecture canvas (canonical model is the source of truth)
+4. Validation engine and YAML rule analysis (built-in expression DSL) via SQLite jobs
+5. Candidate review → Threat / Scenario / Risk / Control / Finding / Evidence
+6. Technical and executive Markdown reports
+7. CLI `server`, `migrate`, `validate`, `analyze`, `rule test|simulate`, `backup`/`restore`
+8. REST `/api/v1`, OpenAPI at `/api/v1/openapi.json`, job SSE
+9. Optional TOTP second factor with single-use recovery codes
+
+## Two-factor authentication
+Set `THREAT_MODEL_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
+
+```bash
+export THREAT_MODEL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+```
+
+Without it the product runs normally, but enrolment is refused rather than storing a plaintext
+secret. The account menu has a Two-factor authentication panel; sign-in asks for a code or a
+recovery code once a factor is confirmed.
+
+## Docker
+```bash
+openssl rand -base64 32   # put this in THREAT_MODEL_ENCRYPTION_KEY
+docker compose up --build # http://127.0.0.1:8080
+```
+
+The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_MODEL_HOME` on a
+named volume. No external database or middleware is required.
+
+To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
+requires it to migrate, answer `/api/v1/health`, serve the embedded UI, and report a non-root uid.
+`python3 scripts/check_docker_context.py` checks offline that `.dockerignore` still keeps everything
+the compile-time `include_str!` and rust-embed reads need.
+
 ## Runtime
 A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent SQLite-backed jobs.
 
 ```bash
-./threat-modeling server
+# backend
+cargo run -- server --dev --bind 127.0.0.1:8080
+
+# frontend (dev)
+cd web && npm install && npm run dev
+
+# production image of the UI, then one binary
+cd web && npm install && npm run build
+cargo run --release -- server
+```
+
+Data directory defaults to `./.threat-model-home` or `$THREAT_MODEL_HOME`.
+
+Headless CI:
+
+```bash
+cargo run -- validate --model examples/example-threat-model.yaml
+cargo run -- analyze --model examples/example-threat-model.yaml
+# exit 0 pass, 1 findings, 2 validation error, 3 runtime error
+```
+
+## Quality gates
+```bash
+cargo fmt --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test
+cd web && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ## v1 stack
 Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + SSE.
 
 ## Repository layout
-- `docs/`: compressed engineering specification.
+- `docs/`: the engineering specification, one document per topic.
+- `THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
+- `scripts/`: repository tooling.
 - `schemas/`: canonical JSON Schema and API/domain schemas.
-- `rules/`: YAML/CEL rule packs and tests.
+- `rules/`: YAML rule packs (built-in expression DSL) and tests.
 - `templates/`: report and model templates.
 - `examples/`: sample threat models/rules.
 - `migrations/`: SQLx migrations.
+- `src/`: Rust application, engines, API and CLI.
+- `web/`: React frontend.
 - `AGENTS.md`: Coding Agent rules.
 
 
@@ -135,10 +205,12 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Multi-tenant Organizations, Teams, Users, fixed+custom Roles and permission-based RBAC.
 - Project-level permission overrides.
 - Email/password authentication with OIDC reserved.
+- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_MODEL_ENCRYPTION_KEY` is configured.
 - Scoped API tokens.
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.
 - Revision, named Snapshot, Diff, Compare, Restore and Audit.
+  - Compare diffs two model revisions from CanonicalModel `snapshot_json`: architecture (elements, flows, boundaries), inventory (assets, data objects), review records (comments, references, rule exceptions, treatments, verifications, evidence), plus domain summaries (threats, risks, candidates, controls, findings, remediations — id/title/status/severity). Layout-only position/size changes are ignored. Architecture saves, named snapshots, and candidate reviews each write a revision that captures the current workspace, including the full `security` block and `architecture_locked`. Restore writes that block, the lock, and lifecycle `status` back. A locked model can be restored by a caller who holds `model.lock`. Restoring status does not walk the transition graph and does not fire the publish analysis trigger. Older revisions without `security` do not erase later security records. A revision without `architecture_locked` or `status` leaves the live value alone.
 - Architecture elements: External Entity, Process, Service, Microservice, Application, Data Store, Queue, API Endpoint, Asset, Data.
 - One-way Data Flows; bidirectional communication is represented by two flows.
 - Nested Trust Boundaries with membership.
@@ -146,8 +218,8 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Finding-backed remediation tasks.
 - Threat/Control libraries at Global, Organization and Project levels.
 - Rule packs and control packs with immutable versions.
-- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK Enterprise catalog, NIST, ISO, Custom.
-- Deterministic Threat Engine with Built-in + YAML/CEL + plugin extension.
+- Taxonomy mappings: STRIDE, CWE, CAPEC, OWASP, ATT&CK, NIST, ISO, Custom.
+- Deterministic Threat Engine with Built-in + YAML (built-in expression DSL) + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.
 - Risk model: default 5×5, configurable and multiple models.
@@ -155,7 +227,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Control verification and implementation evidence.
 - Import/export, technical/executive reports, dashboard, CLI, REST and SSE.
 - Persistent SQLite-backed job system.
-- Local storage with S3-compatible abstraction.
+- Local filesystem storage behind a `StorageBackend` seam (put/get).
 - Backup/restore.
 
 
@@ -169,24 +241,25 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Create a project and threat model from a profile.
 - Model architecture with components, flows, assets, data and boundaries.
 - Run validation and deterministic threat analysis.
-- Review candidates with evidence and explanations.
-- Adjust risk using controlled overrides.
+- Review candidates with evidence and explanations, and record a model rule exception so a later Analyze skips that rule.
+- Add further scenarios to a formal threat.
+- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario.
 - Map threats to controls and verify implementations.
-- Track findings and remediation.
+- Track findings and remediation, including SARIF scanner import into Findings (not Threats).
 - Compare revisions and produce technical/executive reports.
 
 ## Architect/Developer
-- Collaborate through comments/activity and controlled model lock.
-- Inspect why a threat was generated.
-- Export/import canonical JSON/YAML.
+- Collaborate through comments/activity and controlled model lock. Workspace **Activity** lists model comments plus model-scoped audit events (`GET /threat-models/{id}/activity`); comments are async notes (`POST /threat-models/{id}/comments`), not real-time collaborative editing.
+- Inspect why a threat was generated. The Threats inspector reuses the originating candidate's recorded explanation when `candidate_id` still resolves; it does not invent one.
+- Export/import canonical JSON/YAML (HTTP import also accepts Markdown fenced or HTML `<pre>` wrappers as a reviewable draft until commit). PDF import is deferred.
 
 ## Administrator
-- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies.
+- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies (`/admin` Retention policy: configure days and run purge; critical audit actions/resources are never purged). Project and model membership grants are retained.
 
 ## Rule author
-- Author YAML/CEL rules.
+- Author YAML rules with the platform expression DSL.
 - Run positive/negative/regression tests.
-- Simulate rules without mutating the model.
+- Simulate rules without mutating the model (`POST /rules/simulate` or CLI `rule simulate`).
 - Publish immutable rule-pack versions.
 
 
@@ -197,7 +270,9 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 # Threat Modeling Methodology
 
 ## v1 methods
-STRIDE is the default method and is represented through the generic taxonomy/library/rule system. Additional packs cover Core, Web, API, Cloud, Container and Microservice security. Cloud Analyze adds encryption-at-rest, exposed queues, and zone membership; Container Analyze adds host-network workloads. Web Analyze adds CSRF and insecure cookies; API Analyze adds missing authorization after authentication; Microservice Analyze adds missing mTLS in addition to unauthenticated mesh spoofing. Public stores and privileged processes remain STRIDE rules so every kit that loads stride can flag them once.
+STRIDE is the default method and is represented through the generic taxonomy/library/rule system. Additional packs cover Core, Web, API, Cloud, Container and Microservice security. Cloud Analyze adds encryption-at-rest, exposed queues, zone membership, and missing network policy; Container Analyze adds host-network workloads, containers running as root, writable container root filesystems, and images not pinned by digest. Web Analyze adds CSRF, insecure cookies, debug error detail, and wildcard CORS; API Analyze adds missing authorization after authentication, and the remaining OWASP API Security Top 10 (2023) controls — excessive data exposure, unrestricted resource consumption, server-side request forgery from a caller-supplied URL, unsafe third-party API consumption, and deprecated versions still exposed. Microservice Analyze adds missing mTLS in addition to unauthenticated mesh spoofing. Public stores and privileged processes remain STRIDE rules so every kit that loads stride can flag them once. An internet-exposed component that can reach restricted data within three flow hops is also a STRIDE information-disclosure candidate, separate from a component that is itself linked to that data. A flow marked high integrity without authentication is a STRIDE tampering candidate. A high-availability flow whose target is not internet exposed and has no rate limiting is a STRIDE denial-of-service candidate, separate from the internet-entry rate-limit rule.
+
+Method coverage is measured, not assumed: every builtin rule must fire on a positive fixture and stay silent on a negative one, and must reference a seeded threat library and control (`tests/rules.rs`). A rule whose OWASP item, CWE, or STRIDE category cannot be evidenced does not ship.
 
 ## STRIDE
 - Spoofing
@@ -212,6 +287,8 @@ STRIDE rules are element-aware rather than one-size-fits-all.
 ## Generic taxonomy
 Threats and controls can map to CWE, CAPEC, OWASP, ATT&CK, NIST, ISO and Custom taxonomy items.
 
+ATT&CK Enterprise is first-class: the instance catalog (tactics, techniques, sub-techniques) lives in `taxonomy_items` with scheme `ATT&CK`. Analyze attaches evidence-bound ATT&CK keys onto candidates. The Workspace matrix is coverage of those mappings, not automatic attack-path reasoning.
+
 ## Analysis philosophy
 Rules identify candidates. Candidates retain rule ID, rule version, confidence, evidence and affected elements. Human review determines formal Threat status. Threat severity is separate from Risk score.
 
@@ -223,38 +300,66 @@ Rules identify candidates. Candidates retain rule ID, rule version, confidence, 
 # Domain Model
 
 ## Core entities
-Organization, User, Team, Role, Permission, Project, ThreatModel, Revision, Snapshot, ArchitectureElement, DataFlow, TrustBoundary, Relationship, Asset, Data, ThreatCandidate, Threat, ThreatScenario, Risk, RiskTreatment, Control, ControlImplementation, Verification, Evidence, Finding, RemediationTask, Reference, TaxonomyItem, Rule, RulePack, RuleVersion, ThreatLibraryItem, ControlPack, RiskModel, AnalysisRun, Job, AuditEvent, API Token, Integration.
+Organization, User, Team, Role, Permission, Project, ThreatModel, Revision, Snapshot, ArchitectureElement, DataFlow, TrustBoundary, Asset, Data, ThreatCandidate, Threat, ThreatScenario, Risk, RiskTreatment, Control, ControlImplementation, Verification, Evidence, Finding, RemediationTask, Reference, TaxonomyItem, Rule, RulePack, RuleVersion, ThreatLibraryItem, ControlPack, RiskModel, AnalysisRun, Job, AuditEvent, API Token. Integration is planned and has no table yet.
+
+## ThreatModel
+Lifecycle status plus kit `profile` (`sdl`, `web-api`, `cloud`, `microservice`). Export and revision snapshots include `architecture_locked`. Snapshot restore writes that flag back, including unlocking a model that was locked after the snapshot, and requires `model.lock` when the live model is locked or the captured flag differs. A file or older revision without the field leaves the stored lock alone. File import does not change the lock. Export and revision snapshots include lifecycle `status`. Snapshot restore writes that status back, including a jump the transition graph would reject, and records a `transition` audit. It does not fire the publish analysis trigger. A file or older revision without `status` leaves the stored lifecycle alone. File import does not change it. Export and revision snapshots include `profile`, and restore or import writes that kit back, including a null name when the model had no kit. A file or older revision without the field leaves the stored kit alone. `analysis_policy_json` stores `{on_save, on_publish, schedule_hours}`; `GET` serializes it as `analysis_policy`. `PUT /threat-models/{id}/analysis-policy` requires `analysis.run`. Default is all automatic triggers off. Export and revision snapshots include `analysis_policy`, and restore or import writes it back, including a scheduled run when `schedule_hours` is set. A file or older revision without the field leaves the stored policy alone. Analyze context includes `model.project.name` loaded from the owning project; the name is not a column on the threat model.
 
 ## ArchitectureElement
 Core structured fields: id, model_id, type, subtype, name, description, position, dimensions, tags, properties_json, timestamps.
-Properties are extensible JSON; security-critical rule inputs should be normalized/stable.
+Properties are extensible JSON; security-critical rule inputs should be normalized/stable (`internet_exposed`, `authentication.required`, `authorization.required`, `encryption.at_rest` / `encryption.enabled`, `public`, `privileged`, `host_network`, `csrf_protection`, `secure_cookies`, `mtls`, `mass_assignment`, `audit_logging`, `rate_limiting`). Canonical Analyze context also exposes `in_trust_boundary` from membership (`boundary_ids` non-empty). Protective flags `csrf_protection`, `secure_cookies`, `mtls`, and `authorization.required` default on so Analyze only fires when the model records them as absent.
+`type` is a string: DFD stamps (`external_entity`, `process`, `application`, `api_endpoint`, `microservice`, `data_store`, `queue`) plus a kit-agnostic `text` annotation. Text elements display `name` on the canvas and are not data-flow or STRIDE subjects.
 
 ## DataFlow
-Always directed. Fields include source, target, protocol, authentication, encryption, data references, trust-boundary crossing, classification/sensitivity, CIA properties and custom properties.
+Always directed. Fields include source, target, protocol, authentication, encryption, data references (`data_ids`), trust-boundary crossing, and custom properties. Classification and CIA (`confidentiality`, `integrity`, `availability`) are stored on flow properties and listed on technical-report flow lines when set. Analyze normalizes them onto `flow.classification`, `flow.confidentiality`, `flow.integrity`, `flow.availability`, and `flow.classified` (true when classification or confidentiality is confidential, restricted, secret, or high). An unencrypted classified flow is `core.disclosure-unencrypted-classified-flow` (high) and is excluded from the generic unencrypted-flow rule. A high-integrity flow that does not require authentication is `stride.tampering-unauthenticated-integrity`. A high-availability flow whose target is not internet exposed and has no rate limiting is `stride.dos-high-availability-unrated`; an internet-exposed target stays on `stride.dos-missing-rate-limit` only. Analyze uses `data_ids` as data carried on the flow: a reached component counts as handling restricted data when an incident flow references a confidential, restricted, secret, or high record, even if that record is not linked to the component itself.
 
 ## TrustBoundary
 Domain object plus Canvas container. Supports parent-child nesting and many-to-many membership.
 
 ## Relationship
-DataFlow is a dedicated first-class object. Other semantic relationships are domain-specific rather than collapsing everything into a generic graph edge.
+DataFlow is a dedicated first-class object. Other semantic relationships are domain-specific rather than collapsing everything into a generic graph edge, and there is deliberately no generic edge table.
 
 ## Threat
-Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references.
+Contains source metadata: library item, rule, generated_by, confidence, severity, affected elements, status, evidence references, and `taxonomy_json` mappings (`[{scheme,key}]`) validated against `taxonomy_items` (STRIDE, CWE, CAPEC, OWASP, NIST, ISO, ATT&CK, Custom). A threat originates from a rule candidate, a threat library item, or the analyst's own review; the last case stores `generated_by=manual` with no candidate and no library (see Threat Engine). Library instantiation and candidate acceptance copy candidate/library taxonomy when present; `PATCH /threats/{id}` can update status and/or taxonomy. Org admins may `POST /taxonomy` to add Custom entries and `POST /libraries` for organization-scoped library items. Project members with model write may `POST /libraries` with `project_id` for project-scoped items. `GET /libraries?project_id=` returns global + organization + that project's items only.
+
+`taxonomy_items` ATT&CK rows carry `item_kind`, `parent_key`, `short_name`, `tactics_json`, and `revoked`. The singleton `attack_catalog` row records Enterprise spec version, source (`embedded` or `upload`), and counts. `threat_candidates.taxonomy_json` stores Analyze mappings before human review.
 
 ## ThreatScenario
-A Threat may have many scenarios. Each scenario can create multiple Risks.
+A Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk
-Stores calculated likelihood/impact/score and optional input/final overrides, each with reason, actor and timestamp. Manual risks are allowed.
+Stores calculated likelihood/impact/score and optional input/final overrides, each with reason, actor and timestamp. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status.
 
 ## Finding
-Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects. SARIF import creates Findings (`source=sarif`) and Evidence; it does not create Threats.
+Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects. Scanner SARIF import creates Findings (`source=sarif`) and Evidence; it does not create Threats. Optional unique component match (name or id) is stored on the evidence JSON as `element_id` / `element_name`. `fingerprint` deduplicates re-imports per organization+model.
+
+## ModelComment
+Async collaboration notes on a threat model (optional `related_type`/`related_id`). The pair uses the same types as evidence and the record must already exist on that model. Not real-time co-editing. Activity feed merges comments with model-scoped audit events. Canonical export and revision snapshots include comments under `security.comments`. Restore and import write that list back, and a comment that cites a record keeps the new id. An author who is not in this organization is replaced by the importing user.
 
 ## Evidence
 Text, URL, JSON, screenshot, PDF, log or file; stored metadata plus object-storage reference where applicable.
+v1 create API accepts `note` / `url` / `json` / `file` / `log` with validated `related_type`+`related_id`, `http(s)` URLs, and optional `storage_ref` (path traversal rejected). The related record must already exist on that threat model (`threat`, `scenario`, `risk`, `control` implementation, `finding`, `candidate`, or `remediation`). Multipart upload (`POST /threat-models/{id}/evidence/upload`) stores bytes via the local storage backend and records checksum metadata; `GET /evidence/{id}/content` downloads the file. Notes, URLs, and files are first-class in the Workspace Evidence tab. Revision compare lists portable evidence by title. File bytes stay in local storage and are not part of the compared snapshot.
+
+## Reference
+An external `http(s)` citation attached to a record that already exists on the model. `POST /threat-models/{id}/references` requires title, URL, and the same related types as evidence. A second citation of the same URL on the same record is rejected. `DELETE /references/{id}` removes it. Creating or deleting a reference is a routine audit event on resource `reference` and does not write a revision. Technical reports list title, URL, and related type.
 
 ## Revision
 Every meaningful save may be represented by a revision; named snapshots are explicit. Git-like branching is out of v1.
+
+Revision Compare (`GET /threat-models/{id}/diff?from=&to=`) diffs two revision `snapshot_json` CanonicalModel payloads and returns structured added/removed/changed lists for elements, flows, boundaries, assets, data objects, comments, references, rule exceptions, risk treatments, control verifications, evidence, and domain summaries (threats, risks, candidates, controls, findings, remediations). Opening a treatment or verification from that diff selects the parent risk or control (`open_id`), not the history row. Position/size layout drift is ignored. Revisions are written on architecture save, named snapshot creation (fresh workspace capture), and candidate review (accept/reject/suppress and bulk review). Each of those revisions stores the full `security` block, including empty collections. `POST /snapshots/{id}/restore` writes that block back, so threats, risks, findings, and the other security records return to the captured state. Candidate severity/assignee patches do not write a revision. Older architecture-only snapshots deserialize with empty domain arrays and without `security`, and restoring one does not erase security records added later.
+
+## Record lifecycle
+Core records are created, updated, and removed. Where a record has dependents, removal is refused rather than cascaded, so a delete can never silently take another security conclusion with it.
+
+- `DELETE /threats/{id}` — refused (`409`) while a risk, finding, or control implementation still references the threat; the error names each count. Its scenarios and control links cascade.
+- `DELETE /scenarios/{id}` — refused while a risk still references the scenario. A risk may attach to a scenario, a threat, or neither, so the analyst decides whether the risk survives rather than having the link dropped.
+- `DELETE /risks/{id}` — allowed. Treatment history describes only that risk and goes with it; `findings.risk_id` is cleared so the finding outlives the risk it came from.
+- `DELETE /controls/{id}` — allowed. Verification history and threat links describe only that implementation and go with it.
+- `DELETE /findings/{id}` — allowed. Remediation tasks are finding-backed and are removed with it.
+- `DELETE /remediation/{id}` — allowed; tasks are leaves.
+- `DELETE /evidence/{id}` — allowed, **except** when the row is the last evidence behind a `pass` verification on a control whose catalog requires evidence (`409`, naming the control). File evidence also removes its bytes and the `storage_objects` row, so no orphan is left behind.
+
+Every removal requires `model.write` on the owning model, resolves the record through tenant context first (`404` for another organization's id), and writes an immutable `delete` audit event naming the model and the record. Removals do not write a revision, matching reference, comment, asset, and data removal: a revision captures the workspace on architecture save, named snapshot, and candidate review, so a removal appears in the next revision that is written.
 
 ## Tenant ownership
 Tenant-owned records contain organization_id. Repositories require tenant context.
@@ -312,7 +417,7 @@ SQLite WAL, short transactions, bounded worker concurrency and job leases. Avoid
 - Use SQLx migrations.
 - Keep business-critical fields relational; use JSON only for extensibility.
 - Use indexes on organization_id, project_id, model_id, status, severity, created_at and foreign keys.
-- Use FTS5 for library/search use cases.
+- Organization-wide search (`GET /search`) uses tenant-scoped `LIKE` queries in v1 for projects, models, threats, scenarios, findings, remediation tasks, risks, controls, pending candidates, assets, data objects, evidence, comments, external references, rule exceptions, and library items. Those model records open the matching tab with that record selected. Assets and data objects both open the Assets tab. Evidence and references open the Evidence tab. Comments open the Activity tab. Rule exceptions open the Review tab. Accepted, rejected, and suppressed candidates are omitted. FTS5 remains the planned acceleration path for large libraries.
 
 ## Important tables
 organizations
@@ -324,7 +429,7 @@ role_permissions
 team_members
 project_members
 projects
-threat_models
+threat_models (includes `analysis_policy_json`)
 threat_model_members
 model_revisions
 model_snapshots
@@ -334,8 +439,7 @@ trust_boundaries
 boundary_memberships
 assets
 data_objects
-relationships
-threat_candidates
+threat_candidates (includes `assignee`)
 threats
 threat_scenarios
 risks
@@ -344,12 +448,14 @@ controls
 control_implementations
 verifications
 evidence
-findings
+findings (optional `fingerprint` unique per organization+model for SARIF dedup)
 remediation_tasks
 references
-taxonomy_items
+taxonomy_items (ATT&CK rows add item_kind, parent_key, short_name, tactics_json, revoked)
+attack_catalog (singleton Enterprise catalog metadata)
 threat_library_items
 control_packs
+controls (catalog: objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy)
 rule_packs
 rule_versions
 analysis_runs
@@ -358,8 +464,12 @@ rule_exceptions
 jobs
 api_tokens
 audit_events
-integrations
+import_drafts (one pending architecture draft per organization+model)
 storage_objects
+
+No table stores a generic graph edge: `DataFlow` is a first-class object and other semantic relationships are domain-specific (see Domain Model). A `relationships` table from the initial migration was never populated and is dropped by `0017`; the same migration drops the placeholder `integrations` table, which no code path referenced. An integration feature will add its own tables when it lands.
+
+`threat_candidates.taxonomy_json` stores Analyze ATT&CK/other mappings for pending candidates. `threat_candidates.assignee` is an optional free-text review owner. `rule_exceptions` stores a model-scoped rule id, reason, and optional expiry that Analyze consults before writing new candidates. `analysis_results.payload_json` stores one row per rule hit for an analysis run, including hits skipped by an active exception (`disposition` `recorded` or `skipped_exception`). `references_table` stores an external title and `http(s)` URL for a record on one model (`model_id`, `related_type`, `related_id`). `threat_model_members` stores a user and role that authorize only that model.
 
 ## SQLite-specific
 Use `BEGIN IMMEDIATE` for safe job claiming where needed. Never depend on PostgreSQL-only features. Tenant authorization is enforced by application/repository predicates rather than RLS.
@@ -383,34 +493,82 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat Management
 - Risk Management
 - Control Management
-- Findings Center
+- Findings Center (`/findings`) lists pending Threat Candidates (deep link to the model Review tab via `?tab=candidates&selected=`), including the free-text assignee recorded on review, and can filter that queue by an exact assignee label. It also lists control implementations that are not `verified` or `not_applicable` (deep link to the model Controls tab via `?tab=controls&selected=`), organization-wide findings (deep link to the model Findings tab via `?tab=findings&selected=`), and open remediation (deep link to the model Remediation tab via `?tab=remediation&selected=`), limited to models the caller can read when they lack organization `model.read`. Candidate accept/reject/suppress stays on the model. Projects count hints link to `/findings#candidates`, `#controls`, `#findings`, and `#remediation`; open risks stay on the model.
 - Remediation
 - Libraries
 - Rule Packs
-- Analysis Runs
-- Reports
-- Administration
+- Analysis Runs (More → Runs) shows history plus the model's Analysis Policy: Analyze on save, Analyze on publish, and an optional 24h/168h schedule. The same view lists the latest run's rule hits, marking rows skipped by an active exception. Automatic Analyze uses the same packs as the Analyze button and does not wait in the browser.
+- ATT&CK (More → ATT&CK) is a coverage matrix of Enterprise tactics/techniques. Candidate cells open Review; threat cells open Threats. Export Navigator downloads a layer 4.5 JSON. This is coverage, not attack-path reasoning.
+- Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory including assets and data objects, **inline architecture SVG**, print CSS for PDF). Technical reports cite each finding's severity, status, and source, each control's status, owner, notes, catalog evidence requirements, control-linked evidence, and the latest verification result when one was recorded, list formal threats with the originating candidate's recorded evidence when it still resolves, list each scenario with its parent threat, actor, and description when those are recorded, and list pending candidates with stored evidence, inventory citations, and recommendation text, and list model comments with the author and body. Executive reports list the same finding lines, raise posture when an open or in-progress high or critical finding remains, and list each remediation task with its linked finding, assignee, and due date when those are recorded. A stored report can be opened again from the history table (`GET /reports/{id}`) by anyone who can read that model, then downloaded from the preview, either as its stored body or as a PDF (`GET /reports/{id}/pdf`) rendered in the server. Administration can override organization report templates.
+- Administration includes a Rule Packs catalog (filterable published versions), Rule Versions (draft + publish), a Taxonomy catalog (STRIDE/CWE/CAPEC/OWASP/NIST/ISO + Custom), an ATT&CK catalog card with STIX upload, Control Packs, report template overrides, and plugin capability listing.
 - Audit
+- Activity (`/models/:id` Activity tab) posts and lists model comments and merges model-scoped audit events for collaboration without real-time co-editing. A comment may point at a threat, scenario, risk, control, finding, candidate, or remediation that already exists on the model. `?selected=` highlights that comment.
+- Audit (`/models/:id` Audit tab) lists audit events for that threat model only (`GET /threat-models/{id}/audit`). Optional exact `action` and `resource_type` query parameters filter that list and `GET /audit-events`. The Audit tab exposes both filters. Model read is enough. Organization-wide `GET /audit-events` still requires `audit.read`. Administration shows the same filtered organization list when the caller holds `audit.read`.
 
 ## Canvas
 - Node/edge model is projected from domain state.
-- Nested boundary groups.
-- Minimap.
-- Auto-layout.
-- Properties panel plus inline editing.
-- Multi-select/bulk edit.
-- Tool modes.
-- Command Palette.
-- Keyboard shortcuts.
-- Threat overlay and risk heatmap.
-- One-way flow creation wizard.
+- Sheet nodes use DFD shapes by element type (entity rectangle, process capsule, app/service rounded rect, API with oxide bar, open-ended store, dotted queue). A kit-agnostic Text stamp (`type: text`) sits on the sheet as wrapping annotation copy — not a DFD component — and is listed first in Stamps for every kit. Default DFD stamp size is 180×72; text stamps default to 220×100; elements can be resized with corner handles when selected, and width/height persist with the architecture.
+- Each DFD element exposes a full-side connection rail (hidden until hover/select, live in Connect mode). Text stamps have no rails and cannot start or complete data flows. Drag-connect attaches the flow to the exact point on the stamp edge under the pointer — not only the four midpoints — and stores that side+offset on the flow. After a connection, the sheet returns to Select with the new flow selected so you can slide its endpoints along the stamp edge. Selecting a flow shows draggable endpoints above the stamp rails; the attachment follows the pointer until release, then persists. The canvas fits the sheet once nodes are measured (including on refresh).
+- Selected elements and trust boundaries show a clear ink outline; threat/issue badges sit outside the node body so they are not clipped.
+- Custom flow edges show protocol labels; crossing flows use dashed strokes and oxide labels; threat/risk/issue marks still paint onto flows. Trust-boundary shells use `pointer-events: none` (with `!important` to beat XYFlow inline styles) so flows inside a zone stay clickable; protocol labels also select the flow. Selected flows show a ghost handle on each segment — drag to bend with a smooth cubic that follows the pointer; double-click the path to insert another point; drag a solid handle onto an endpoint to remove it. Waypoints snap on release and persist in flow `properties_json`. Selected flows can be removed with Delete or the inspector.
+- Trust-boundary hit target is a ~12px hollow ring (plus the label and resizer) so interior components stay clickable; dragging a boundary still moves members with it.
+- Positions snap to a 20px grid (background dots, React Flow `snapToGrid`, stamp/zone placement, and architecture persist).
+- Left palette is grouped: Tools (Select/Connect/Pan), Kit (profile + packs), Stamps (shared Text plus kit glyphs), Sheet (Arrange, Next STRIDE, overlays). Unlocked stamp and zone buttons drag onto the sheet with a pointer gesture (not native HTML5 drag); release over the sheet places at the snapped pointer. Click-to-stamp and the pane context menu stay.
+- Trust-boundary membership is inferred from geometry (element center inside a boundary) and persisted as first-class memberships. Saving the canvas does not drop canonical zones when they have not mounted in the graph yet.
+- Directed flows are one-way; a flow is marked as crossing when source and target do not share the same boundaries.
+- Nested boundary groups via parent_id of the smallest containing boundary.
+- Properties panel for components, flows and trust boundaries, including rule inputs (exposure, authentication, encryption).
+- Keyboard delete, resizable boundaries, and members that move with a dragged boundary.
+- Threat overlay marks open candidates and accepted threats on affected components and flows.
+- Risk heatmap overlay uses the highest final risk score on affected components.
+- Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views. Those records can also focus their affected canvas subjects.
+- STRIDE coverage on a selected component or flow is projected from open threats and candidates; empty categories stay visible as gaps.
+- Next STRIDE walks processes and stores left-to-right, preferring subjects that still have uncovered categories (Shift+W).
+- Review, Threats, Scenarios, Risks and Controls can focus affected components and flows on the canvas; Analyze stays on the canvas when already there. Workspace Analyze enqueues with `wait=false`, then completes via analysis-run SSE (job poll fallback) before refreshing Review.
+- Validation issues paint onto the subject in the issue path. `UNKNOWN_DATA` points at the flow and opens the canvas; `UNKNOWN_DATA_ELEMENT` and `UNKNOWN_ASSET_ELEMENT` open Assets and select that data record or asset. Other issues still focus the canvas subject. Analyze refuses to run while validation errors remain. Publish is refused by the API while any error remains; after Validate, the Publish button stays disabled and names those error codes. Warnings do not block publish.
+- Select, connect, and pan tool modes; Shift-click or box-select; bulk delete and bulk rule flags.
+- Cloud Cluster stamps nest inside the smallest VPC that can hold them; selected-zone stamps land inside that trust boundary; later stamps offset so they do not share the same origin.
+- Modeling kits switch the stamp vocabulary: SDL, Web/API, Cloud (VPC/Cluster), and Services. The selected kit is stored as the threat model profile and restored when the canvas opens. SDL also stamps a line-shaped Trust boundary — a dashed divider that stretches with the node and bends with the same smooth cubic as data flows (double-click or drag a ghost handle to add a point; drag a bend onto an endpoint or double-click it to remove). The name is off the sheet by default; the inspector can show it on the line. Line boundaries do not wrap members; a flow is marked crossing when its path intersects the polyline.
+- The palette lists the rule packs the current kit will run on Analyze (same mapping as the backend profile selector).
+- Each kit states its modeling method on the palette (SDL walks STRIDE per process; Web/API flags exposure, authentication, authorization, CSRF, and cookies; Cloud places workloads, stores, and queues in VPC/Cluster and flags encryption at rest, public data, privileged pods, and host network; Services flags unauthenticated mesh calls and missing mTLS). Every kit tells the modeler to link restricted data before Analyze. The kit pack list includes `attack` so it matches Analyze.
+- Review shows candidate evidence plus an explanation of evaluated rule conditions, the recorded actual values, linked data/asset/boundary citations, the owning project name when Analyze recorded one, stored recommendation text, and the recorded rule pack version. Pending rows can be assigned, re-severitied, and bulk accepted/rejected/suppressed; reject and suppress still require a reason. The same tab records a model rule exception (rule id, reason, optional RFC3339 expiry) so later Analyze runs skip that rule until the exception is removed or expires.
+- Risks inspector records treatment strategy/notes (including **reject**) and scored overrides with required reasons; it also advances documented lifecycle status (`open` / `in_review` / `treatment_planned` / `mitigated` / `verified` / `accepted` / `false_positive` / `rejected` / `deferred`) and shows treatment history. The Risks tab can record a scored risk (`POST /threat-models/{id}/risks`) with likelihood, impact, and an optional scenario. The table and inspector name that scenario, or say it is missing when the id does not resolve. Controls inspector records implementation status/owner, additional threat links, catalog objective/guidance/verification/evidence requirements, and pass/partial/fail verification with notes. Pass is refused in the inspector when the catalog requires evidence and none is linked to that control. The same inspector lists verification history from `GET /controls/{id}/verifications`.
+- Remediation inspector updates status (`open` / `in_progress` / `done` / `cancelled`), assignee, and due date.
+- Threats tab has a **Record threat** form above the table for a threat the rules did not find (title, severity, optional STRIDE and description); it posts without a `library_id`, so no scenario or risk is invented. The inspector's origin line says the threat was recorded by hand and that no rule explanation exists.
+- The shared record inspector (Threats, Scenarios, Risks, Controls, Findings, Remediation) ends with a **Remove <kind>** action, and the Evidence tab has a **Remove** action beside Download. A refused removal surfaces the API's message, so the analyst is told which dependents still reference the record.
+- Findings inspector updates lifecycle status (`open` / `in_progress` / `resolved` / `accepted_risk` / `closed`). Workspace Findings can **Import SARIF** and **Export SARIF** (disabled while the model has no findings); Findings Center shows `source` (`accepted_candidate` vs `sarif`).
+- Threats inspector updates lifecycle status (`open` / `in_progress` / `mitigated` / `accepted` / `closed`); mitigated and accepted leave STRIDE gap coverage like closed. When the threat still points at a candidate, the inspector shows that candidate's recorded conditions, citations, and recommendations. A missing candidate is stated as missing. Library threats say they came from the library and do not pretend a rule fired.
+- Internet-facing processes expose audit logging, rate limiting, privileged workload, host network, runs-as-root, read-only root filesystem, network policy (default on), image pinned by digest (default on), mass assignment, authorization, response filtering (default on), request size limit (default on), fetches user-supplied URL, URL allowlist (default on), consumes third-party API, validates third-party response (default on), debug errors returned, wildcard CORS, and deprecated version as rule inputs. Applications additionally expose CSRF protection and Secure cookies (default on) plus the same OWASP API inputs. API endpoints expose authorization (default on), mass assignment, and the same OWASP API inputs. Microservices expose privileged, host network, runs-as-root, read-only root filesystem (default on), network policy (default on), image pinned by digest (default on), and mTLS (default on). Data stores expose public reachability and encryption at rest. Queues expose internet reachability and authentication. Inputs whose control is expected to be in place render from their default, so the inspector shows them as on until the modeler records otherwise. Analyze treats a store, workload, or queue with empty trust-zone membership as outside the zone.
+- Arrange lays a DFD left-to-right and wraps trust boundaries around members; nested zones keep a parent ring around their children instead of stacking the same box. Text stamps stay where they were placed.
+- Connecting two components drafts a one-way flow (HTTPS, SQL, AMQP, or gRPC from component types) and opens it in the inspector. The flow inspector can mark inventory data objects that ride that flow, plus classification and CIA. Saving keeps `data_ids` and those properties. Analyze treats inventory records as carried by both ends when deciding whether restricted data is reachable, and treats a confidential/restricted/secret/high classification or confidentiality as `flow.classified`. In Connect mode, click a source then a target. Unauthenticated service-to-service gRPC is a spoofing candidate.
+- Minimap for orientation on larger diagrams.
+- Keyboard: V select, C connect, H pan, Shift+A arrange, Shift+W next STRIDE, Escape deselect, Delete. Mod+Z / Mod+Y undo and redo the last architecture persist in this canvas session. Mod+C copies the selection; Mod+V pastes a clone offset by one grid cell. Bare C/V stay Connect/Select.
+- Right-click empty sheet opens a context menu: add the shared Text stamp, current-kit stamps, or zones at the snapped cursor (top-left), or Delete selection / Arrange / Next STRIDE / Export SVG. Add and Delete are disabled while locked; Arrange, Next STRIDE, and Export SVG remain available. Export SVG downloads the canonical architecture diagram (`GET /threat-models/{id}/diagram?format=svg`), not a screenshot of the editor.
+- Command Palette lists Undo, Redo, and Paste for the open canvas (same rules as the shortcuts). Workspace commands include Download diagram SVG and Download diagram PNG. Typed queries also search threats, scenarios, findings, remediation tasks, risks, controls, pending candidates, assets, data objects, evidence, comments, external references, and rule exceptions, and open the matching model tab with that record selected. Assets and data objects both open the Assets tab. Evidence and references open the Evidence tab. Comments open the Activity tab.
 - Model lock/freeze with architecture lock independent of threat/risk/treatment edits.
+- Workspace Export downloads the canonical architecture as YAML, Markdown, or HTML (the last two wrap YAML so they re-import). Import uploads YAML/JSON, Markdown (fenced canonical), or HTML (`<pre>`/`<code>`) into a pending draft (disabled while locked). PDF files are rejected as deferred. A review strip shows the diff and issues; Commit architecture writes the live model, Discard draft drops it. Command Palette mirrors both actions and adds diagram SVG/PNG download (`GET /threat-models/{id}/diagram`). Locked models can still download the diagram. Load example still commits the sample in one step.
+- Evidence tab lists model evidence and creates note/URL/file citations optionally linked to a threat, scenario, risk, control, finding, candidate, or remediation that already exists on the model. `?selected=` highlights that evidence row or external reference. The same tab records external references (title, `http(s)` URL, record type, record id chosen from that model's records) and can remove them. File uploads use local attachment storage (`storage_ref`) with download. Inspectors can still add notes on a selected record.
+- Projects page can manage project membership role overrides (grant/revoke) so organization-scoped roles can be elevated only within a project. Each model row can also grant a role that applies only to that threat model.
+- Assets and Data object rows can be removed from the inventory (tenant-scoped delete).
+- Assets can be linked to architecture elements (`properties_json.element_ids`); invalid element IDs are rejected. Linked assets can focus those subjects on the canvas.
+- Data objects can likewise link to architecture elements and jump to the canvas.
+- Controls can be added from the catalog (Controls tab or Libraries → Add to model), optionally linked to a threat, then verified.
+- Threat library items can be added to the open model (Libraries → Add to model), creating a formal threat plus scenario, risk, finding, remediation, and evidence (`generated_by=library`). The Libraries tab filters by the model's project (global + org + project), shows scope, can create project-scoped items, and optionally passes `affected_element_ids`. Library and control catalog rows show taxonomy mappings; control catalog rows also show evidence requirements. Threats inspector can edit mappings against the shared catalog.
+- Revisions (More → Revisions) compares two snapshots. The diff lists architecture, assets, data objects, comments, references, rule exceptions, risk treatments, control verifications, evidence, plus domain summaries for threats, risks, candidates, controls, findings, and remediation, and can open the matching workspace tab. Restoring a named snapshot writes the captured `security` block back, including an empty block, so later risks, findings, and comments disappear, and writes `architecture_locked` and lifecycle `status` back when the snapshot recorded them. An older snapshot that has no `security` block leaves those records in place. A locked model can still be restored by someone who can lock it.
+- Workspace tabs keep Canvas through Remediation in the tablist. Runs, Revisions, Assets, Evidence, Libraries, Reports, Activity, and Audit sit in a More menu; the trigger shows the open overflow view.
+- Workspace toolstrip keeps a compact Template menu (from `GET /templates`); choosing an item applies it. Command Palette lists each template the same way.
+- Scenarios can be edited in the Scenarios inspector (title, actor, description) via `PATCH /scenarios/{id}`. The Scenarios tab can add another scenario on an existing threat (`POST /threat-models/{id}/scenarios`).
+- Findings can open an additional remediation task beyond the one created on accept.
+- Planned: additional stamp vocabularies.
 
 ## State
 Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical server domain data in local stores.
 
 ## UX
-Security-engineer-first, dense tables, keyboard navigation, filter/search everywhere, explainability panels and evidence-first detail views.
+Security-engineer-first, dense tables, keyboard navigation, filter/search everywhere, explainability panels and evidence-first detail views. Account menu supports change password, two-factor authentication, local email verification, and sign-out-all; the login page includes password reset (local one-time token).
+
+## Two-factor authentication
+The login page has a second step: when `POST /auth/login` answers with `mfa_required` instead of a token, it asks for the 6-digit authenticator code or an unused recovery code and posts it to `POST /auth/mfa/verify`. A challenge is never treated as a session, so nothing is stored until verification succeeds. The account menu opens a Two-factor authentication panel driven by `GET /auth/mfa`: when the server has no `THREAT_MODEL_ENCRYPTION_KEY` it explains that enrolment is unavailable rather than offering a button that would fail; otherwise it either offers Enable (showing the base32 secret and provisioning URI once, then confirming with a code and displaying the recovery codes once) or, when enabled, shows the remaining recovery-code count and asks for the account password plus a code to disable.
 
 
 ---
@@ -449,7 +607,7 @@ REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
 ```
 
 ## API contract
-utoipa generates OpenAPI from Rust definitions. TypeScript client is generated from OpenAPI. No ad-hoc frontend fetch contracts.
+utoipa generates OpenAPI from Rust definitions. The frontend hand-maintains a TypeScript client against that OpenAPI contract; automated OpenAPI→TS generation is planned but not the only allowed v1 path.
 
 
 ---
@@ -461,6 +619,8 @@ utoipa generates OpenAPI from Rust definitions. TypeScript client is generated f
 ## Pipeline
 Model Revision → Validation → Analysis Run → Rule Context → Rule Evaluation → Candidate Fingerprint → Candidate Store → Human Review → Threat.
 
+Analysis Run `trigger` is `api` for manual/API/CLI Analyze, or `save` / `publish` / `scheduled` when Analysis Policy enqueues the same job.
+
 ## Candidate metadata
 rule_id, rule_version, rule_pack_version, source, generated_by, confidence, severity, affected_element_ids, evidence, recommendations, fingerprint.
 
@@ -468,13 +628,20 @@ rule_id, rule_version, rule_pack_version, source, generated_by, confidence, seve
 Candidates are not blindly merged. A deterministic fingerprint identifies equivalent findings while all rule sources/evidence remain traceable.
 
 ## Explainability
-For every candidate expose rule, scope, evaluated conditions, actual values, traversal, evidence and recommendation.
+For every candidate expose rule, scope, evaluated conditions, actual values, traversal, evidence and recommendation. Review and technical reports show the stored recommendation strings; they omit blank or non-string entries and do not invent missing advice.
 
 ## Review
-Accept, reject, suppress, **severity and assignee edits** (`PATCH /candidates/{id}`), and **bulk review** (`POST /candidates/bulk`, max 100 ids). Suppression and rejection still require a reason. Bulk validates every id in the tenant first, then applies. Severity is `info|low|medium|high|critical`; accept materializes the patched severity onto the Threat. Assignee is a free-text owner/team label, not a user-id foreign key.
+Accept, reject, suppress, **severity and assignee edits** (`PATCH /candidates/{id}`), and **bulk review** (`POST /candidates/bulk`, max 100 ids). Suppression and rejection still require a reason. Bulk validates every id in the tenant first, then applies. Severity is `info|low|medium|high|critical`; accept materializes the patched severity onto the Threat. Assignee is a free-text owner/team label, not a user-id foreign key. `GET /candidates` returns that label (null when unset) with each pending row. `assignee` is an optional exact-match query; a blank value lists the whole pending queue. A model rule exception skips new candidates for one rule on later Analyze runs; it does not review rows already stored. Each succeeded run also writes `analysis_results`: one payload per engine hit, marked `recorded` or `skipped_exception`. `GET /analysis-runs/{id}/results` returns those rows to callers who can read the model.
 
 ## Threat library
 Global System Library + Organization Library + Project Custom Library.
+`GET /libraries?project_id=` filters to global + org + that project. Instantiating a library threat (`POST /threat-models/{id}/threats` with `library_id`) resolves project-scoped items for the model's project only (not other projects). Optional `affected_element_ids` attach the threat to canvas elements.
+Library items produce a formal Threat (`generated_by=library`) plus Scenario / Risk / Finding / Remediation.
+
+## Manual authoring
+`POST /threat-models/{id}/threats` without a `library_id` records a threat the analyst identified rather than one a rule or the library produced. `title` is then required; `description`, `severity` (`low|medium|high|critical`, default `medium`), `stride`, `confidence` (0–1) and `taxonomy` are optional, and `affected_element_ids` must already exist on that model. The threat is stored with `generated_by=manual`, no `candidate_id` and no `library_id`, and **only the threat is created** — no scenario, risk, finding, remediation, or evidence is fabricated, because inventing a treatment nobody decided on would contradict the platform's evidence rule. The analyst adds scenarios and risks as the analysis develops, or accepts a candidate instead. The Threats inspector states that the threat was recorded by hand and that no rule explanation exists, and report lines end with `recorded manually`.
+
+SARIF import (`POST /threat-models/{id}/findings/import`) is not analysis. It stores scanner results as Finding + Evidence (`source=sarif`), never as Threat or Threat Candidate. Re-import skips matching fingerprints. Unique architecture name/id matches are recorded on evidence, not invented as component links when ambiguous.
 
 
 ---
@@ -484,10 +651,16 @@ Global System Library + Organization Library + Project Custom Library.
 # Risk Engine
 
 ## Default
-5×5 Likelihood × Impact.
+5×5 Likelihood × Impact (global seeded model `Default 5x5@1.0.0`).
 
 ## Extensibility
-Multiple risk models are supported. v1 provides default 5×5 plus configurable model definitions.
+Multiple risk models are supported. Organizations can store additional matrices and set one as the **organization default**. When present, the org default overrides the global default for:
+
+- Threat candidate / library accept scoring (`from_severity_with`)
+- Risk override scoring (`score_with`)
+- Analysis run `risk_model_version` label (`Name@version`)
+
+Admin: create models (optionally as default) and `POST /risk-models/{id}/default`. Workspace Risks loads `GET /risk-models` and renders the active matrix axes dynamically.
 
 ## Risk record
 calculated_likelihood
@@ -503,11 +676,13 @@ overridden_at
 
 Original calculated values are immutable history.
 
+`POST /threat-models/{id}/risks` records a manual risk (`model.write`). Body: `title`, `likelihood`, `impact`, optional `threat_id` and `scenario_id`. Both axes must exist on the active risk model; the product is stored as calculated and final score with no override. A scenario must belong to this model; when `threat_id` is omitted it is copied from that scenario, and when both are set they must match. A threat without a scenario must belong to this model. The call does not create a finding or a revision. Audit action is `create` on resource `risk`.
+
 ## Treatment
-Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are advanced with `PATCH /risks/{id}/status`; `GET /risks/{id}/treatments` is the history. Statuses: Open, In Review, Treatment Planned, Mitigated, Verified, Accepted, False Positive, Rejected, Deferred.
+Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
 
 ## Matrix
-Interactive 5×5 UI with live calculated/final score.
+Interactive matrix sized to the active model’s likelihood × impact axes, with live calculated/final score cell counts.
 
 
 ---
@@ -517,7 +692,7 @@ Interactive 5×5 UI with live calculated/final score.
 # Rule Engine
 
 ## v1
-YAML DSL + CEL. Advanced plugin rules via WASM/Rhai are extension points.
+YAML DSL with a built-in boolean expression language (`engines/expr`: comparisons, `and`/`or`/`not` and `&&`/`||`/`!`, field paths). This is **not** Google CEL; rule `conditions[].expr` strings are evaluated by the platform expression evaluator. Advanced plugin rules via WASM/Rhai remain extension points.
 
 ## Rule structure
 ```yaml
@@ -541,24 +716,52 @@ recommendations:
 ```
 
 ## Context
-Controlled context includes element, source, target, incoming/outgoing flows, boundary, assets, data, model, project and tags.
+Controlled context includes element, source, target, incoming/outgoing flows, boundary, assets, data, model, project and tags. `model.project.id` and `model.project.name` come from the owning project when Analyze loads a stored model. `model.project_id` remains. A file or snapshot without a project leaves both null, so an expression such as `model.project.name == "Payments"` does not match. Builtin rules do not key off the project name.
 
 ## Traversal
-Configurable maximum depth; default 3. No arbitrary database access from CEL. Complex graph queries use approved query functions.
+Each rule scope may set `max_depth` (default 3, clamped to 1–3). Analyze walks directed flows upstream and downstream from the matched element, stops at that depth, and does not follow cycles. The element context records `traversal.nodes` (`id`, `name`, `type`, `depth`, `direction`, linked data/assets/boundaries) and `reaches_restricted_data` when any reached node, other than the element itself, is linked to confidential, restricted, secret, or high data, or sits on a flow whose `data_ids` reference such a record. The element's own `handles_restricted_data` flag stays limited to inventory linked directly to that element, so a flow-carried record does not pretend the element stores it. Expressions only read that recorded context. There is no arbitrary database access and no free-form graph query language.
+
+Element rule inputs are booleans on `element` or the element's `properties`. A control that a well-built interface is expected to have (`csrf_protection`, `secure_cookies`, `mtls`, `authorization.required`, `request_size_limit`, `response_filtering`, `url_allowlist`, `response_validation`, `readonly_rootfs`) defaults to `true`, so its rule fires only when the modeler records the control as missing. A risk indicator (`internet_exposed`, `public`, `privileged`, `host_network`, `mass_assignment`, `audit_logging`, `rate_limiting`, `fetches_user_url`, `third_party_api`, `debug_errors`, `cors_wildcard`, `run_as_root`) defaults to `false`, so nothing is inferred from a blank field. Both directions follow the same principle: a rule never invents a conclusion the model did not record.
+
+`stride.disclosure-reachable-restricted-data` fires when an internet-exposed process, application, API, or microservice does not itself hold restricted data but can reach some within that depth. Accepting it records control `isolate-restricted-data`. It uses library `reachable-restricted-data` and does not invent an ATT&CK technique. A direct link on the exposed element remains `stride.disclosure-restricted-data` only.
 
 ## Execution
 Manual, API and CLI Analyze are always available. Per-model Analysis Policy (`PUT /threat-models/{id}/analysis-policy`) can also enqueue the same job on architecture save, on publish, or every `schedule_hours` (1–168). Policy-triggered runs use `wait=false` and skip if a claimable analysis is already queued or running. Default policy is all off.
 
 ## Rule packs
-Core, Web, API, Cloud, Container and STRIDE. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, denial of service when rate limiting is missing on internet-facing processes, tampering when an internet-facing process allows mass assignment, information disclosure when a data store is public, and elevation of privilege when a process or workload is privileged.
+Core, Web, API, Cloud, Container and STRIDE. Core includes unencrypted data flows, unencrypted flows that carry classified data (`flow.classified`, high, not also the generic unencrypted-flow rule), and unencrypted trust-boundary crossings. STRIDE packs include spoofing at unauthenticated entry, unauthenticated service-to-service calls, repudiation when audit logging is missing, denial of service when rate limiting is missing on internet-facing processes, denial of service when a high-availability flow reaches a target that is not internet exposed and has no rate limiting, tampering when an internet-facing process allows mass assignment, tampering when a high-integrity flow does not require authentication, information disclosure when a data store is public or when an internet-exposed component is linked to restricted data, information disclosure when an internet-exposed component can reach restricted data within `max_depth`, and elevation of privilege when a process or workload is privileged.
 
-Builtin `cloud` and `container` packs add independent evidence-bound rules: unencrypted data stores, internet-exposed unauthenticated queues, workloads/stores/queues outside a trust zone, and host-network workloads. They do not reintroduce `cloud.public-data-store` or `container.privileged-workload`.
+`stride.tampering-mass-assignment`, `stride.disclosure-public-data-store`, and `stride.elevation-privileged-workload` live in the stride pack (formerly `api.mass-assignment`, `cloud.public-data-store`, `container.privileged-workload`). Kits that already load stride therefore also match those flags: Web/API gains public stores and privileged processes; Cloud gains mass assignment; Microservice gains public stores. Each switch still yields one Candidate. Builtin `cloud` and `container` packs add independent evidence-bound rules that those retired ids did not cover: unencrypted data stores, internet-exposed unauthenticated queues, workloads/stores/queues outside a trust zone, and host-network workloads. They do not reintroduce `cloud.public-data-store` or `container.privileged-workload`. Builtin `web` and `api` packs add CSRF, insecure cookies, and missing authorization (after authentication is already required). Builtin `microservice` pack adds missing mTLS. `web.missing-csrf-protection` binds library `missing-csrf-protection`, not the authentication library, so CSRF does not inherit T1190.
+
+Builtin `api`, `web` and `container` packs also cover the remaining OWASP API Security Top 10 (2023) items that the authentication, authorization and mass-assignment rules did not reach: `api.excessive-data-exposure` (API3, `response_filtering`), `api.unrestricted-resource-consumption` (API4, `request_size_limit`), `api.ssrf-user-url-fetch` (API7, `fetches_user_url` with no `url_allowlist`), `api.unsafe-third-party-consumption` (API10, `third_party_api` with no `response_validation`), `api.deprecated-version-exposed` (API9, `deprecated`), plus `web.debug-errors-exposed` and `web.permissive-cors` (API8, `debug_errors` and `cors_wildcard`). Container and cloud hardening adds `container.root-user` (`run_as_root`), `container.writable-root-filesystem` (`readonly_rootfs`), `container.mutable-image-tag` (`image_pinned`) and `cloud.missing-network-policy` (`network_policy`), alongside the existing host-network and privileged-workload rules. Each of these binds a dedicated threat library and a control catalog entry, so accepting a candidate records a mapped CWE, OWASP and (where applicable) STRIDE key rather than a generic one. `container.mutable-image-tag` maps to CWE-494 and `cloud.missing-network-policy` to CWE-923; both default `true` because they describe a control a hardened workload is expected to have.
+
+## Rule regression matrix
+`tests/rules.rs` is the oracle for the builtin packs. Every rule must have exactly one positive fixture that fires and one negative fixture that stays silent; a rule without a pair, a fixture naming an unknown rule, or a negative fixture that fires all fail the suite. Three further guards keep the packs honest: the sorted rule id list is frozen (rule ids are persisted in `rule_exceptions` and hashed into candidate fingerprints, so a rename would silently orphan stored review decisions), every rule must resolve to a pack that at least one kit profile loads, and every `threat.library_id` and recommended `control_id` must resolve to a row the seed created. Adding a rule therefore means adding its fixture pair, its library item, its control, and its id to the snapshot in the same change.
+
+## Modeling profiles
+Analyze selects embedded rule packs from the threat model `profile` (modeling kit). Element context includes linked `assets`, `data`, `boundaries`, and `handles_restricted_data` (true when a linked data object's sensitivity or classification is confidential, restricted, secret, or high). `stride.disclosure-restricted-data` fires only when that flag is true and the component is internet exposed. Accepting it records control `isolate-restricted-data`. The recorded recommendation is that same control. It does not inherit an ATT&CK technique.
+
+- `sdl` → core + stride + attack (mesh spoofing excluded)
+- `web-api` → core + stride + web + api + attack
+- `cloud` → core + stride + cloud + container + attack
+- `microservice` → core + stride + api + container + microservice + attack (includes mesh spoofing)
+- unset → full builtin pack
+
+`stride.spoofing-unauthenticated-mesh` belongs to the microservice pack even though its id starts with `stride.`. Analysis runs and candidates record the selected packs as `rule_pack_version` (for example `core@1.0.0+stride@1.0.0+attack@1.0.0`). The `attack` pack is reserved for org-published ATT&CK-specific rules; builtin mappings live on existing libraries/rules. Analyze merges library taxonomy with optional `threat.taxonomy` onto `threat_candidates.taxonomy_json`. Mappings are evidence-bound (for example public unauthenticated entry → T1190; mesh spoofing does not inherit T1190 from the shared `spoofing-entry` library).
+
+Organization-published rule versions (`POST /rule-versions` then `POST /rule-versions/{id}/publish`) are merged into Analyze in addition to the profile packs; the pack version string gains `+org@published`.
+
+A model rule exception (`POST /threat-models/{id}/rule-exceptions`, `threat.review`) records `rule_id`, a required reason, and an optional RFC3339 `expires_at`. Analyze skips hits for that rule while the exception is active (`expires_at` null or still in the future) and records `skipped_by_exception` on the run summary. The same run still stores each skipped hit in `analysis_results` with disposition `skipped_exception`, and keeps recorded hits as `recorded`. `GET /analysis-runs/{id}/results` lists them. It does not delete pending candidates already stored. A second exception for the same rule on the same model is rejected. `DELETE /rule-exceptions/{id}` removes it. File Analyze has no stored model, so exceptions apply only to stored-model runs (HTTP Analyze and Analysis Policy). Creating or deleting an exception is a routine audit event on resource `rule_exception`. Technical reports list active exceptions (rule id, reason, expiry) so a suppressed rule is visible even when it produced no candidate.
 
 ## Lifecycle
-Draft → Testing → Review → Published → Deprecated → Archived. Published versions are immutable.
+Draft → Published (v1). Published versions are immutable. `rule.publish` permission is required to publish.
 
 ## Tests
 Positive, negative and regression tests. Simulation is read-only.
+
+The builtin packs are covered by the rule regression matrix in `tests/rules.rs` (see above), in addition to the per-rule unit tests in `src/engines/rule.rs` that assert the specific severity, STRIDE category, library and recommended control of a hit.
+
+`POST /api/v1/rules/simulate` evaluates `yaml_text` (or a stored `rule_version_id`) against a threat model's canonical architecture and returns hits without inserting candidates. Admin Rule versions UI exposes Simulate against a selected model. CLI `rule simulate` remains available for offline files.
 
 
 ---
@@ -568,18 +771,14 @@ Positive, negative and regression tests. Simulation is read-only.
 # Control Engine
 
 ## Control
-Objective, description, implementation guidance, verification procedure, evidence requirements, owner, status, automation metadata, taxonomy mappings and references.
-
-## Mapping
-Threat ↔ Control is many-to-many (`GET`/`POST /controls/{id}/threats`).
-
-## Implementation
-A library Control is instantiated in project/model context as ControlImplementation.
+Objective, description, implementation guidance, verification procedure, evidence requirements, owner, status, taxonomy mappings and references.
 
 Statuses:
-Not Implemented, Partially Implemented, Implemented, Verified, Not Applicable (`PATCH /controls/{id}`). Verification records pass/partial/fail.
+Not Implemented, Partially Implemented, Implemented, Verified, Not Applicable, Failed (`PATCH /controls/{id}`).
 
-Verification stores procedure/result/evidence/actor/time.
+`GET /control-catalog` returns objective, implementation guidance, verification procedure, evidence requirements, and taxonomy so Workspace can show how to implement and what evidence to record. `GET /controls` lists implementations whose status is not `verified` or `not_applicable`, scoped like the findings inbox, and the dashboard counts them as `open_controls`. Verification (`POST /controls/{id}/verify`) records pass/partial/fail and maps to `verified` / `partially_implemented` / `failed`. `GET /controls/{id}/verifications` lists that history for anyone who can read the model. A `pass` is rejected when the catalog states evidence requirements and no evidence row is linked to that implementation (`related_type=control`). Partial and fail do not require that link. Owner is free text. Canonical export includes each verification under `security.verifications` and writes it back on import. Revision compare lists each verification by its notes, or by result when notes are blank.
+
+Threat ↔ Control is many-to-many: `GET`/`POST /controls/{id}/threats` plus the optional `threat_id` on create/accept. Accepting `stride.disclosure-restricted-data` or `stride.disclosure-reachable-restricted-data` records `isolate-restricted-data`. Accepting `stride.tampering-unauthenticated-integrity` records `authenticate-high-integrity`.
 
 
 ---
@@ -591,19 +790,22 @@ Verification stores procedure/result/evidence/actor/time.
 Validation Rules are independent from Threat Rules.
 
 Output levels:
-- Error: model cannot safely be analyzed/published.
+- Error: model cannot safely be analyzed or published. `POST /threat-models/{id}/transition` to `published` is refused while any error remains, and the message lists the error codes. Warnings do not block publish. Earlier transitions stay available so review can see the issues.
 - Warning: suspicious or incomplete modeling.
 - Info: improvement suggestion.
 
 Examples:
-- dangling flow
+- dangling flow (`DANGLING_FLOW`)
 - missing source/target
-- boundary inconsistency
-- missing protocol
-- externally exposed component without required metadata
-- invalid taxonomy reference
-- duplicate IDs
-- invalid revision references
+- boundary inconsistency (`BOUNDARY_PARENT_MISSING`, `BOUNDARY_MEMBER_MISSING`, `UNKNOWN_BOUNDARY`, `BOUNDARY_CYCLE`)
+- missing protocol (`MISSING_PROTOCOL`)
+- externally exposed component without required metadata (`EXPOSED_WITHOUT_AUTH_METADATA`)
+- duplicate IDs (`DUPLICATE_ID`)
+- flow `data_ids` that do not match an inventory data record (`UNKNOWN_DATA`)
+- data-record `element_ids` that do not match an architecture element (`UNKNOWN_DATA_ELEMENT`)
+- asset `element_ids` that do not match an architecture element (`UNKNOWN_ASSET_ELEMENT`)
+
+Invalid taxonomy references are rejected on threat, library, and control mapping writes (`invalid taxonomy reference`), not by architecture validate. Invalid revision ids 404 on restore and diff.
 
 Validation is run before analysis and may also be run independently.
 
@@ -646,18 +848,22 @@ Built-in plugins/rules can be embedded in the binary. External plugins are optio
 JSON/YAML are the canonical bidirectional Threat Model formats.
 
 ## Import pipeline
-File/Text/URL → Format Detection → Parser → Normalized Intermediate Model → Validation → Import Draft → User Review → Commit.
+File/Text → Format Detection → Parser → Normalized Intermediate Model → Validation → Import Draft → User Review → Commit.
 
-Parsers never directly mutate the formal model.
+Parsers never directly mutate the formal model. HTTP `POST /api/v1/threat-models/{id}/import` stores one pending draft per organization+model (`import_drafts`). The live architecture is unchanged until `POST /import-draft/commit`. `GET /import-draft` returns the current draft with a live diff and `can_commit`; `DELETE /import-draft` discards it. Re-import replaces the pending draft. Locked architecture rejects a new draft. Drafts with validation errors stay reviewable but cannot commit.
+
+Internal apply (`import_model`) is reserved for template apply and snapshot restore. Template apply still rejects invalid payloads and does not create a draft. Snapshot restore uses the same apply path: when the revision contains `security`, that block replaces the live security records. A revision without `security` leaves them in place. URL fetch is deferred (SSRF). CLI `import` parses and validates a file; it does not write a stored threat model.
 
 ## Formats
-v1: canonical JSON/YAML. Markdown/HTML import extract a fenced or `<pre>`/`<code>` canonical payload into the same draft pipeline; PDF import is deferred. External adapters remain reserved.
+v1: canonical JSON/YAML. Markdown import takes the first `yaml`/`yml`/`json` fenced block (or an unlabeled fence). HTML import takes the first `<pre>` or `<code>` block. Both share the HTTP draft parser and CLI `import`/`analyze`/`validate`. PDF import returns an honest deferred error. External modeling-tool adapters remain reserved.
 
 ## Security formats
-Generic security finding import: HTTP `POST /api/v1/threat-models/{id}/findings/import` parses SARIF 2.1 into Finding + Evidence (`source=sarif`) without asserting a Threat. SBOM adapters remain reserved.
+Generic security finding import: `POST /api/v1/threat-models/{id}/findings/import` accepts SARIF 2.1 JSON (`{content}`) and creates Finding + Evidence (`source=sarif`). It does not automatically assert a Threat, does not fetch URLs, and skips duplicate fingerprints. Unique component name/id matches are recorded on evidence. SBOM adapters remain reserved.
 
 ## Export
-JSON, YAML, Markdown, HTML, SVG/PNG diagram. Native PDF remains deferred. `GET /threat-models/{id}/diagram` renders from canonical Architecture.
+JSON, YAML, Markdown, HTML, SVG/PNG diagram. Markdown and HTML wrap canonical YAML so the same file can be imported again. When the model has threats, scenarios, risks, controls, findings, remediations, non-file evidence, references, threat candidates, rule exceptions, risk treatments, control verifications, or comments, export adds a `security` block with those records. File evidence stays in local storage and is not copied into the file. Removing evidence (`DELETE /evidence/{id}`) deletes its bytes and its `storage_objects` row as well, so the export never has to account for an orphan. `POST /import-draft/commit` replaces the target model's threats, scenarios, risks, and controls when `security` is present. Findings, remediations, non-file evidence, references, candidates, rule exceptions, and comments are replaced only when that key is present, so an older export does not erase them. Replacing risks and controls deletes their treatments and verifications first; those histories are written back only when the file includes them. Imported candidates are not tied to an analysis run. An id that is free is kept; an id that already belongs to another model is replaced with a new one. An accepted threat keeps `candidate_id` when that candidate is in the same file, so the recorded explanation still resolves after import. `analysis_policy` and `profile` travel with the file. Import and snapshot restore write them back when the field is present. Assets and data objects in the canonical file replace the target model's inventory, including an empty list. Snapshot restore and import also write the captured model name, description, environment, and tags. Applying a template does not rename the target model. Snapshot restore also writes `architecture_locked` when the revision includes it, and can rewrite a locked architecture when the caller holds `model.lock`. Snapshot restore writes lifecycle `status` back when the revision includes it, without walking the transition graph and without firing the publish analysis trigger. File import leaves the lock and lifecycle unchanged and still refuses to commit while the model is locked. A file without `security` leaves existing records in place. `GET /threat-models/{id}/export?format=pdf` returns a deferred error instead of another format: canonical-model export to PDF is not a supported target, because a PDF of a YAML model carries no information the file does not. This is separate from report PDFs, which are supported (`GET /reports/{id}/pdf`, see Report System).
+
+`GET /api/v1/threat-models/{id}/diagram?format=svg|png` renders a faithful DFD from the current canonical Architecture (no canvas screenshot, no threat/risk overlays). HTML reports inline the same SVG; Markdown reports keep the text inventory.
 
 ## External adapters
 Adapter interface reserved for Threat Dragon, Microsoft Threat Modeling Tool, IriusRisk and custom enterprise formats; implement only validated formats.
@@ -673,7 +879,7 @@ Adapter interface reserved for Threat Dragon, Microsoft Threat Modeling Tool, Ir
 `/api/v1`
 
 ## Resource groups
-Auth, Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions, Snapshots, Architecture Elements, Data Flows, Boundaries, Threats, Candidates, Risks, Controls, Evidence, Findings (`POST /threat-models/{id}/findings/import` SARIF 2.1), Remediation Tasks, Libraries, Rule Packs, Analysis Runs, Jobs, Reports, Imports/Exports, Audit, API Tokens.
+Auth (email/password plus a TOTP second factor: `POST /auth/login` returns `{mfa_required, challenge, expires_at}` instead of `{token, user}` when the account has a confirmed factor, otherwise the response is unchanged; `POST /auth/mfa/verify` answers a challenge with a 6-digit `code` or a single-use recovery code and issues the session; `GET /auth/mfa` reports `available`, `enabled`, `confirmed_at` and `recovery_codes_remaining`; `POST /auth/mfa/enroll` returns the base32 secret and provisioning URI once; `POST /auth/mfa/confirm` enables the factor and returns the recovery codes once; `POST /auth/mfa/disable` needs the account password plus a valid code), Organizations, Teams, Users, Roles, Permissions, Projects, Threat Models, Revisions (`GET /threat-models/{id}/diff` includes assets, data objects, comments, references, rule exceptions, treatments, verifications, evidence, controls, findings, and remediations), Snapshots, Architecture Elements, Data Flows, Boundaries, Threats (`POST /threat-models/{id}/threats` instantiates a library item when `library_id` is given and otherwise records a hand-written threat with `title` required and `generated_by=manual`, creating no scenario/risk/finding/remediation; `DELETE /threats/{id}` is refused while a risk, finding, or control still references it), Candidates (`GET /candidates` org inbox of `status=candidate` rows, including `assignee`, optional exact `assignee` query; per-model `GET /threat-models/{id}/candidates` unchanged; `PATCH /candidates/{id}` updates severity/assignee while pending; `POST /candidates/bulk` accept/reject/suppress up to 100 ids), Scenarios (`POST /threat-models/{id}/scenarios` adds a scenario to a threat on that model; `PATCH`/`DELETE /scenarios/{id}`), Rule exceptions (`GET`/`POST /threat-models/{id}/rule-exceptions` records a reason so Analyze skips that rule until `DELETE /rule-exceptions/{id}` or `expires_at` passes), Model members (`GET`/`POST /threat-models/{id}/members` and `DELETE /threat-models/{id}/members/{user_id}` grant a role on one model; grant/revoke need project admin), Model audit (`GET /threat-models/{id}/audit` lists events for that model; `GET /audit-events` stays organization-wide), Risks (`POST /threat-models/{id}/risks` records a scored risk, optional scenario/threat; `DELETE /risks/{id}`; `POST /risks/{id}/treat`; `PATCH /risks/{id}/status`; `GET /risks/{id}/treatments, GET /controls/{id}/verifications`), Controls (`GET /controls` org inbox of implementations whose status is not `verified` or `not_applicable`; `PATCH /controls/{id}` status/owner; `GET`/`POST /controls/{id}/threats`; `DELETE /controls/{id}`; `GET /control-catalog` includes objective, implementation guidance, verification procedure, and evidence requirements), Evidence (`DELETE /evidence/{id}` removes the record, its file bytes and its storage row; refused while it is the last evidence behind a passed verification), References (`GET`/`POST /threat-models/{id}/references` cites an `http(s)` URL on a record that already exists on that model; `DELETE /references/{id}`), Findings (`POST /threat-models/{id}/findings/import` SARIF 2.1 → Finding+Evidence, no Threat; ModelWrite; 8MiB; max 500 results; fingerprint skip; `DELETE /findings/{id}` also removes its remediation tasks; `GET /threat-models/{id}/findings/export` emits a SARIF 2.1.0 log with `application/sarif+json`; ModelRead; findings in `resolved` or `closed` are omitted so a scanner closes their alerts, `accepted_risk` is exported at `note` level, and the emitted `ruleId`/`message`/`uri`/`startLine` reproduce the importer's fingerprint so re-importing an export dedupes), Remediation Tasks (`PATCH`/`DELETE /remediation/{id}`), Libraries, Rule Packs, Analysis Runs, Analysis Policy (`PUT /threat-models/{id}/analysis-policy`), ATT&CK (`GET/POST /attack-catalog`, `GET /threat-models/{id}/attack-coverage`, `GET /threat-models/{id}/attack-navigator`), Jobs, Reports (technical Markdown/HTML cites control owner, notes, catalog evidence requirements, and control-linked evidence; `GET /reports/{id}/pdf` renders the stored report body to PDF, serving `application/pdf` with an attachment filename, for either stored format), Imports/Exports (`GET /threat-models/{id}/export?format=markdown|html` wraps canonical YAML for re-import; canonical `format=pdf` is deferred; `POST /threat-models/{id}/import` creates a reviewable draft from YAML/JSON, Markdown fenced canonical, or HTML `<pre>`/`<code>`; PDF is deferred; `GET`/`DELETE /import-draft` and `POST /import-draft/commit` review or apply it), Diagram (`GET /threat-models/{id}/diagram`), Audit, API Tokens.
 
 ## Patterns
 GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.
@@ -682,12 +888,13 @@ GET list/detail; POST create/action; PATCH update; DELETE only where semanticall
 Examples:
 - `/api/v1/jobs/{id}/events`
 - `/api/v1/analysis-runs/{id}/events`
+- `/api/v1/analysis-runs/{id}/results`
 
 ## Authorization
 Every endpoint checks authentication, organization membership, permission and object-level access.
 
 ## OpenAPI
-Generated from utoipa; generated TS client is the only frontend API boundary.
+Generated from utoipa and served at `/api/v1/openapi.json`; it is the HTTP contract. Every route the router registers carries a `#[utoipa::path]` attribute and is listed in `ApiDoc`, and `tests/openapi.rs` checks the generated document against the router in both directions: a registered route that is not published fails, and a published route the router does not serve also fails. Request bodies and response shapes are inferred from the handler signatures, so a handler returning a JSON value publishes the path and method without a further schema. The React app currently uses a hand-maintained TypeScript client (`web/src/api.ts`) kept aligned with that contract. Generating a TS client from OpenAPI remains the intended long-term boundary and is not required for v1 correctness.
 
 
 ---
@@ -717,6 +924,8 @@ Global bounded worker pool + per-job-type concurrency + organization quota.
 ## Progress
 Persist coarse progress and stream events through SSE; polling remains fallback.
 
+Workspace Analyze uses `POST /threat-models/{id}/analyze?wait=false`, then listens on `/analysis-runs/{id}/events` (with `GET /jobs/{id}` polling if SSE is missed). Both the job and the analysis run are readable only by callers who can read the model in the payload. The API still defaults to `wait=true` for CLI/tests and callers that need a synchronous response. Analysis Policy can enqueue the same analysis job on architecture save, model publish, or a delayed `schedule_hours` tick (`trigger` = `save` / `publish` / `scheduled`).
+
 ## Job types
 Analysis, Import, Export, Report, Validation, Rule Test, Plugin Execution.
 
@@ -742,13 +951,18 @@ Every generated report records:
 This makes historical results reproducible and explainable.
 
 ## Pipeline
-Report Request → Job → Structured Report Model → Template Engine → HTML → PDF renderer where needed.
+Report Request → Structured Report Model → Template Engine → Markdown or HTML → optional PDF.
+
+Markdown and HTML are stored as the report body. PDF is a render target rather than a stored format: `GET /reports/{id}/pdf` renders the stored body on demand, so a report keeps one source of truth and a PDF can be produced at any time without a second copy in the database. Both stored formats render: HTML reports are flattened to the same block structure as Markdown ones (skipping `<head>`, `<style>` and the inline SVG, and leaving an explicit note that the diagram lives in the HTML report).
+
+## PDF rendering
+`engines/pdf` lays text out with the built-in Helvetica/Helvetica-Bold fonts and the standard AFM advance widths, so it needs no font files and no text-shaping dependency. It supports the subset the built-in templates emit — level 1–3 headings, `-` bullets and paragraphs — with word wrapping, a hanging bullet indent, page breaks that keep a heading with its first line, and a per-page footer. A word wider than the column is broken rather than allowed to overflow, and a safety factor on the measured width keeps a metric error from pushing a line past the right margin. The architecture diagram is deliberately not embedded: the diagram SVG carries text, resolving it needs system fonts, and the slim runtime image has none, so the HTML report stays the only rendering that inlines the DFD. Canonical-model export to PDF is a separate, still-deferred path (see Import/Export); this PDF is the report.
 
 ## Templates
-Templates are versioned and customizable at organization level. Keep rendering independent from domain objects.
+Built-in templates ship in `templates/report-*.md|html`. Organizations can override any kind/format pair via `GET/PUT/DELETE /api/v1/report-templates`. Rendering stays MiniJinja and independent from domain object structs. Invalid template syntax is rejected on save.
 
 ## Outputs
-PDF, HTML, Markdown. Architecture diagrams can be SVG/PNG.
+Markdown and HTML are generated in-process. HTML includes an inline architecture SVG (same renderer as diagram download), architecture inventories (elements, flows, boundaries, assets, and data objects) and print CSS for browser print-to-PDF. Markdown keeps the text inventory only. Flow lines include classification and CIA values when those properties are set, and omit the ones that are blank. Technical reports list each finding with its severity, status, and source, including scanner imports (`source=sarif`). Executive reports list the same finding lines so leadership sees open scanner and review findings without the full technical inventory. Posture stays acceptable only when no open high risk (score at least 12) and no open or in-progress high or critical finding remains. An open high finding alone raises posture to high findings; both together say high risks and findings remain open. Resolved findings do not raise it. Both reports list each remediation task with its status, title, linked finding title when that finding still resolves, and assignee or due date when recorded. A task whose finding id does not resolve is marked missing. An empty task list stays empty; the report does not invent a task from a finding title. They list each control with status, owner, notes, catalog evidence requirements, control-linked evidence, and the latest verification result and notes when a verification row exists. They list each formal threat with its severity and status; when the threat still points at a candidate, the line also includes that candidate's rule id, stored evidence text, inventory citations, and recommendation strings. A dangling candidate id is marked missing rather than filled in. Library threats are labeled with their library id and do not receive a rule explanation. They also list each threat scenario with the parent threat title, the actor when one is recorded, and the description when it is non-blank. A scenario whose threat id does not resolve is marked missing rather than filled in. A blank actor is omitted. Risk lines include the linked scenario title when `scenario_id` is set, or `scenario missing` when that id does not resolve. Risks with no scenario omit that suffix. They also list pending threat candidates (`status=candidate`) with severity, rule id, stored evidence text, inventory citations taken from the explanation context (owning project name when recorded, plus linked data, assets, and trust boundaries), and stored recommendation strings. Blank or non-string recommendation entries are omitted. Active rule exceptions are listed with rule id, reason, and expiry when set, so a report shows why a rule was not allowed to create a candidate. Expired exceptions are omitted. External references are listed with title, URL, and related type. Model comments are listed as author, body, and related type when the comment cites a record. Fields that are absent are omitted; the report does not invent them. Accepted, rejected, and suppressed candidates are not repeated in that section. `GET /reports/{id}` returns that stored body only when the caller can read the model; Workspace can reopen it in the preview, download the body again, or download it as a PDF (`GET /reports/{id}/pdf`, `application/pdf`). Reading a report needs `model.read`, so downloading one does too.
 
 
 ---
@@ -758,7 +972,11 @@ PDF, HTML, Markdown. Architecture diagrams can be SVG/PNG.
 # Security Design
 
 ## Authentication
-Email/password in v1, Argon2id, email verification, reset, rate limits, temporary lock, session management and logout-all. OIDC is reserved; MFA architecture is reserved.
+Email/password in v1, Argon2id, email verification, password reset, rate limits, temporary lock, session management and logout-all. OIDC is reserved.
+
+TOTP second factor (RFC 6238) is available on the password path. `POST /auth/login` answers with `{mfa_required, challenge, expires_at}` instead of a session when the account has a confirmed factor; `POST /auth/mfa/verify` answers the challenge with a 6-digit code or a single-use recovery code. A challenge expires after 5 minutes and is burned after 5 wrong codes. Codes are accepted within ±1 time step (30s) so clock drift does not lock a user out. The shared secret is stored only as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_MODEL_ENCRYPTION_KEY`; when that key is absent enrolment is refused (`available: false`) instead of storing a plaintext secret. Recovery codes are stored as SHA-256 hashes and are single-use. Enrolment, confirmation, success/failure of verification, and disable all write audit events.
+
+v1 local delivery: `POST /auth/password-reset/request` and `POST /auth/email-verification/request` return one-time plaintext tokens in the API response (tokens are stored only as SHA-256 hashes). SMTP outbox is reserved. Setup owners are marked verified; invited users start unverified. `POST /auth/change-password` keeps the current session and revokes others; password-reset confirm and logout-all revoke every session for the user.
 
 ## Authorization
 Permission-based RBAC with project-level overrides. Object-level authorization is mandatory.
@@ -770,10 +988,10 @@ Every tenant-owned record has organization_id. Repository methods require tenant
 Validate JSON/YAML, Markdown/HTML/PDF parsing, archive/file paths, URLs and MIME types. Protect against SSRF, path traversal, oversized files and malicious parser content.
 
 ## Web security
-CSRF strategy, CSP, secure cookies where used, security headers, strict CORS, request size limits and rate limiting.
+CSRF strategy, CSP (`Content-Security-Policy` with `default-src 'self'` and `frame-ancestors 'none'`), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, secure cookies where used, strict CORS, request size limits and rate limiting.
 
 ## Plugins
-Capability deny-by-default; sandbox WASM; no implicit network/process/filesystem.
+Capability deny-by-default; external manifests load from `{THREAT_MODEL_HOME}/plugins/*/manifest.json` with denied capabilities stripped. WASM sandbox execution is deferred.
 
 ## Secrets
 Never store plaintext credentials/API keys/private keys. Store references to external secret providers when needed.
@@ -790,18 +1008,27 @@ The platform itself must have its own threat model and security test suite.
 
 ## RBAC
 Fixed built-in roles plus custom roles. Fine-grained permissions such as:
-project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, rule.publish, report.generate, admin.*
+project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
+
+`rule.publish` gates `POST /rule-versions/{id}/publish` (draft → published). Draft rule versions are created with `POST /rule-versions` (admin). Published versions are treated as immutable.
 
 ## Scope
-Organization roles can be overridden at Project membership level.
+Organization roles can be overridden at Project membership level, and again on a single threat model.
+`GET/POST /projects/{id}/members` lists and grants enriched memberships (`email`, `display_name`, `role_name`).
+`DELETE /projects/{id}/members/{user_id}` revokes a project override.
+`GET/POST /threat-models/{id}/members` and `DELETE /threat-models/{id}/members/{user_id}` grant a role that applies only to that model. Grant and revoke require project admin, not the model role itself, so a model member cannot widen access.
+Authorization checks (`on_project`, then `on_model`) accept the caller’s organization permissions, a matching project-membership permission, or a matching model-membership permission. A model role does not open sibling models or other projects. The same role's permissions apply to that model's writes: architecture, threats, risks, controls, evidence, comments, analysis, and reports. Shared catalogs (libraries, taxonomy, control catalog, templates) are readable when any membership grants `model.read`. Analysis jobs and runs are readable only when the caller can read the model named in the job payload or run. Projects and model lists for a caller without organization `project.read` include only the projects and models that membership actually opens. Dashboard counts, search, and the organization candidate, control, finding, and remediation inboxes use the same scope: organization `model.read` sees every model; otherwise only models the caller can read. Workspace Audit lists events for the open model (`GET /threat-models/{id}/audit`) for anyone who can read that model, and the tab filters by exact action and resource type. Optional exact `action` and `resource_type` query parameters filter that list and `GET /audit-events`. Administration lists the organization-wide events when the caller holds `audit.read`, with the same filters. `GET /audit-events` remains organization-wide and requires `audit.read`.
 
 ## Audit
 Immutable AuditEvent includes actor, organization, resource type/id, action, timestamp, IP, user agent, before/after, request ID and metadata.
 
 ## Retention
-Critical security events retained long-term; routine events follow organization policy.
+Critical security events retained long-term; routine events follow organization policy configured at `GET/PUT /api/v1/retention-policy` (admin). `POST /api/v1/retention-policy/purge` deletes aged routine audit events, reports, jobs, and analysis runs for the organization.
 
-Critical examples: permission changes, risk overrides/acceptance, model publish/lock, rule publish, control verification, token lifecycle.
+Critical examples: permission/token/user lifecycle, project and model membership grants (`project_member`, `threat_model_member`), risk overrides/acceptance, risk status changes (`status`), model lock/transition, control verification (`verify`), password/email auth events, two-factor events (`mfa_challenge`, `mfa_failed` on resource `user`; `mfa_login` on resource `session`; `mfa_enroll_started`, `mfa_enabled`, `mfa_disabled` on resource `user`), retention changes, import commit (`import_commit`), ATT&CK catalog import (`attack_catalog_import`), SARIF finding import (`import`). These actions are never purged. Recording a manual risk uses action `create` on resource `risk` and is routine.
+Routine examples: comment create/delete, generic model writes, analysis churn that is not security-critical, import draft create/discard, rule exception create/delete (`rule_exception`), external reference create/delete (`reference`), and core record removal, which audits `delete` on `threat`, `threat_scenario`, `risk`, `control`, `finding`, `remediation`, or `evidence` with the owning model in the metadata.
+
+Defaults: routine audit 365d, reports 365d, jobs 90d, analysis runs 365d (1–3650 allowed).
 
 
 ---
@@ -817,7 +1044,13 @@ Unit, domain, application, API integration, SQLite integration, security and mig
 Unit, component, Canvas and E2E tests.
 
 ## Rules
-Every rule has positive and negative tests; rule-pack changes run regression corpus.
+Every rule has positive and negative tests. `tests/rules.rs` enforces the rule regression matrix: each builtin rule must have exactly one positive fixture that fires and one negative fixture that stays silent, the sorted rule id list is frozen, every rule must belong to a pack some kit profile loads, and every referenced `threat.library_id` and recommended `control_id` must resolve to a seeded row. Adding a rule without its fixtures, library item, control, or snapshot entry fails the suite.
+
+## API contract
+`tests/openapi.rs` parses the router registrations out of `src/api.rs` and requires the generated OpenAPI document to match them exactly, in both directions. A route without a `#[utoipa::path]` attribute, or a published route with no route, fails the suite.
+
+## Packaging
+`scripts/generate_spec.py --check` fails when the generated specification drifts from `docs/`. `scripts/check_docker_context.py` fails when `.dockerignore` would drop something `include_str!` or rust-embed reads at compile time. The CI `image` job builds the container and requires it to migrate, serve `/api/v1/health` and the embedded UI, and run unprivileged.
 
 ## Security tests
 Tenant isolation, IDOR/object authorization, auth/session, upload/path/SSRF, plugin capabilities, audit integrity and API rate limits.
@@ -825,7 +1058,7 @@ Tenant isolation, IDOR/object authorization, auth/session, upload/path/SSRF, plu
 ## Quality gates
 Backend: fmt, clippy warnings-as-errors, test.
 Frontend: lint, typecheck, test, build.
-CI must fail on contract/schema/migration/rule regressions.
+CI must fail on contract/schema/migration/rule regressions. CI runs `cargo test --no-fail-fast` so one failing test target cannot hide the rest.
 
 
 ---
@@ -849,20 +1082,29 @@ config/, data/threat-model.db, attachments/, reports/, plugins/, cache/, logs/, 
 ## Configuration precedence
 Defaults → config file → environment variables → CLI arguments.
 
-## Default storage
-SQLite + local filesystem.
+## Environment variables
+- `THREAT_MODEL_HOME` — data directory (default `./.threat-model-home`).
+- `THREAT_MODEL_BIND` — listen address (default `127.0.0.1:8080`).
+- `THREAT_MODEL_ENCRYPTION_KEY` — base64 of 32 random bytes. Encrypts TOTP shared secrets at rest. When unset, two-factor enrolment is refused (`GET /auth/mfa` reports `available: false`) and the rest of the product is unaffected. Generate with `openssl rand -base64 32`.
 
-## Optional storage
-S3-compatible backend through StorageBackend abstraction.
+Secrets are read from the environment only and are never written to the database or a config file.
+
+## Default storage
+SQLite + local filesystem. Attachment bytes live under `{THREAT_MODEL_HOME}/attachments/` keyed `{organization_id}/{model_id}/{evidence_id}_{filename}`; the database stores only metadata (`storage_objects`, `evidence.storage_ref`). `StorageBackend` in `src/storage.rs` is the seam a second backend would implement.
 
 ## Upgrade
 Binary and data are separate. Startup runs SQLx pending migrations safely.
 
 ## Backup
-Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification.
+Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-modeling backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
 
 ## Docker
-A minimal single-container image can run the same binary. External database/middleware is not required.
+`docker compose up --build` runs the single binary as a non-root user with `THREAT_MODEL_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.
+
+### Verifying the image
+The image is verified by running the deployed artefact, not by inspecting the Dockerfile. `scripts/verify-image.sh` builds it and then requires that it migrate, answer `GET /api/v1/health`, serve the embedded UI, and report a non-root uid; CI runs the same steps in the `image` job, so a local run and the pipeline agree on what "the image works" means. It needs Docker and network access to pull the base images.
+
+`scripts/check_docker_context.py` covers the failure a developer without Docker cannot reproduce: `cargo build` embeds `rules/`, `templates/`, `examples/`, `data/attack/` and `web/dist` through `include_str!` and rust-embed, so a `.dockerignore` pattern that drops one of those paths breaks only the image build. The check resolves every compile-time input, accounts for the paths the Dockerfile copies in from an earlier stage, and fails listing any input an ignore pattern would exclude. It needs neither Docker nor the network, and CI runs it on every change.
 
 
 ---
@@ -874,22 +1116,23 @@ A minimal single-container image can run the same binary. External database/midd
 Commands:
 - `server`
 - `migrate`
-- `import`
-- `export`
+- `import` (parse/validate a canonical JSON/YAML file, or Markdown/HTML wrapping that payload; does not write a stored model)
+- `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; canonical PDF is deferred)
 - `analyze`
 - `validate`
-- `report`
+- `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
 - `rule test`
 - `rule simulate`
+- `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
 - `plugin`
 - `backup`
 - `restore`
 
 ## CI mode
-Headless commands read canonical JSON/YAML and return stable exit codes:
+Headless commands read canonical JSON/YAML (or Markdown fenced / HTML `<pre>` wrappers) and return stable exit codes:
 0 pass, 1 findings, 2 validation error, 3 runtime error.
 
-CLI uses the same application services as HTTP.
+CLI uses the same application services as HTTP. Coverage, Navigator, SARIF finding import and export, and report PDF rendering stay on HTTP because the CLI has no tenant session and no stored report to render.
 
 
 ---
@@ -916,7 +1159,7 @@ Never guess missing security semantics. Search the repository and docs first. Pr
 - Formatting/lint/typecheck/tests/build pass.
 
 ## Safe change order
-Domain → migration → application service → API/OpenAPI → generated client → UI → tests → docs.
+Domain → migration → application service → API/OpenAPI → hand-maintained or generated client → UI → tests → docs.
 
 ## No shortcuts
 Do not bypass repository authorization, disable audit, write directly to DB from handlers, hardcode tenant IDs, store secrets, or make rules directly mutate formal Threats.
@@ -932,7 +1175,11 @@ Do not bypass repository authorization, disable audit, write directly to DB from
 Professional threat modeling core: Canvas, architecture model, STRIDE/Core/Web/API/Cloud/Container rules, Threat Candidate review, Risk, Control/Verification, Evidence, Findings, remediation, validation, revision, audit, reports, CLI, REST/SSE, SQLite job system, plugins, single binary.
 
 ## v1.x
-More rule packs, taxonomy mappings, Enterprise ATT&CK catalog + Analyze mappings + coverage matrix + Navigator export (no automatic attack-path), external format adapters, S3, OIDC, MFA, richer integrations.
+Delivered: taxonomy mappings, Enterprise ATT&CK catalog + Analyze mappings + coverage matrix + Navigator export (no automatic attack-path), TOTP MFA with recovery codes, single-binary container image and an enforced CI quality gate, and a 34-rule builtin corpus covering the OWASP API Security Top 10 (2023) items the authentication, authorization and mass-assignment rules did not reach, plus container/cloud hardening (root user, writable root filesystem, unpinned image, missing network policy). The builtin packs are pinned by a rule regression matrix (`tests/rules.rs`) that requires a positive and negative fixture, a seeded threat library and control, and a loadable pack for every rule. The compressed specification is generated by `scripts/generate_spec.py` and CI fails when it drifts from its sources. The OpenAPI document now covers every registered route (171 method/path pairs, up from 68) and a test keeps it from drifting from the router again. A threat can be recorded by hand (`generated_by=manual`) when it came from neither a rule nor the library, without fabricating a scenario, risk, finding, or remediation. The seeded taxonomy catalog now carries every CWE and OWASP key the builtin threat libraries copy, so every library item can actually be instantiated. Core records have a complete lifecycle: evidence, threats, scenarios, risks, controls, findings, and remediation tasks can be removed, with reference guards that refuse to cascade into other security conclusions and an evidence guard that refuses to leave a passed verification unbacked. Findings export as a SARIF 2.1.0 log (`GET /threat-models/{id}/findings/export`) that round-trips with the importer's fingerprints, and stored reports render to native PDF (`GET /reports/{id}/pdf`).
+
+Remaining: external format adapters, OIDC, richer integrations, and further rule depth.
+
+Dropped: an S3-compatible storage backend (ADR-008). File evidence stays on the local filesystem.
 
 ## v2
 AI Agent, code-to-threat-model assistance, advanced Attack View, attack-path reasoning, collaborative editing, Jira/GitLab integrations.
@@ -964,3 +1211,12 @@ Security conclusions need repeatability, evidence and auditability. AI is deferr
 
 ## ADR-006: Candidate before Threat
 Rules generate candidates, not unreviewed formal threats, to reduce false positives and preserve human accountability.
+
+## ADR-007: TOTP secrets are encrypted at rest, and enrolment fails closed
+A TOTP shared secret must be recoverable to compute codes, so it cannot be a reference to an external secret store the way a webhook credential can. It is therefore stored as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_MODEL_ENCRYPTION_KEY`, which is read from the environment only. When the key is absent, enrolment is refused and `GET /auth/mfa` reports `available: false` — the platform will not fall back to storing a plaintext secret. Recovery codes are hashed with SHA-256, matching session-token handling, and are single-use.
+
+## ADR-008: Filesystem is the only storage backend; StorageBackend stays a seam
+Attachment bytes are written to `{THREAT_MODEL_HOME}/attachments/`. An S3-compatible backend was scoped and deliberately dropped: it would have added a network dependency to the single-binary story for the one feature that needs blob storage (file evidence, capped at 2 MiB), and the environment could not resolve the official AWS SDK. `StorageBackend` in `src/storage.rs` remains the single narrow interface (put/get) a future backend would implement, so the decision is reversible without touching callers. Backups consequently cover the database only; `attachments/` must be copied separately.
+
+## ADR-009: OIDC is deferred until a maintained JWT library is available
+OIDC was specified (per-organization providers, `user_identities` linking, PKCE, JWKS, RS256/ES256 only). It is deferred because the planned `jsonwebtoken` crate is unavailable in the build environment, and the alternative — hand-writing JWT parsing and `alg`/`exp`/`nonce`/`aud`/`iss` validation on top of `ring` — puts a classic authentication-bypass surface into a security product. Local password authentication plus TOTP remains the supported path until a maintained library can be added.

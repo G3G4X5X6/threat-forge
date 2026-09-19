@@ -41,6 +41,23 @@ pub struct LoginResponse {
     pub user: AuthUser,
 }
 
+/// The password was accepted but a second factor is still required. Kept as its own shape so
+/// a client that only reads `token`/`user` keeps working unchanged.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MfaChallengeIssued {
+    pub mfa_required: bool,
+    pub challenge: String,
+    pub expires_at: String,
+}
+
+/// `login` either issues a session outright or asks for the TOTP/recovery second factor.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum LoginOutcome {
+    Session(LoginResponse),
+    MfaRequired(MfaChallengeIssued),
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProject {
     pub name: String,
@@ -285,9 +302,25 @@ pub struct PatchThreat {
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-pub struct CreateThreatFromLibrary {
-    pub library_id: String,
+pub struct CreateThreat {
+    /// Instantiate a threat library item. Omit it to record a threat the analyst identified, in
+    /// which case `title` is required and the threat is stored with `generated_by = "manual"`.
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
     pub affected_element_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub severity: Option<String>,
+    #[serde(default)]
+    pub stride: Option<String>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
+    #[serde(default)]
+    pub taxonomy: Option<Vec<crate::domain::TaxonomyMapping>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -389,7 +422,7 @@ pub async fn login(
     state: &AppState,
     req: LoginRequest,
     ip: Option<String>,
-) -> AppResult<LoginResponse> {
+) -> AppResult<LoginOutcome> {
     let email = req.email.trim().to_ascii_lowercase();
     state.limiter.check(&email)?;
     let row = sqlx::query_as::<_, (String, String, String, String, String, i64, Option<String>)>(
@@ -429,6 +462,24 @@ pub async fn login(
         .execute(&state.pool)
         .await?;
     state.limiter.clear(&email);
+
+    // A confirmed second factor blocks session issuance until the challenge is answered.
+    if mfa_is_confirmed(&state.pool, &user_id).await? {
+        let issued = issue_mfa_challenge(state, &org_id, &user_id).await?;
+        audit(
+            &state.pool,
+            Some(&org_id),
+            Some(&user_id),
+            "user",
+            Some(&user_id),
+            "mfa_challenge",
+            ip,
+            json!({}),
+        )
+        .await?;
+        return Ok(LoginOutcome::MfaRequired(issued));
+    }
+
     let resp = issue_session(state, &user_id).await?;
     audit(
         &state.pool,
@@ -441,7 +492,7 @@ pub async fn login(
         json!({}),
     )
     .await?;
-    Ok(resp)
+    Ok(LoginOutcome::Session(resp))
 }
 
 async fn issue_session(state: &AppState, user_id: &str) -> AppResult<LoginResponse> {
@@ -466,6 +517,437 @@ async fn issue_session(state: &AppState, user_id: &str) -> AppResult<LoginRespon
     .execute(&state.pool)
     .await?;
     Ok(LoginResponse { token, user })
+}
+
+// ---------------------------------------------------------------------------------------
+// TOTP second factor for the local password path.
+// ---------------------------------------------------------------------------------------
+
+/// How long a second-factor challenge stays valid after a correct password.
+const MFA_CHALLENGE_TTL_MINUTES: i64 = 5;
+/// Wrong codes allowed per challenge before the challenge is burned.
+const MFA_CHALLENGE_MAX_ATTEMPTS: i64 = 5;
+const MFA_ISSUER: &str = "Threat Forge";
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MfaStatus {
+    /// False when no `THREAT_MODEL_ENCRYPTION_KEY` is configured, so enrolment would fail closed.
+    pub available: bool,
+    pub enabled: bool,
+    pub confirmed_at: Option<String>,
+    pub recovery_codes_remaining: i64,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MfaEnrollment {
+    pub secret: String,
+    pub otpauth_uri: String,
+    pub issuer: String,
+    pub account: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct MfaConfirmation {
+    pub confirmed_at: String,
+    /// Shown once. Only hashes are stored.
+    pub recovery_codes: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MfaCode {
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MfaDisable {
+    pub password: String,
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct MfaVerify {
+    pub challenge: String,
+    pub code: String,
+}
+
+fn mfa_now() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp()).unwrap_or(0)
+}
+
+fn mfa_key(state: &AppState) -> AppResult<&str> {
+    state.config.mfa_encryption_key.as_deref().ok_or_else(|| {
+        AppError::Validation(
+            "MFA is unavailable: THREAT_MODEL_ENCRYPTION_KEY is not configured (base64 of 32 bytes)"
+                .into(),
+        )
+    })
+}
+
+async fn mfa_is_confirmed(pool: &SqlitePool, user_id: &str) -> AppResult<bool> {
+    let confirmed: Option<Option<String>> =
+        sqlx::query_scalar("SELECT confirmed_at FROM user_mfa WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(pool)
+            .await?;
+    Ok(matches!(confirmed, Some(Some(_))))
+}
+
+async fn mfa_secret_for(state: &AppState, user_id: &str) -> AppResult<String> {
+    let key = mfa_key(state)?.to_string();
+    let secret_enc: String =
+        sqlx::query_scalar("SELECT secret_enc FROM user_mfa WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::Validation("MFA is not enrolled for this account".into()))?;
+    crate::mfa::decrypt_secret(&key, &secret_enc)
+}
+
+/// Consume a recovery code exactly once. The `used_at IS NULL` guard plus the affected-row
+/// check keeps a concurrent double submit from redeeming the same code twice.
+async fn consume_recovery_code(
+    pool: &SqlitePool,
+    organization_id: &str,
+    user_id: &str,
+    code: &str,
+) -> AppResult<bool> {
+    let code_hash = crate::mfa::hash_recovery_code(code);
+    let id: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM user_mfa_recovery_codes
+         WHERE organization_id=? AND user_id=? AND code_hash=? AND used_at IS NULL",
+    )
+    .bind(organization_id)
+    .bind(user_id)
+    .bind(&code_hash)
+    .fetch_optional(pool)
+    .await?;
+    let Some(id) = id else {
+        return Ok(false);
+    };
+    let result =
+        sqlx::query("UPDATE user_mfa_recovery_codes SET used_at=? WHERE id=? AND used_at IS NULL")
+            .bind(now())
+            .bind(&id)
+            .execute(pool)
+            .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Accept a current TOTP code or an unused recovery code.
+async fn mfa_check_code(
+    state: &AppState,
+    organization_id: &str,
+    user_id: &str,
+    code: &str,
+) -> AppResult<bool> {
+    let secret = match mfa_secret_for(state, user_id).await {
+        Ok(secret) => secret,
+        Err(AppError::Validation(_)) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if crate::mfa::verify_code(&secret, code, mfa_now())? {
+        return Ok(true);
+    }
+    consume_recovery_code(&state.pool, organization_id, user_id, code).await
+}
+
+async fn issue_mfa_challenge(
+    state: &AppState,
+    organization_id: &str,
+    user_id: &str,
+) -> AppResult<MfaChallengeIssued> {
+    let challenge = generate_session_token();
+    let expires_at =
+        (chrono::Utc::now() + chrono::Duration::minutes(MFA_CHALLENGE_TTL_MINUTES)).to_rfc3339();
+    // Only ever one live challenge per user.
+    sqlx::query("DELETE FROM mfa_challenges WHERE user_id=? AND organization_id=?")
+        .bind(user_id)
+        .bind(organization_id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query(
+        "INSERT INTO mfa_challenges (id, organization_id, user_id, token_hash, attempts, expires_at, created_at)
+         VALUES (?, ?, ?, ?, 0, ?, ?)",
+    )
+    .bind(new_id())
+    .bind(organization_id)
+    .bind(user_id)
+    .bind(hash_token(&challenge))
+    .bind(&expires_at)
+    .bind(now())
+    .execute(&state.pool)
+    .await?;
+    Ok(MfaChallengeIssued {
+        mfa_required: true,
+        challenge,
+        expires_at,
+    })
+}
+
+/// Answer a challenge issued by `login` with a TOTP or recovery code.
+pub async fn verify_mfa_challenge(
+    state: &AppState,
+    body: MfaVerify,
+    ip: Option<String>,
+) -> AppResult<LoginResponse> {
+    let challenge = body.challenge.trim();
+    if challenge.is_empty() {
+        return Err(AppError::Unauthorized);
+    }
+    let row = sqlx::query_as::<_, (String, String, String, i64, String)>(
+        "SELECT id, organization_id, user_id, attempts, expires_at FROM mfa_challenges WHERE token_hash = ?",
+    )
+    .bind(hash_token(challenge))
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AppError::Unauthorized)?;
+    let (id, organization_id, user_id, attempts, expires_at) = row;
+
+    if expires_at < now() || attempts >= MFA_CHALLENGE_MAX_ATTEMPTS {
+        sqlx::query("DELETE FROM mfa_challenges WHERE id=?")
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+        return Err(if attempts >= MFA_CHALLENGE_MAX_ATTEMPTS {
+            AppError::RateLimited
+        } else {
+            AppError::Unauthorized
+        });
+    }
+
+    let status: String = sqlx::query_scalar("SELECT status FROM users WHERE id = ?")
+        .bind(&user_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::Unauthorized)?;
+    if status != "active" {
+        sqlx::query("DELETE FROM mfa_challenges WHERE id=?")
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+        return Err(AppError::Forbidden);
+    }
+
+    if !mfa_check_code(state, &organization_id, &user_id, &body.code).await? {
+        sqlx::query("UPDATE mfa_challenges SET attempts = attempts + 1 WHERE id = ?")
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+        audit(
+            &state.pool,
+            Some(&organization_id),
+            Some(&user_id),
+            "user",
+            Some(&user_id),
+            "mfa_failed",
+            ip,
+            json!({}),
+        )
+        .await?;
+        return Err(AppError::Unauthorized);
+    }
+
+    sqlx::query("DELETE FROM mfa_challenges WHERE id=?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    let resp = issue_session(state, &user_id).await?;
+    audit(
+        &state.pool,
+        Some(&organization_id),
+        Some(&user_id),
+        "session",
+        Some(&user_id),
+        "mfa_login",
+        ip,
+        json!({}),
+    )
+    .await?;
+    Ok(resp)
+}
+
+pub async fn mfa_status(state: &AppState, ctx: &TenantCtx) -> AppResult<MfaStatus> {
+    let confirmed_at: Option<Option<String>> = sqlx::query_scalar(
+        "SELECT confirmed_at FROM user_mfa WHERE user_id = ? AND organization_id = ?",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let enabled = matches!(confirmed_at, Some(Some(_)));
+    let recovery_codes_remaining: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM user_mfa_recovery_codes
+         WHERE user_id=? AND organization_id=? AND used_at IS NULL",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_one(&state.pool)
+    .await?;
+    Ok(MfaStatus {
+        available: state.config.mfa_encryption_key.is_some(),
+        enabled,
+        confirmed_at: confirmed_at.flatten(),
+        recovery_codes_remaining,
+    })
+}
+
+/// Start enrolment: mint a secret, store it encrypted and unconfirmed, and return the
+/// provisioning URI. The secret is returned once so the user can add it to an authenticator.
+pub async fn mfa_enroll(state: &AppState, ctx: &TenantCtx) -> AppResult<MfaEnrollment> {
+    let key = mfa_key(state)?.to_string();
+    if mfa_is_confirmed(&state.pool, &ctx.user_id).await? {
+        return Err(AppError::Validation(
+            "MFA is already enabled for this account".into(),
+        ));
+    }
+    let user = load_auth_user(&state.pool, &ctx.user_id).await?;
+    let secret = crate::mfa::generate_secret();
+    let secret_enc = crate::mfa::encrypt_secret(&key, &secret)?;
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO user_mfa (user_id, organization_id, secret_enc, confirmed_at, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET secret_enc=excluded.secret_enc, confirmed_at=NULL, updated_at=excluded.updated_at",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .bind(&secret_enc)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(&state.pool)
+    .await?;
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "user",
+        Some(&ctx.user_id),
+        "mfa_enroll_started",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(MfaEnrollment {
+        otpauth_uri: crate::mfa::otpauth_uri(MFA_ISSUER, &user.email, &secret),
+        secret,
+        issuer: MFA_ISSUER.to_string(),
+        account: user.email,
+    })
+}
+
+/// Confirm enrolment with a code from the authenticator and mint recovery codes.
+pub async fn mfa_confirm(
+    state: &AppState,
+    ctx: &TenantCtx,
+    code: &str,
+) -> AppResult<MfaConfirmation> {
+    let key = mfa_key(state)?.to_string();
+    let row: Option<(String, Option<String>)> = sqlx::query_as(
+        "SELECT secret_enc, confirmed_at FROM user_mfa WHERE user_id=? AND organization_id=?",
+    )
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((secret_enc, confirmed_at)) = row else {
+        return Err(AppError::Validation(
+            "MFA is not enrolled for this account".into(),
+        ));
+    };
+    if confirmed_at.is_some() {
+        return Err(AppError::Validation(
+            "MFA is already enabled for this account".into(),
+        ));
+    }
+    let secret = crate::mfa::decrypt_secret(&key, &secret_enc)?;
+    if !crate::mfa::verify_code(&secret, code, mfa_now())? {
+        return Err(AppError::Unauthorized);
+    }
+
+    let ts = now();
+    sqlx::query(
+        "UPDATE user_mfa SET confirmed_at=?, updated_at=? WHERE user_id=? AND organization_id=?",
+    )
+    .bind(&ts)
+    .bind(&ts)
+    .bind(&ctx.user_id)
+    .bind(&ctx.organization_id)
+    .execute(&state.pool)
+    .await?;
+    sqlx::query("DELETE FROM user_mfa_recovery_codes WHERE user_id=? AND organization_id=?")
+        .bind(&ctx.user_id)
+        .bind(&ctx.organization_id)
+        .execute(&state.pool)
+        .await?;
+    let codes = crate::mfa::generate_recovery_codes();
+    for code in &codes {
+        sqlx::query(
+            "INSERT INTO user_mfa_recovery_codes (id, organization_id, user_id, code_hash, used_at, created_at)
+             VALUES (?, ?, ?, ?, NULL, ?)",
+        )
+        .bind(new_id())
+        .bind(&ctx.organization_id)
+        .bind(&ctx.user_id)
+        .bind(crate::mfa::hash_recovery_code(code))
+        .bind(&ts)
+        .execute(&state.pool)
+        .await?;
+    }
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "user",
+        Some(&ctx.user_id),
+        "mfa_enabled",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(MfaConfirmation {
+        confirmed_at: ts,
+        recovery_codes: codes,
+    })
+}
+
+/// Disable MFA. Requires the account password plus a current TOTP or recovery code.
+pub async fn mfa_disable(state: &AppState, ctx: &TenantCtx, body: MfaDisable) -> AppResult<()> {
+    let hash: String =
+        sqlx::query_scalar("SELECT password_hash FROM users WHERE id=? AND organization_id=?")
+            .bind(&ctx.user_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::Unauthorized)?;
+    if !verify_password(&body.password, &hash)? {
+        return Err(AppError::Unauthorized);
+    }
+    if !mfa_check_code(state, &ctx.organization_id, &ctx.user_id, &body.code).await? {
+        return Err(AppError::Unauthorized);
+    }
+    for statement in [
+        "DELETE FROM user_mfa WHERE user_id=? AND organization_id=?",
+        "DELETE FROM user_mfa_recovery_codes WHERE user_id=? AND organization_id=?",
+        "DELETE FROM mfa_challenges WHERE user_id=? AND organization_id=?",
+    ] {
+        sqlx::query(statement)
+            .bind(&ctx.user_id)
+            .bind(&ctx.organization_id)
+            .execute(&state.pool)
+            .await?;
+    }
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "user",
+        Some(&ctx.user_id),
+        "mfa_disabled",
+        None,
+        json!({}),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn logout(pool: &SqlitePool, token: &str) -> AppResult<()> {
@@ -3524,17 +4006,163 @@ pub async fn list_threats(
     .await?)
 }
 
-pub async fn create_threat_from_library(
+/// Create a formal Threat. With `library_id` this instantiates a library item and the full
+/// down-stream chain the library promises; without it the analyst is recording a threat they
+/// identified themselves, so only the threat is created — inventing a risk, finding, or
+/// remediation for a hand-written threat would assert a treatment nobody decided on.
+pub async fn create_threat(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     model_id: &str,
-    body: CreateThreatFromLibrary,
+    body: CreateThreat,
 ) -> AppResult<Threat> {
     let model = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
-    let library_id = body.library_id.trim();
-    if library_id.is_empty() {
-        return Err(AppError::Validation("library_id is required".into()));
+    let library_id = body
+        .library_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
+    match library_id {
+        Some(library_id) => {
+            instantiate_library_threat(pool, ctx, model_id, &model, &library_id, body).await
+        }
+        None => create_manual_threat(pool, ctx, model_id, body).await,
     }
+}
+
+/// A hand-authored threat: `title` is required, taxonomy is validated against the catalog, and
+/// affected elements must already exist on this model.
+async fn create_manual_threat(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateThreat,
+) -> AppResult<Threat> {
+    let title = body.title.as_deref().map(str::trim).unwrap_or("");
+    if title.is_empty() {
+        return Err(AppError::Validation(
+            "title is required when no library_id is given".into(),
+        ));
+    }
+    let severity = body
+        .severity
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_else(|| "medium".into());
+    if !matches!(severity.as_str(), "low" | "medium" | "high" | "critical") {
+        return Err(AppError::Validation(
+            "severity must be low, medium, high, or critical".into(),
+        ));
+    }
+    if let Some(confidence) = body.confidence {
+        if !(0.0..=1.0).contains(&confidence) {
+            return Err(AppError::Validation(
+                "confidence must be between 0 and 1".into(),
+            ));
+        }
+    }
+    let mappings = body.taxonomy.unwrap_or_default();
+    validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
+    let taxonomy_json = serde_json::to_string(&mappings)?;
+    let affected =
+        validate_affected_elements(pool, ctx, model_id, body.affected_element_ids).await?;
+    let affected_json = serde_json::to_string(&affected)?;
+    let description = body
+        .description
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let stride = body
+        .stride
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    let threat_id = new_id();
+    let ts = now();
+    sqlx::query(
+        "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, taxonomy_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, NULL, NULL, ?, ?, 'open', ?, ?, 'manual', ?, ?, '[]', ?, ?, ?, ?)",
+    )
+    .bind(&threat_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(title)
+    .bind(description)
+    .bind(&severity)
+    .bind(stride)
+    .bind(body.confidence)
+    .bind(&affected_json)
+    .bind(&taxonomy_json)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat",
+        Some(&threat_id),
+        "create_manual",
+        None,
+        json!({"model_id": model_id, "title": title, "severity": severity}),
+    )
+    .await?;
+    sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+        .bind(&threat_id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
+/// Every affected element must already exist on this model; duplicates and blanks are dropped
+/// rather than rejected so a caller can resend a selection.
+async fn validate_affected_elements(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    element_ids: Option<Vec<String>>,
+) -> AppResult<Vec<String>> {
+    let mut affected = Vec::new();
+    if let Some(element_ids) = element_ids {
+        for element_id in element_ids {
+            let trimmed = element_id.trim();
+            if trimmed.is_empty() || affected.iter().any(|id: &String| id == trimmed) {
+                continue;
+            }
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM architecture_elements WHERE id=? AND model_id=? AND organization_id=?",
+            )
+            .bind(trimmed)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+            if exists.is_none() {
+                return Err(AppError::Validation(format!(
+                    "element `{trimmed}` is not on this threat model architecture"
+                )));
+            }
+            affected.push(trimmed.to_string());
+        }
+    }
+    Ok(affected)
+}
+
+async fn instantiate_library_threat(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    model: &ThreatModel,
+    library_id: &str,
+    body: CreateThreat,
+) -> AppResult<Threat> {
     type LibraryItemRow = (
         String,
         String,
@@ -3573,29 +4201,8 @@ pub async fn create_threat_from_library(
     validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
     let taxonomy_json = serde_json::to_string(&mappings)?;
 
-    let mut affected = Vec::new();
-    if let Some(element_ids) = body.affected_element_ids {
-        for element_id in element_ids {
-            let trimmed = element_id.trim();
-            if trimmed.is_empty() || affected.iter().any(|id: &String| id == trimmed) {
-                continue;
-            }
-            let exists: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM architecture_elements WHERE id=? AND model_id=? AND organization_id=?",
-            )
-            .bind(trimmed)
-            .bind(model_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
-            if exists.is_none() {
-                return Err(AppError::Validation(format!(
-                    "element `{trimmed}` is not on this threat model architecture"
-                )));
-            }
-            affected.push(trimmed.to_string());
-        }
-    }
+    let affected =
+        validate_affected_elements(pool, ctx, model_id, body.affected_element_ids).await?;
 
     let threat_id = new_id();
     let ts = now();
@@ -4746,6 +5353,283 @@ pub async fn patch_finding(
         .map_err(AppError::from)
 }
 
+// ---------------------------------------------------------------------------------------
+// Record lifecycle.
+//
+// The core domain records can be created and updated; these are the matching removals. A record
+// whose children are themselves security conclusions is refused rather than cascaded, so a delete
+// can never silently take risks, findings, or controls with it. Leaf records and histories that
+// only exist to describe their parent are removed with it.
+// ---------------------------------------------------------------------------------------
+
+/// Count what still points at a record so a refused delete can name every blocker at once.
+async fn dependents_blocking_delete(
+    pool: &SqlitePool,
+    organization_id: &str,
+    id: &str,
+    checks: &[(&str, &str)],
+) -> AppResult<Vec<String>> {
+    let mut blocking = Vec::new();
+    for (label, sql) in checks {
+        let count: i64 = sqlx::query_scalar(sql)
+            .bind(organization_id)
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
+        if count > 0 {
+            blocking.push(format!("{count} {label}"));
+        }
+    }
+    Ok(blocking)
+}
+
+fn still_referenced(blocking: &[String], record: &str) -> AppError {
+    AppError::Conflict(format!(
+        "this {record} is still referenced by {}; remove or re-point them first",
+        blocking.join(", ")
+    ))
+}
+
+pub async fn delete_threat(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let threat =
+        sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("threat".into()))?;
+    let _ = get_model_for(pool, ctx, &threat.model_id, Permission::ModelWrite).await?;
+
+    // Scenarios and control links cascade in the schema; risks, findings and control
+    // implementations do not, and taking them down with the threat would destroy conclusions the
+    // analyst recorded independently.
+    let blocking = dependents_blocking_delete(
+        pool,
+        &ctx.organization_id,
+        id,
+        &[
+            (
+                "risk(s)",
+                "SELECT COUNT(*) FROM risks WHERE organization_id=? AND threat_id=?",
+            ),
+            (
+                "finding(s)",
+                "SELECT COUNT(*) FROM findings WHERE organization_id=? AND threat_id=?",
+            ),
+            (
+                "control implementation(s)",
+                "SELECT COUNT(*) FROM control_implementations WHERE organization_id=? AND threat_id=?",
+            ),
+        ],
+    )
+    .await?;
+    if !blocking.is_empty() {
+        return Err(still_referenced(&blocking, "threat"));
+    }
+
+    let result = sqlx::query("DELETE FROM threats WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("threat".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": threat.model_id, "title": threat.title}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_scenario(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let scenario = sqlx::query_as::<_, ThreatScenario>(
+        "SELECT s.* FROM threat_scenarios s JOIN threats t ON t.id = s.threat_id
+         WHERE s.id=? AND t.organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("scenario".into()))?;
+    let threat =
+        sqlx::query_as::<_, Threat>("SELECT * FROM threats WHERE id=? AND organization_id=?")
+            .bind(&scenario.threat_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("scenario".into()))?;
+    let _ = get_model_for(pool, ctx, &threat.model_id, Permission::ModelWrite).await?;
+
+    // A risk may attach to a scenario, a threat, or neither, so the analyst decides whether the
+    // risk survives the scenario rather than having the link dropped for them.
+    let blocking = dependents_blocking_delete(
+        pool,
+        &ctx.organization_id,
+        id,
+        &[(
+            "risk(s)",
+            "SELECT COUNT(*) FROM risks WHERE organization_id=? AND scenario_id=?",
+        )],
+    )
+    .await?;
+    if !blocking.is_empty() {
+        return Err(still_referenced(&blocking, "scenario"));
+    }
+
+    let result = sqlx::query("DELETE FROM threat_scenarios WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("scenario".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_scenario",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": threat.model_id, "threat_id": scenario.threat_id, "title": scenario.title}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_risk(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let risk = sqlx::query_as::<_, Risk>("SELECT * FROM risks WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("risk".into()))?;
+    let _ = get_model_for(pool, ctx, &risk.model_id, Permission::ModelWrite).await?;
+
+    // Treatment history only describes this risk, so it goes with it. A finding outlives the risk
+    // it came from, so the link is cleared rather than the finding removed.
+    sqlx::query("DELETE FROM risk_treatments WHERE organization_id=? AND risk_id=?")
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query(
+        "UPDATE findings SET risk_id=NULL, updated_at=? WHERE organization_id=? AND risk_id=?",
+    )
+    .bind(now())
+    .bind(&ctx.organization_id)
+    .bind(id)
+    .execute(pool)
+    .await?;
+
+    let result = sqlx::query("DELETE FROM risks WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("risk".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": risk.model_id, "title": risk.title, "final_score": risk.final_score}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_control(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let control = get_control(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &control.model_id, Permission::ModelWrite).await?;
+
+    // Verification history and threat links only describe this implementation.
+    sqlx::query("DELETE FROM verifications WHERE organization_id=? AND implementation_id=?")
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM threat_controls WHERE control_implementation_id=?")
+        .bind(id)
+        .execute(pool)
+        .await?;
+
+    let result =
+        sqlx::query("DELETE FROM control_implementations WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("control".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "control",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": control.model_id, "control_id": control.control_id, "status": control.status}),
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_finding(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let finding =
+        sqlx::query_as::<_, Finding>("SELECT * FROM findings WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let _ = get_model_for(pool, ctx, &finding.model_id, Permission::ModelWrite).await?;
+
+    // Remediation tasks are finding-backed, so they cannot outlive their finding.
+    sqlx::query("DELETE FROM remediation_tasks WHERE organization_id=? AND finding_id=?")
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .execute(pool)
+        .await?;
+
+    let result = sqlx::query("DELETE FROM findings WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("finding".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "finding",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": finding.model_id, "title": finding.title, "source": finding.source}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn import_sarif_findings(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -4863,6 +5747,74 @@ pub async fn import_sarif_findings(
         unmatched,
         findings: imported,
     })
+}
+
+/// Export the model's findings as a SARIF 2.1.0 log for a code-scanning pipeline.
+///
+/// Imported findings keep their original rule id, message, uri and line in the JSON evidence the
+/// importer wrote, so the exported result set is the same one the importer hashed into
+/// `findings.fingerprint`. Re-importing an export therefore dedupes instead of duplicating.
+pub async fn export_findings_sarif(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Value> {
+    let model = get_model_for(pool, ctx, model_id, Permission::ModelRead).await?;
+    let findings = list_findings(pool, ctx, model_id).await?;
+
+    let provenance_rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT related_id, body FROM evidence
+         WHERE organization_id=? AND model_id=? AND related_type='finding' AND kind='json'
+           AND related_id IS NOT NULL",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .fetch_all(pool)
+    .await?;
+    let mut provenance: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    for (related_id, body) in provenance_rows {
+        if let Ok(value) = serde_json::from_str::<Value>(&body) {
+            provenance.entry(related_id).or_insert(value);
+        }
+    }
+
+    let text = |source: Option<&Value>, key: &str| {
+        source
+            .and_then(|value| value.get(key))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let rows: Vec<engines::sarif::SarifExportFinding> = findings
+        .into_iter()
+        .map(|finding| {
+            let source = provenance.get(&finding.id);
+            engines::sarif::SarifExportFinding {
+                rule_id: text(source, "rule_id"),
+                message: text(source, "message"),
+                tool: text(source, "tool"),
+                uri: text(source, "uri"),
+                start_line: source
+                    .and_then(|value| value.get("start_line"))
+                    .and_then(Value::as_i64),
+                location_hint: text(source, "location_hint"),
+                element_name: text(source, "element_name"),
+                title: finding.title,
+                severity: finding.severity,
+                status: finding.status,
+                source: finding.source,
+                fingerprint: finding.fingerprint,
+            }
+        })
+        .collect();
+
+    let mut doc = engines::sarif::render_sarif(&rows, env!("CARGO_PKG_VERSION"));
+    // Attribute the log to the model it came from without depending on the download filename.
+    doc["runs"][0]["properties"] = json!({
+        "modelId": model.id,
+        "modelName": model.name,
+        "organizationId": ctx.organization_id,
+    });
+    Ok(doc)
 }
 
 pub async fn list_evidence(
@@ -5100,6 +6052,105 @@ pub async fn upload_evidence_file(
         .fetch_one(&state.pool)
         .await
         .map_err(AppError::from)
+}
+
+/// Remove an evidence record, its file bytes when it has any, and the matching storage row.
+///
+/// Evidence is what makes a security conclusion defensible, so a removal is refused while the row
+/// is the last thing backing a passed verification on a control whose catalog demands evidence.
+/// Otherwise the verification would keep claiming `pass` with nothing behind it.
+pub async fn delete_evidence(state: &AppState, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let row =
+        sqlx::query_as::<_, Evidence>("SELECT * FROM evidence WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("evidence".into()))?;
+    let _ = get_model_for(&state.pool, ctx, &row.model_id, Permission::ModelWrite).await?;
+
+    if row.related_type.as_deref() == Some("control") {
+        if let Some(control_id) = row.related_id.as_deref() {
+            let control = sqlx::query_as::<_, ControlImplementation>(
+                "SELECT * FROM control_implementations WHERE id=? AND organization_id=?",
+            )
+            .bind(control_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(&state.pool)
+            .await?;
+            if let Some(control) = control {
+                let required: Option<String> = sqlx::query_scalar(
+                    "SELECT evidence_requirements FROM controls
+                     WHERE control_id=? AND (organization_id IS NULL OR organization_id=?)
+                     ORDER BY organization_id IS NULL
+                     LIMIT 1",
+                )
+                .bind(&control.control_id)
+                .bind(&ctx.organization_id)
+                .fetch_optional(&state.pool)
+                .await?;
+                let requires_evidence = required
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|text| !text.is_empty());
+                if requires_evidence {
+                    let passed: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM verifications
+                         WHERE organization_id=? AND implementation_id=? AND result='pass'",
+                    )
+                    .bind(&ctx.organization_id)
+                    .bind(control_id)
+                    .fetch_one(&state.pool)
+                    .await?;
+                    let linked: i64 = sqlx::query_scalar(
+                        "SELECT COUNT(*) FROM evidence
+                         WHERE organization_id=? AND related_type='control' AND related_id=?",
+                    )
+                    .bind(&ctx.organization_id)
+                    .bind(control_id)
+                    .fetch_one(&state.pool)
+                    .await?;
+                    if passed > 0 && linked <= 1 {
+                        return Err(AppError::Conflict(format!(
+                            "this is the last evidence behind the passed verification of control `{}`; \
+                             link another evidence record or record a new verification first",
+                            control.control_id
+                        )));
+                    }
+                }
+            }
+        }
+    }
+
+    let result = sqlx::query("DELETE FROM evidence WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(&state.pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("evidence".into()));
+    }
+    // File bytes live outside the row, so they are removed explicitly to avoid an orphan.
+    if let Some(storage_ref) = row.storage_ref.as_deref() {
+        sqlx::query("DELETE FROM storage_objects WHERE organization_id=? AND path=?")
+            .bind(&ctx.organization_id)
+            .bind(storage_ref)
+            .execute(&state.pool)
+            .await?;
+        state.storage.delete(storage_ref)?;
+    }
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "evidence",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": row.model_id, "title": row.title, "kind": row.kind}),
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn evidence_file_bytes(
@@ -5360,14 +6411,6 @@ pub async fn delete_asset(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppRe
         .await?
         .ok_or_else(|| AppError::NotFound("asset".into()))?;
     let _ = get_model_for(pool, ctx, &asset.model_id, Permission::ModelWrite).await?;
-    sqlx::query(
-        "DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)",
-    )
-    .bind(&ctx.organization_id)
-    .bind(id)
-    .bind(id)
-    .execute(pool)
-    .await?;
     let result = sqlx::query("DELETE FROM assets WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
@@ -5502,14 +6545,6 @@ pub async fn delete_data_object(pool: &SqlitePool, ctx: &TenantCtx, id: &str) ->
     .await?
     .ok_or_else(|| AppError::NotFound("data object".into()))?;
     let _ = get_model_for(pool, ctx, &data.model_id, Permission::ModelWrite).await?;
-    sqlx::query(
-        "DELETE FROM relationships WHERE organization_id=? AND (source_id=? OR target_id=?)",
-    )
-    .bind(&ctx.organization_id)
-    .bind(id)
-    .bind(id)
-    .execute(pool)
-    .await?;
     let result = sqlx::query("DELETE FROM data_objects WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
@@ -5789,6 +6824,42 @@ pub async fn get_report(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResu
     Ok(report)
 }
 
+/// Render a stored report to PDF, returning `(filename, bytes)`.
+///
+/// The stored body is the report source. HTML and Markdown reports are flattened to the same block
+/// structure, so either format renders; reading a report is `model.read`, so is downloading one.
+pub async fn render_report_pdf(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    report_id: &str,
+) -> AppResult<(String, Vec<u8>)> {
+    let report = get_report(pool, ctx, report_id).await?;
+    let model = get_model(pool, ctx, &report.model_id).await?;
+    let body = report
+        .body
+        .as_deref()
+        .filter(|text| !text.trim().is_empty())
+        .ok_or_else(|| AppError::Validation("report has no body to render".into()))?;
+
+    let blocks = if report.format.trim().eq_ignore_ascii_case("html") {
+        engines::pdf::blocks_from_html(body)
+    } else {
+        engines::pdf::blocks_from_markdown(body)
+    };
+    let title = match report.kind.trim() {
+        "executive" => "Executive Security Report",
+        "technical" => "Technical Threat Model Report",
+        other => other,
+    };
+    let bytes = engines::pdf::render_blocks(&blocks, title, &model.name);
+    let filename = format!(
+        "{}-{}",
+        engines::diagram::filename(&report.kind, "pdf"),
+        engines::diagram::filename(&model.name, "pdf")
+    );
+    Ok((filename, bytes))
+}
+
 pub async fn export_model(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -5921,11 +6992,6 @@ async fn apply_imported_inventory(
     assets: &[Value],
     data: &[Value],
 ) -> AppResult<()> {
-    sqlx::query("DELETE FROM relationships WHERE model_id=? AND organization_id=?")
-        .bind(model_id)
-        .bind(&ctx.organization_id)
-        .execute(pool)
-        .await?;
     sqlx::query("DELETE FROM assets WHERE model_id=? AND organization_id=?")
         .bind(model_id)
         .bind(&ctx.organization_id)

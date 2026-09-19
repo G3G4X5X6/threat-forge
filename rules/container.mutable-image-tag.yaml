@@ -1,0 +1,19 @@
+id: container.mutable-image-tag
+version: 1.0.0
+name: Container Image Not Pinned by Digest
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.image_pinned == false
+threat:
+  library_id: mutable-image-tag
+  severity: medium
+  stride: tampering
+evidence:
+  template: "{{element.name}} does not record an image pinned by digest."
+recommendations:
+  - control_id: pin-image-digest
+tags: [container, supply-chain, tampering]

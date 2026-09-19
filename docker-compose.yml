@@ -1,0 +1,20 @@
+services:
+  threat-forge:
+    build: .
+    image: threat-forge:local
+    ports:
+      - "8080:8080"
+    environment:
+      THREAT_MODEL_BIND: 0.0.0.0:8080
+      # Base64 of 32 random bytes; encrypts TOTP secrets at rest.
+      # Generate with: openssl rand -base64 32
+      # Left empty, the product runs normally but two-factor enrolment is refused.
+      THREAT_MODEL_ENCRYPTION_KEY: ${THREAT_MODEL_ENCRYPTION_KEY:-}
+    volumes:
+      # The database and attachments live here. `threat-modeling backup` covers the
+      # database only; attachments/ must be copied separately.
+      - threat-forge-data:/data
+    restart: unless-stopped
+
+volumes:
+  threat-forge-data:

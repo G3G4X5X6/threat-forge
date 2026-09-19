@@ -1,7 +1,7 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import type { AuthUser, Candidate, EntityDiff, ImportDraft, Issue } from "../api";
 import { client } from "../api";
@@ -20,6 +20,7 @@ import {
 } from "../canvas/graph";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
+import { useRecordSnapshot } from "../lib/record-snapshot";
 import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
@@ -176,7 +177,10 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message),
   });
-  const pickImportFile = () => {
+  // `mutate` is stable across renders, so the callback only changes when the command palette
+  // genuinely needs to re-register. Without this the effect below would re-run on every render.
+  const importFileRun = importFile.mutate;
+  const pickImportFile = useCallback(() => {
     const input = document.createElement("input");
     input.type = "file";
     input.accept =
@@ -185,12 +189,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       const file = input.files?.[0];
       if (!file) return;
       void file.text().then(
-        (content) => importFile.mutate(content),
+        (content) => importFileRun(content),
         (err: Error) => toast(err.message),
       );
     };
     input.click();
-  };
+  }, [importFileRun, toast]);
   const lock = useMutation({
     mutationFn: () => (model.data?.architecture_locked ? client.unlock(modelId) : client.lock(modelId)),
     onSuccess: () => {
@@ -253,7 +257,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       },
     ]);
     return () => setExtraCommands([]);
-  }, [analyzeRun, applyTemplateRun, diagramRun, exampleRun, exportRun, lockRun, locked, setExtraCommands, templates.data, validateRun]);
+  }, [analyzeRun, applyTemplateRun, diagramRun, exampleRun, exportRun, lockRun, locked, pickImportFile, setExtraCommands, templates.data, validateRun]);
 
   return (
     <Shell user={user} title={String(model.data?.name ?? "Threat model")}>
@@ -681,6 +685,14 @@ function ThreatOriginView({ origin }: { origin: ReturnType<typeof originForThrea
   if (origin.kind === "missing") {
     return <p className="kicker">The originating candidate is no longer on this model.</p>;
   }
+  if (origin.kind === "manual") {
+    return (
+      <p className="kicker">
+        Recorded by hand. No rule fired and no threat library item was instantiated, so there is no
+        rule explanation to show.
+      </p>
+    );
+  }
   return null;
 }
 
@@ -879,11 +891,15 @@ function Candidates({ modelId }: { modelId: string }) {
   }, [filter, q.data]);
   const selected = rows.find((c) => c.id === selectedId) ?? rows[0];
   const pending = rows.filter((c) => c.status === "candidate");
+  const candidateEdit = useRecordSnapshot(
+    selected,
+    `${selected?.id ?? ""}|${selected?.severity ?? ""}|${selected?.assignee ?? ""}`,
+  );
   useEffect(() => {
-    if (!selected) return;
-    setSeverity(selected.severity);
-    setAssignee(selected.assignee ?? "");
-  }, [selected?.id, selected?.severity, selected?.assignee]);
+    if (!candidateEdit) return;
+    setSeverity(candidateEdit.severity);
+    setAssignee(candidateEdit.assignee ?? "");
+  }, [candidateEdit]);
   const review = (action: "accept" | "reject" | "suppress") => {
     if (!selected) return;
     if (!reviewReasonValid(action, reason)) {
@@ -1209,6 +1225,28 @@ function WorkInspector({
     },
     onError: (err: Error) => toast(err.message),
   });
+  const removeRecord = useMutation({
+    mutationFn: (id: string) => {
+      const remove = {
+        threat: client.deleteThreat,
+        scenario: client.deleteScenario,
+        risk: client.deleteRisk,
+        control: client.deleteControl,
+        finding: client.deleteFinding,
+        remediation: client.deleteRemediation,
+      }[kind];
+      return remove(id);
+    },
+    onSuccess: () => {
+      // Removal can clear or re-point linked work, so refresh every list on the model.
+      for (const key of ["threats", "scenarios", "risks", "controls", "findings", "remediation"]) {
+        void qc.invalidateQueries({ queryKey: [key, modelId] });
+      }
+      setSelectedId("");
+      toast(`${kind} removed`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   if (!selected) {
     return (
       <aside className="inspector">
@@ -1283,6 +1321,15 @@ function WorkInspector({
         Save evidence
       </button>
       {actions}
+      <button
+        className="btn"
+        type="button"
+        disabled={removeRecord.isPending}
+        onClick={() => removeRecord.mutate(String(selected.id))}
+        aria-label={`Remove ${kind}`}
+      >
+        Remove {kind}
+      </button>
       {focusIds.length > 0 && (
         <button
           className="btn"
@@ -1447,6 +1494,10 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const [scenarioDescription, setScenarioDescription] = useState("");
   const [scenarioActor, setScenarioActor] = useState("");
   const [newScenarioThreat, setNewScenarioThreat] = useState("");
+  const [newThreatTitle, setNewThreatTitle] = useState("");
+  const [newThreatDescription, setNewThreatDescription] = useState("");
+  const [newThreatSeverity, setNewThreatSeverity] = useState("medium");
+  const [newThreatStride, setNewThreatStride] = useState("");
   const [newScenarioTitle, setNewScenarioTitle] = useState("");
   const [newScenarioActor, setNewScenarioActor] = useState("");
   const taxonomyCatalog = useQuery({
@@ -1454,20 +1505,29 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     queryFn: () => client.taxonomy(),
     enabled: kind === "threat",
   });
+  // Seeded from a projection rather than the row object so a list refetch cannot discard edits.
+  const threatEdit = useRecordSnapshot(
+    selected,
+    `${selected?.id ?? ""}|${selected?.status ?? ""}|${selected?.taxonomy_json ?? ""}|${JSON.stringify(selected?.taxonomy ?? null)}`,
+  );
   useEffect(() => {
-    if (kind !== "threat" || !selected) return;
-    const next = String(selected.status ?? "open");
+    if (kind !== "threat" || !threatEdit) return;
+    const next = String(threatEdit.status ?? "open");
     if ((THREAT_STATUSES as readonly string[]).includes(next)) {
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
-    setThreatTaxonomy(parseTaxonomy(selected));
-  }, [kind, selected?.id, selected?.status, selected?.taxonomy_json, selected?.taxonomy]);
+    setThreatTaxonomy(parseTaxonomy(threatEdit));
+  }, [kind, threatEdit]);
+  const scenarioEdit = useRecordSnapshot(
+    selected,
+    `${selected?.id ?? ""}|${selected?.title ?? ""}|${selected?.description ?? ""}|${selected?.actor ?? ""}`,
+  );
   useEffect(() => {
-    if (kind !== "scenario" || !selected) return;
-    setScenarioTitle(String(selected.title ?? ""));
-    setScenarioDescription(String(selected.description ?? ""));
-    setScenarioActor(String(selected.actor ?? ""));
-  }, [kind, selected?.id, selected?.title, selected?.description, selected?.actor]);
+    if (kind !== "scenario" || !scenarioEdit) return;
+    setScenarioTitle(String(scenarioEdit.title ?? ""));
+    setScenarioDescription(String(scenarioEdit.description ?? ""));
+    setScenarioActor(String(scenarioEdit.actor ?? ""));
+  }, [kind, scenarioEdit]);
   const patchThreat = useMutation({
     mutationFn: (id: string) =>
       client.patchThreat(id, { status: threatStatus, taxonomy: threatTaxonomy }),
@@ -1506,7 +1566,24 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     },
     onError: (err: Error) => toast(err.message),
   });
-
+  const addManualThreat = useMutation({
+    mutationFn: () =>
+      client.createThreat(modelId, {
+        title: newThreatTitle.trim(),
+        description: newThreatDescription.trim() || undefined,
+        severity: newThreatSeverity,
+        stride: newThreatStride.trim() || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      setNewThreatTitle("");
+      setNewThreatDescription("");
+      setNewThreatStride("");
+      setSelectedId(String(row.id));
+      toast("Threat recorded");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
@@ -1521,6 +1598,66 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter"
         />
+        {kind === "threat" ? (
+          <form
+            className="row"
+            style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newThreatTitle.trim()) {
+                toast("Threat title is required");
+                return;
+              }
+              addManualThreat.mutate();
+            }}
+          >
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Record a threat the rules did not find</span>
+              <input
+                aria-label="New threat title"
+                value={newThreatTitle}
+                onChange={(e) => setNewThreatTitle(e.target.value)}
+                placeholder="What can go wrong"
+                style={{ minWidth: 240 }}
+              />
+            </label>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Severity</span>
+              <select
+                aria-label="New threat severity"
+                value={newThreatSeverity}
+                onChange={(e) => setNewThreatSeverity(e.target.value)}
+              >
+                {CANDIDATE_SEVERITIES.map((item) => (
+                  <option key={item} value={item}>
+                    {prettyStatus(item)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">STRIDE</span>
+              <input
+                aria-label="New threat stride"
+                value={newThreatStride}
+                onChange={(e) => setNewThreatStride(e.target.value)}
+                placeholder="optional"
+              />
+            </label>
+            <label className="stack" style={{ gap: 4 }}>
+              <span className="kicker">Description</span>
+              <input
+                aria-label="New threat description"
+                value={newThreatDescription}
+                onChange={(e) => setNewThreatDescription(e.target.value)}
+                placeholder="optional"
+              />
+            </label>
+            <button className="btn" type="submit" disabled={addManualThreat.isPending}>
+              Record threat
+            </button>
+          </form>
+        ) : null}
         {kind === "scenario" ? (
           <form
             className="row"
@@ -1802,13 +1939,14 @@ function Findings({ modelId }: { modelId: string }) {
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
   const [status, setStatus] = useState<(typeof FINDING_STATUSES)[number]>("open");
+  const findingEdit = useRecordSnapshot(selected, `${selected?.id ?? ""}|${selected?.status ?? ""}`);
   useEffect(() => {
-    if (!selected) return;
-    const next = String(selected.status ?? "open");
+    if (!findingEdit) return;
+    const next = String(findingEdit.status ?? "open");
     if ((FINDING_STATUSES as readonly string[]).includes(next)) {
       setStatus(next as (typeof FINDING_STATUSES)[number]);
     }
-  }, [selected?.id, selected?.status]);
+  }, [findingEdit]);
   const patch = useMutation({
     mutationFn: (id: string) => client.patchFinding(id, { status }),
     onSuccess: () => {
@@ -1845,6 +1983,14 @@ function Findings({ modelId }: { modelId: string }) {
     };
     input.click();
   };
+  const exportSarif = useMutation({
+    mutationFn: () => client.exportFindingsSarif(modelId),
+    onSuccess: ({ blob, filename }) => {
+      downloadBlob(filename, blob);
+      toast(`Downloaded ${filename}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const openRemediation = useMutation({
     mutationFn: (finding: Record<string, unknown>) =>
       client.createRemediation(modelId, {
@@ -1873,6 +2019,15 @@ function Findings({ modelId }: { modelId: string }) {
         <div className="row" style={{ marginBottom: 10 }}>
           <button className="btn" type="button" disabled={importSarif.isPending} onClick={pickSarifFile}>
             Import SARIF
+          </button>
+          <button
+            className="btn"
+            type="button"
+            disabled={exportSarif.isPending || rows.length === 0}
+            onClick={() => exportSarif.mutate()}
+            aria-label="Export findings as SARIF"
+          >
+            {exportSarif.isPending ? "Exporting…" : "Export SARIF"}
           </button>
         </div>
         <div className="table-wrap">
@@ -2150,13 +2305,14 @@ function Risks({ modelId }: { modelId: string }) {
   const [newLikelihood, setNewLikelihood] = useState(2);
   const [newImpact, setNewImpact] = useState(2);
   const [newScenario, setNewScenario] = useState("");
+  const riskEdit = useRecordSnapshot(selected, `${selected?.id ?? ""}|${selected?.status ?? ""}`);
   useEffect(() => {
-    if (!selected) return;
-    const next = String(selected.status ?? "open");
+    if (!riskEdit) return;
+    const next = String(riskEdit.status ?? "open");
     if ((RISK_STATUSES as readonly string[]).includes(next)) {
       setStatus(next as (typeof RISK_STATUSES)[number]);
     }
-  }, [selected?.id, selected?.status]);
+  }, [riskEdit]);
   useEffect(() => {
     setLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
     setImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
@@ -2520,14 +2676,18 @@ function Controls({ modelId }: { modelId: string }) {
   const [linkThreatId, setLinkThreatId] = useState("");
   const [extraThreatId, setExtraThreatId] = useState("");
   const [createNotes, setCreateNotes] = useState("");
+  const controlEdit = useRecordSnapshot(
+    selected,
+    `${selected?.id ?? ""}|${selected?.status ?? ""}|${selected?.owner ?? ""}`,
+  );
   useEffect(() => {
-    if (!selected) return;
-    const next = String(selected.status ?? "not_implemented");
+    if (!controlEdit) return;
+    const next = String(controlEdit.status ?? "not_implemented");
     if ((CONTROL_STATUSES as readonly string[]).includes(next)) {
       setStatus(next as (typeof CONTROL_STATUSES)[number]);
     }
-    setOwner(String(selected.owner ?? ""));
-  }, [selected?.id, selected?.status, selected?.owner]);
+    setOwner(String(controlEdit.owner ?? ""));
+  }, [controlEdit]);
   const linkedThreats = useQuery({
     queryKey: ["control-threats", selected?.id],
     queryFn: () => client.controlThreats(String(selected?.id)),
@@ -2872,6 +3032,14 @@ function Reports({ modelId }: { modelId: string }) {
     onSuccess: (data) => setOpened(data),
     onError: (err: Error) => toast(err.message),
   });
+  const downloadPdf = useMutation({
+    mutationFn: (id: string) => client.reportPdf(id),
+    onSuccess: ({ blob, filename }) => {
+      downloadBlob(filename, blob);
+      toast(`Downloaded ${filename}`);
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const preview = opened;
   const previewFormat = String(preview?.format ?? format);
   const previewBody = String(preview?.body ?? "");
@@ -2907,6 +3075,17 @@ function Reports({ modelId }: { modelId: string }) {
         {previewBody ? (
           <button className="btn" type="button" onClick={downloadOpened} aria-label="Download opened report">
             Download opened report
+          </button>
+        ) : null}
+        {previewBody && preview?.id ? (
+          <button
+            className="btn"
+            type="button"
+            disabled={downloadPdf.isPending}
+            onClick={() => downloadPdf.mutate(String(preview.id))}
+            aria-label="Download opened report as PDF"
+          >
+            {downloadPdf.isPending ? "Rendering PDF…" : "Download PDF"}
           </button>
         ) : null}
       </div>
@@ -3350,16 +3529,20 @@ function Remediation({ modelId }: { modelId: string }) {
   const [status, setStatus] = useState<(typeof REMEDIATION_STATUSES)[number]>("in_progress");
   const [assignee, setAssignee] = useState("");
   const [dueAt, setDueAt] = useState("");
+  const remediationEdit = useRecordSnapshot(
+    selected,
+    `${selected?.id ?? ""}|${selected?.status ?? ""}|${selected?.assignee ?? ""}|${selected?.due_at ?? ""}`,
+  );
   useEffect(() => {
-    if (!selected) return;
-    const next = String(selected.status ?? "open");
+    if (!remediationEdit) return;
+    const next = String(remediationEdit.status ?? "open");
     if ((REMEDIATION_STATUSES as readonly string[]).includes(next)) {
       setStatus(next as (typeof REMEDIATION_STATUSES)[number]);
     }
-    setAssignee(String(selected.assignee ?? ""));
-    const rawDue = String(selected.due_at ?? "");
+    setAssignee(String(remediationEdit.assignee ?? ""));
+    const rawDue = String(remediationEdit.due_at ?? "");
     setDueAt(rawDue.length >= 10 ? rawDue.slice(0, 10) : "");
-  }, [selected?.id, selected?.status, selected?.assignee, selected?.due_at]);
+  }, [remediationEdit]);
   const patch = useMutation({
     mutationFn: (id: string) =>
       client.patchRemediation(id, {
@@ -3976,6 +4159,15 @@ function EvidencePanel({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message),
   });
+  const removeEvidence = useMutation({
+    mutationFn: (id: string) => client.deleteEvidence(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      setSelectedId("");
+      toast("Evidence removed");
+    },
+    onError: (err: Error) => toast(err.message),
+  });
   const relatedOptions = useMemo(() => {
     if (relatedType === "threat") {
       return (threats.data ?? []).map((row) => ({
@@ -4247,6 +4439,15 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                             Download
                           </button>
                         ) : null}
+                        <button
+                          className="btn"
+                          type="button"
+                          disabled={removeEvidence.isPending}
+                          onClick={() => removeEvidence.mutate(String(row.id))}
+                          aria-label="Remove evidence"
+                        >
+                          Remove
+                        </button>
                       </td>
                     </tr>
                   );
@@ -4673,7 +4874,7 @@ function Libraries({ modelId }: { modelId: string }) {
         .split(",")
         .map((s) => s.trim())
         .filter(Boolean);
-      return client.createThreatFromLibrary(modelId, {
+      return client.createThreat(modelId, {
         library_id: id,
         affected_element_ids: elements.length > 0 ? elements : undefined,
       });

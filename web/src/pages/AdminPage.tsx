@@ -5,6 +5,7 @@ import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
+import { useRecordSnapshot } from "../lib/record-snapshot";
 import { useUi } from "../store";
 
 export default function AdminPage({ user }: { user: AuthUser }) {
@@ -1009,11 +1010,17 @@ function ReportTemplatesPanel() {
     ) ?? null;
   const [name, setName] = useState("");
   const [body, setBody] = useState("");
+  // Keyed on the template identity, not the row object: a refetch returns a new object for the
+  // same template and must not reset an editor with unsaved text in it.
+  const editing = useRecordSnapshot(
+    selected,
+    `${selected?.kind ?? ""}|${selected?.format ?? ""}|${selected?.updated_at ?? ""}|${selected?.source ?? ""}`,
+  );
   useEffect(() => {
-    if (!selected) return;
-    setName(String(selected.name ?? ""));
-    setBody(String(selected.body ?? ""));
-  }, [selected?.kind, selected?.format, selected?.updated_at, selected?.source]);
+    if (!editing) return;
+    setName(String(editing.name ?? ""));
+    setBody(String(editing.body ?? ""));
+  }, [editing]);
 
   const save = useMutation({
     mutationFn: () => client.upsertReportTemplate(kind, format, { name, body }),
@@ -1153,13 +1160,17 @@ function RetentionPanel() {
   const [reportDays, setReportDays] = useState("365");
   const [jobDays, setJobDays] = useState("90");
   const [analysisDays, setAnalysisDays] = useState("365");
+  const policyEdit = useRecordSnapshot(
+    policy.data,
+    `${policy.data?.updated_at ?? ""}|${policy.data?.audit_routine_days ?? ""}`,
+  );
   useEffect(() => {
-    if (!policy.data) return;
-    setAuditDays(String(policy.data.audit_routine_days ?? 365));
-    setReportDays(String(policy.data.reports_days ?? 365));
-    setJobDays(String(policy.data.jobs_days ?? 90));
-    setAnalysisDays(String(policy.data.analysis_runs_days ?? 365));
-  }, [policy.data?.updated_at, policy.data?.audit_routine_days]);
+    if (!policyEdit) return;
+    setAuditDays(String(policyEdit.audit_routine_days ?? 365));
+    setReportDays(String(policyEdit.reports_days ?? 365));
+    setJobDays(String(policyEdit.jobs_days ?? 90));
+    setAnalysisDays(String(policyEdit.analysis_runs_days ?? 365));
+  }, [policyEdit]);
 
   const save = useMutation({
     mutationFn: () =>

@@ -11,6 +11,9 @@ use threat_modeling::config::AppConfig;
 use threat_modeling::db;
 use threat_modeling::state::AppState;
 
+/// Base64 of 32 x 0x07 bytes: a valid `THREAT_MODEL_ENCRYPTION_KEY` for TOTP tests.
+const TEST_MFA_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
 struct TestApp {
     _dir: TempDir,
     router: axum::Router,
@@ -30,6 +33,7 @@ impl TestApp {
                 database_url: String::new(),
                 dev: false,
                 session_ttl_hours: 12,
+                mfa_encryption_key: Some(TEST_MFA_KEY.to_string()),
             },
         );
         application::spawn_workers(state.clone());
@@ -1873,9 +1877,63 @@ async fn assets_and_data_objects_are_model_scoped_domain_inventory() {
     assert_eq!(assets.as_array().unwrap().len(), 1, "{assets}");
     assert_eq!(data_objects.as_array().unwrap().len(), 1, "{data_objects}");
 
+    // A canonical file replaces the model inventory, including with an empty list, so the
+    // records created above are gone after the commit and must be recreated to link them.
     let example = include_str!("../examples/example-threat-model.yaml");
     let (status, imported) = app.import_and_commit(&token, model_id, example).await;
     assert_eq!(status, StatusCode::OK, "{imported}");
+    let (_, assets_after_import) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let (_, data_after_import) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        assets_after_import.as_array().unwrap().is_empty(),
+        "{assets_after_import}"
+    );
+    assert!(
+        data_after_import.as_array().unwrap().is_empty(),
+        "{data_after_import}"
+    );
+
+    let (status, asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({
+                "name": "Payment ledger",
+                "description": "Primary money movement store",
+                "classification": "restricted"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({
+                "name": "Card PAN",
+                "classification": "pci",
+                "sensitivity": "critical"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+
     let (_, arch) = app
         .json(
             "GET",
@@ -10476,4 +10534,1034 @@ async fn search_opens_matching_rule_exception() {
         }),
         "{found}"
     );
+}
+
+/// Current unix seconds, matching how the server derives the TOTP step.
+fn mfa_unix_now() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp()).unwrap()
+}
+
+#[tokio::test]
+async fn mfa_enrolment_issues_a_challenge_and_recovery_codes_are_single_use() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, body) = app
+        .json("GET", "/api/v1/auth/mfa", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["available"], true, "{body}");
+    assert_eq!(body["enabled"], false, "{body}");
+
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/enroll",
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let secret = body["secret"].as_str().unwrap().to_string();
+    assert!(
+        body["otpauth_uri"]
+            .as_str()
+            .unwrap()
+            .starts_with("otpauth://totp/"),
+        "{body}"
+    );
+
+    // The shared secret is encrypted at rest, so it must not appear verbatim in the database.
+    let stored: String = sqlx::query_scalar("SELECT secret_enc FROM user_mfa")
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert!(!stored.contains(&secret), "{stored}");
+
+    // A wrong code must not confirm enrolment.
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/confirm",
+            Some(json!({"code": "000000"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, status_body) = app
+        .json("GET", "/api/v1/auth/mfa", None, Some(&token))
+        .await;
+    assert_eq!(status_body["enabled"], false, "{status_body}");
+
+    // Confirming with a live code enables MFA and returns the recovery codes once.
+    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/confirm",
+            Some(json!({"code": code})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recovery = body["recovery_codes"].as_array().unwrap().clone();
+    assert_eq!(recovery.len(), 10, "{body}");
+    let recovery_code = recovery[0].as_str().unwrap().to_string();
+
+    // Password login now returns a challenge instead of a session.
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "owner@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["mfa_required"], true, "{body}");
+    assert!(body.get("token").is_none(), "{body}");
+
+    // The live TOTP code completes the challenge and yields a usable session.
+    let challenge = body["challenge"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            Some(json!({"challenge": challenge, "code": "000000"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            Some(json!({"challenge": challenge, "code": code})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let session = body["token"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json("GET", "/api/v1/auth/me", None, Some(&session))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    // The challenge is single use.
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            Some(json!({"challenge": challenge, "code": code})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A recovery code also completes a challenge, and is then spent.
+    let (_, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "owner@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let challenge = body["challenge"].as_str().unwrap().to_string();
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            Some(json!({"challenge": challenge, "code": recovery_code})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (_, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "owner@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let challenge = body["challenge"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/verify",
+            Some(json!({"challenge": challenge, "code": recovery_code})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (_, body) = app
+        .json("GET", "/api/v1/auth/mfa", None, Some(&token))
+        .await;
+    assert_eq!(body["recovery_codes_remaining"], 9, "{body}");
+
+    // Disable needs the password first...
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/disable",
+            Some(json!({"password": "not-the-password", "code": recovery[1]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // ...and a valid code.
+    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/disable",
+            Some(json!({"password": "password123", "code": code})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (_, body) = app
+        .json("GET", "/api/v1/auth/mfa", None, Some(&token))
+        .await;
+    assert_eq!(body["enabled"], false, "{body}");
+    assert_eq!(body["recovery_codes_remaining"], 0, "{body}");
+
+    // With MFA off, password login issues a session directly again.
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "owner@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["token"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn mfa_enrolment_fails_closed_without_an_encryption_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::open_path(&dir.path().join("mfa.db")).await.unwrap();
+    let mut app = TestApp {
+        _dir: dir,
+        router: api::router(AppState::new(
+            pool.clone(),
+            AppConfig {
+                bind: "127.0.0.1:0".into(),
+                data_dir: std::path::PathBuf::from("."),
+                database_url: String::new(),
+                dev: false,
+                session_ttl_hours: 12,
+                mfa_encryption_key: None,
+            },
+        )),
+        token: String::new(),
+        pool,
+    };
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, body) = app
+        .json("GET", "/api/v1/auth/mfa", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["available"], false, "{body}");
+
+    // Enrolment is refused rather than storing a plaintext secret.
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/mfa/enroll",
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("THREAT_MODEL_ENCRYPTION_KEY"),
+        "{body}"
+    );
+
+    // The password path keeps working; there is just no second factor to offer.
+    let (status, body) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "owner@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["token"].is_string(), "{body}");
+}
+
+#[tokio::test]
+async fn sarif_export_round_trips_and_drops_terminal_findings() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "SARIF export").await;
+    let sarif = include_str!("fixtures/sarif-min.json");
+
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    assert_eq!(imported["imported"], 1, "{imported}");
+
+    let (status, headers, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings/export"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get("content-type").and_then(|v| v.to_str().ok()),
+        Some("application/sarif+json")
+    );
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(doc["version"], "2.1.0");
+    assert_eq!(doc["runs"][0]["tool"]["driver"]["name"], "Threat Forge");
+    assert_eq!(doc["runs"][0]["properties"]["modelId"], model_id.as_str());
+
+    let results = doc["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "{doc}");
+    assert_eq!(results[0]["ruleId"], "js/sql-injection");
+    assert_eq!(results[0]["level"], "error", "{doc}");
+    assert_eq!(results[0]["properties"]["status"], "open");
+    assert!(results[0]["partialFingerprints"]["threatForgeFinding/v1"].is_string());
+
+    // Re-importing the export recomputes the same fingerprint, so nothing is duplicated.
+    let (status, replay) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": doc.to_string() })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{replay}");
+    assert_eq!(replay["imported"], 0, "{replay}");
+    assert_eq!(replay["skipped"], 1, "{replay}");
+
+    // A terminal finding drops out of the log so a scanner closes the alert it opened.
+    let (_, findings) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let finding_id = findings[0]["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/findings/{finding_id}"),
+            Some(json!({ "status": "closed" })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+
+    let (_, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings/export"),
+            Some(&token),
+        )
+        .await;
+    let doc: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        doc["runs"][0]["results"].as_array().unwrap().is_empty(),
+        "{doc}"
+    );
+
+    // The endpoint is part of the published contract, not just a live route.
+    let (status, spec) = app.json("GET", "/api/v1/openapi.json", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        spec.to_string()
+            .contains("/api/v1/threat-models/{id}/findings/export"),
+        "{spec}"
+    );
+}
+
+#[tokio::test]
+async fn report_pdf_renders_from_stored_markdown_and_html() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "PDF report").await;
+
+    let mut first_report_id = String::new();
+    for format in ["markdown", "html"] {
+        let (status, report) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/reports"),
+                Some(json!({ "kind": "technical", "format": format })),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        assert_eq!(report["format"], format, "{report}");
+        let report_id = report["id"].as_str().unwrap().to_string();
+        if first_report_id.is_empty() {
+            first_report_id = report_id.clone();
+        }
+
+        let (status, headers, bytes) = app
+            .bytes(
+                "GET",
+                &format!("/api/v1/reports/{report_id}/pdf"),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get("content-type").and_then(|v| v.to_str().ok()),
+            Some("application/pdf")
+        );
+        let disposition = headers
+            .get("content-disposition")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(disposition.contains(".pdf"), "{disposition}");
+        assert!(
+            bytes.starts_with(b"%PDF-"),
+            "missing PDF header for {format}"
+        );
+        assert!(
+            bytes.windows(5).any(|window| window == b"%%EOF"),
+            "missing PDF trailer for {format}"
+        );
+        assert!(
+            bytes.len() > 1_000,
+            "pdf looks empty for {format}: {} bytes",
+            bytes.len()
+        );
+    }
+
+    // A report belongs to one organization; another tenant must not be able to download it.
+    let mut other = TestApp::spawn().await;
+    other.setup().await;
+    let other_token = other.token.clone();
+    let (status, _) = other
+        .json(
+            "GET",
+            &format!("/api/v1/reports/{first_report_id}/pdf"),
+            None,
+            Some(&other_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // The endpoint is part of the published contract, not just a live route.
+    let (status, spec) = app.json("GET", "/api/v1/openapi.json", None, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(
+        spec.to_string().contains("/api/v1/reports/{id}/pdf"),
+        "{spec}"
+    );
+}
+
+/// Import the example, analyze it, and accept every candidate so the model has the full chain:
+/// threat -> scenario -> risk -> finding -> remediation, plus control implementations and evidence.
+async fn accept_every_candidate(app: &TestApp, token: &str) -> String {
+    let model_id = seed_project_model(app, token, "Lifecycle").await;
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(token, &model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(token),
+        )
+        .await;
+    for candidate in candidates.as_array().unwrap() {
+        let id = candidate["id"].as_str().unwrap();
+        let (status, body) = app
+            .json(
+                "POST",
+                &format!("/api/v1/candidates/{id}/accept"),
+                Some(json!({})),
+                Some(token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    model_id
+}
+
+async fn first_id(app: &TestApp, token: &str, path: &str) -> String {
+    let (status, rows) = app.json("GET", path, None, Some(token)).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    rows.as_array()
+        .unwrap()
+        .first()
+        .unwrap_or_else(|| panic!("no rows at {path}"))
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap()
+        .to_string()
+}
+
+/// Pick the row whose `key` column equals `value`. List order is not a relationship, so tests that
+/// need a threat's own scenario/risk/finding/control must select by foreign key.
+async fn row_where(app: &TestApp, token: &str, path: &str, key: &str, value: &str) -> Value {
+    let (status, rows) = app.json("GET", path, None, Some(token)).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row[key] == value)
+        .unwrap_or_else(|| panic!("no row at {path} with {key}={value}"))
+        .clone()
+}
+
+#[tokio::test]
+async fn record_lifecycle_enforces_reference_guards_then_cascades() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = accept_every_candidate(&app, &token).await;
+
+    let threats_path = format!("/api/v1/threat-models/{model_id}/threats");
+    let scenarios_path = format!("/api/v1/threat-models/{model_id}/scenarios");
+    let risks_path = format!("/api/v1/threat-models/{model_id}/risks");
+    let controls_path = format!("/api/v1/threat-models/{model_id}/controls");
+    let findings_path = format!("/api/v1/threat-models/{model_id}/findings");
+    let remediation_path = format!("/api/v1/threat-models/{model_id}/remediation");
+
+    // Follow one accepted candidate's whole chain by foreign key rather than by list position.
+    let threat_id = first_id(&app, &token, &threats_path).await;
+    let scenario_id = row_where(&app, &token, &scenarios_path, "threat_id", &threat_id).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let risk_id = row_where(&app, &token, &risks_path, "threat_id", &threat_id).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let control_id = row_where(&app, &token, &controls_path, "threat_id", &threat_id).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let finding_id = row_where(&app, &token, &findings_path, "threat_id", &threat_id).await["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // A threat that still anchors risks, findings, or controls is refused, and the error names
+    // every blocker so the analyst knows what to clear first.
+    let (status, blocked) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/threats/{threat_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{blocked}");
+    let message = blocked["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("risk"), "{blocked}");
+    assert!(message.contains("finding"), "{blocked}");
+    assert!(message.contains("control"), "{blocked}");
+    let (_, still_there) = app.json("GET", &threats_path, None, Some(&token)).await;
+    assert!(still_there
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == threat_id.as_str()));
+
+    // A scenario holding a risk is refused too.
+    let (status, blocked) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/scenarios/{scenario_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{blocked}");
+    assert!(
+        blocked["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("risk"),
+        "{blocked}"
+    );
+
+    // A risk is removable: its treatment history goes with it and the finding survives with the
+    // link cleared.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "mitigate", "notes": "SEC-42"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/risks/{risk_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, risks) = app.json("GET", &risks_path, None, Some(&token)).await;
+    assert!(!risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == risk_id.as_str()));
+    let treatments: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM risk_treatments WHERE risk_id=?")
+            .bind(&risk_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(treatments, 0, "treatment history must not outlive its risk");
+    let (_, findings) = app.json("GET", &findings_path, None, Some(&token)).await;
+    let finding = findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == finding_id.as_str())
+        .expect("the finding outlives the risk");
+    assert!(finding["risk_id"].is_null(), "{finding}");
+    assert_eq!(
+        finding["threat_id"],
+        threat_id.as_str(),
+        "the threat link is untouched by the risk removal: {finding}"
+    );
+
+    // With the risk gone the scenario is free to go.
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/scenarios/{scenario_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // A finding takes its remediation tasks with it.
+    let (_, before) = app.json("GET", &remediation_path, None, Some(&token)).await;
+    let tasks_before = before.as_array().unwrap().len();
+    assert!(tasks_before > 0, "{before}");
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/findings/{finding_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, after) = app.json("GET", &remediation_path, None, Some(&token)).await;
+    assert!(
+        !after
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["finding_id"] == finding_id.as_str()),
+        "remediation tasks are finding-backed and must be removed with it: {after}"
+    );
+
+    // A control takes its verification history and threat links with it.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "fail", "notes": "not implemented yet"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/controls/{control_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let verifications: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM verifications WHERE implementation_id=?")
+            .bind(&control_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    assert_eq!(verifications, 0);
+
+    // Nothing references the threat now, so it deletes and takes its scenarios with it.
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/threats/{threat_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (_, threats) = app.json("GET", &threats_path, None, Some(&token)).await;
+    assert!(!threats
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == threat_id.as_str()));
+
+    // Every removal is an immutable audit event.
+    let (_, events) = app
+        .json("GET", "/api/v1/audit-events", None, Some(&token))
+        .await;
+    for action in ["threat", "threat_scenario", "risk", "finding", "control"] {
+        assert!(
+            events
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|event| { event["action"] == "delete" && event["resource_type"] == action }),
+            "no delete audit event for {action}: {events}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn evidence_delete_clears_file_bytes_but_never_unbacks_a_passed_verification() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = accept_every_candidate(&app, &token).await;
+    let control_id = first_id(
+        &app,
+        &token,
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+    )
+    .await;
+
+    // A file attached to the control satisfies the catalog's evidence requirement.
+    let payload = b"login challenge screenshot";
+    let (status, uploaded) = app
+        .multipart(
+            &format!("/api/v1/threat-models/{model_id}/evidence/upload"),
+            Some(&token),
+            &[
+                ("title", "IdP challenge"),
+                ("related_type", "control"),
+                ("related_id", &control_id),
+            ],
+            Some(("file", "challenge.txt", payload)),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{uploaded}");
+    let evidence_id = uploaded["id"].as_str().unwrap().to_string();
+    let storage_ref = uploaded["storage_ref"].as_str().unwrap().to_string();
+    let on_disk = app._dir.path().join("attachments").join(&storage_ref);
+    assert!(
+        on_disk.is_file(),
+        "upload should have written {}",
+        on_disk.display()
+    );
+
+    // While it is the only evidence behind a pass, removing it is refused and names the control.
+    let (status, passed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({"result": "pass", "notes": "challenge captured"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{passed}");
+    let (status, blocked) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/evidence/{evidence_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{blocked}");
+    let message = blocked["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("last evidence"), "{blocked}");
+    assert!(
+        message.contains(&control_id) || message.contains("control"),
+        "{blocked}"
+    );
+    assert!(
+        on_disk.is_file(),
+        "a refused delete must not touch the file"
+    );
+
+    // A second evidence record frees the first: the pass no longer rests on one row.
+    let (status, second) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "IdP policy",
+                "body": "policy excerpt",
+                "related_type": "control",
+                "related_id": control_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+
+    let (status, body) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/evidence/{evidence_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    // The row, the storage metadata, and the bytes on disk all go.
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM evidence WHERE id=?")
+        .bind(&evidence_id)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+    let objects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_objects WHERE path=?")
+        .bind(&storage_ref)
+        .fetch_one(&app.pool)
+        .await
+        .unwrap();
+    assert_eq!(objects, 0, "the storage row must not be left orphaned");
+    assert!(
+        !on_disk.exists(),
+        "the file bytes must be removed with the row"
+    );
+
+    // Another organization cannot delete this model's evidence.
+    let mut other = TestApp::spawn().await;
+    other.setup().await;
+    let other_token = other.token.clone();
+    let (status, _) = other
+        .json(
+            "DELETE",
+            &format!("/api/v1/evidence/{}", second["id"].as_str().unwrap()),
+            None,
+            Some(&other_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn manual_threat_authoring_records_only_the_threat() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Manual threats").await;
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, &model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+
+    let threats_path = format!("/api/v1/threat-models/{model_id}/threats");
+    let (status, created) = app
+        .json(
+            "POST",
+            &threats_path,
+            Some(json!({
+                "title": "Operator can replay a captured webhook",
+                "description": "Design review: the shared secret is not rotated per tenant.",
+                "severity": "high",
+                "stride": "spoofing",
+                "confidence": 0.6,
+                "taxonomy": [{"scheme": "CWE", "key": "CWE-306"}],
+                "affected_element_ids": ["api"]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{created}");
+    assert_eq!(created["generated_by"], "manual", "{created}");
+    assert_eq!(created["severity"], "high", "{created}");
+    assert_eq!(created["stride"], "spoofing", "{created}");
+    assert_eq!(created["status"], "open", "{created}");
+    assert!(created["library_id"].is_null(), "{created}");
+    assert!(created["candidate_id"].is_null(), "{created}");
+    assert!(created["confidence"].as_f64().unwrap() > 0.5, "{created}");
+    let affected: Vec<String> =
+        serde_json::from_str(created["affected_element_ids_json"].as_str().unwrap()).unwrap();
+    assert_eq!(affected, vec!["api".to_string()]);
+    let taxonomy: Vec<Value> =
+        serde_json::from_str(created["taxonomy_json"].as_str().unwrap()).unwrap();
+    assert_eq!(taxonomy.len(), 1, "{created}");
+    assert_eq!(taxonomy[0]["key"], "CWE-306");
+    let threat_id = created["id"].as_str().unwrap().to_string();
+
+    // A hand-written threat must not fabricate a scenario, risk, finding, remediation, or evidence.
+    for (path, label) in [
+        (
+            format!("/api/v1/threat-models/{model_id}/scenarios"),
+            "scenario",
+        ),
+        (format!("/api/v1/threat-models/{model_id}/risks"), "risk"),
+        (
+            format!("/api/v1/threat-models/{model_id}/findings"),
+            "finding",
+        ),
+        (
+            format!("/api/v1/threat-models/{model_id}/remediation"),
+            "remediation task",
+        ),
+    ] {
+        let (_, rows) = app.json("GET", &path, None, Some(&token)).await;
+        assert!(
+            rows.as_array().unwrap().is_empty(),
+            "manual authoring invented a {label}: {rows}"
+        );
+    }
+    let (_, evidence) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        evidence.as_array().unwrap().is_empty(),
+        "manual authoring invented evidence: {evidence}"
+    );
+
+    // The report states the origin instead of implying a rule fired.
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap();
+    assert!(
+        body.contains("Operator can replay a captured webhook")
+            && body.contains("recorded manually"),
+        "{body}"
+    );
+
+    for (bad, reason) in [
+        (json!({"severity": "high"}), "a title is required"),
+        (json!({"title": "   "}), "a blank title is rejected"),
+        (
+            json!({"title": "x", "severity": "catastrophic"}),
+            "severity is validated",
+        ),
+        (
+            json!({"title": "x", "confidence": 1.5}),
+            "confidence is bounded",
+        ),
+        (
+            json!({"title": "x", "taxonomy": [{"scheme": "CWE", "key": "CWE-999999"}]}),
+            "taxonomy is validated against the catalog",
+        ),
+        (
+            json!({"title": "x", "affected_element_ids": ["not-on-this-model"]}),
+            "affected elements must exist on the model",
+        ),
+    ] {
+        let (status, body) = app
+            .json("POST", &threats_path, Some(bad.clone()), Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reason}: {body}");
+    }
+
+    // The library path still instantiates a catalog item and its chain.
+    let (status, from_library) = app
+        .json(
+            "POST",
+            &threats_path,
+            Some(json!({"library_id": "missing-mtls"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{from_library}");
+    assert_eq!(from_library["generated_by"], "library");
+    let (_, scenarios) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        scenarios
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["threat_id"] == from_library["id"]),
+        "library instantiation still creates its first scenario"
+    );
+
+    // Creating a hand-written threat is audited as such.
+    let (_, events) = app
+        .json("GET", "/api/v1/audit-events", None, Some(&token))
+        .await;
+    assert!(
+        events.as_array().unwrap().iter().any(|event| {
+            event["action"] == "create_manual"
+                && event["resource_type"] == "threat"
+                && event["resource_id"] == threat_id.as_str()
+        }),
+        "{events}"
+    );
+
+    // Another organization cannot record a threat on this model.
+    let mut other = TestApp::spawn().await;
+    other.setup().await;
+    let other_token = other.token.clone();
+    let (status, _) = other
+        .json(
+            "POST",
+            &threats_path,
+            Some(json!({"title": "cross tenant"})),
+            Some(&other_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

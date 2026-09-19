@@ -1085,6 +1085,10 @@ export function ruleFlagsFor(type: string): RuleFlag[] {
     flags.push(
       { path: ["privileged"], label: "Privileged workload" },
       { path: ["host_network"], label: "Host network" },
+      { path: ["run_as_root"], label: "Runs as root" },
+      { path: ["readonly_rootfs"], label: "Read-only root filesystem", fallback: true },
+      { path: ["network_policy"], label: "Network policy", fallback: true },
+      { path: ["image_pinned"], label: "Image pinned by digest", fallback: true },
     );
   }
   if (type === "application") {
@@ -1101,6 +1105,24 @@ export function ruleFlagsFor(type: string): RuleFlag[] {
   }
   if (type === "api_endpoint" || type === "process" || type === "service") {
     flags.push({ path: ["mass_assignment"], label: "Mass assignment" });
+  }
+  if (
+    type === "api_endpoint" ||
+    type === "process" ||
+    type === "service" ||
+    type === "application"
+  ) {
+    flags.push(
+      { path: ["response_filtering"], label: "Response filtering", fallback: true },
+      { path: ["request_size_limit"], label: "Request size limit", fallback: true },
+      { path: ["fetches_user_url"], label: "Fetches user-supplied URL" },
+      { path: ["url_allowlist"], label: "URL allowlist", fallback: true },
+      { path: ["third_party_api"], label: "Consumes third-party API" },
+      { path: ["response_validation"], label: "Validates third-party response", fallback: true },
+      { path: ["debug_errors"], label: "Debug errors returned" },
+      { path: ["cors_wildcard"], label: "Wildcard CORS" },
+      { path: ["deprecated"], label: "Deprecated version" },
+    );
   }
   return flags;
 }

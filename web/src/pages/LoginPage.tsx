@@ -1,10 +1,10 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { client, setToken } from "../api";
+import { client, isMfaRequired, setToken } from "../api";
 import DiagramMark from "../components/DiagramMark";
 
-type Mode = "sign-in" | "reset-request" | "reset-confirm";
+type Mode = "sign-in" | "mfa" | "reset-request" | "reset-confirm";
 
 export default function LoginPage() {
   const nav = useNavigate();
@@ -12,18 +12,38 @@ export default function LoginPage() {
   const [mode, setMode] = useState<Mode>("sign-in");
   const [email, setEmail] = useState("owner@example.com");
   const [password, setPassword] = useState("password123");
+  const [challenge, setChallenge] = useState("");
+  const [code, setCode] = useState("");
   const [resetToken, setResetToken] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const enter = async (value: string) => {
+    setToken(value);
+    await qc.invalidateQueries();
+    nav("/projects");
+  };
+
   const login = useMutation({
     mutationFn: () => client.login({ email, password }),
     onSuccess: async (data) => {
-      setToken(data.token);
-      await qc.invalidateQueries();
-      nav("/projects");
+      // A confirmed second factor answers with a challenge instead of a session.
+      if (isMfaRequired(data)) {
+        setError(null);
+        setCode("");
+        setChallenge(data.challenge);
+        setMode("mfa");
+        return;
+      }
+      await enter(data.token);
     },
+    onError: (err: Error) => setError(err.message),
+  });
+
+  const verifyMfa = useMutation({
+    mutationFn: () => client.verifyMfa({ challenge, code }),
+    onSuccess: async (data) => enter(data.token),
     onError: (err: Error) => setError(err.message),
   });
 
@@ -112,6 +132,52 @@ export default function LoginPage() {
               }}
             >
               Forgot password
+            </button>
+          </form>
+        )}
+
+        {mode === "mfa" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setMessage(null);
+              verifyMfa.mutate();
+            }}
+          >
+            <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+              Two-factor code
+            </h2>
+            <p className="kicker">
+              Enter the 6-digit code from your authenticator app, or one of your unused recovery
+              codes.
+            </p>
+            <label className="field">
+              <span>Code</span>
+              <input
+                value={code}
+                onChange={(e) => setCode(e.target.value)}
+                required
+                autoFocus
+                autoComplete="one-time-code"
+                className="mono"
+              />
+            </label>
+            {message && <div className="kicker">{message}</div>}
+            {error && <div className="error">{error}</div>}
+            <button className="btn btn-primary" type="submit" disabled={verifyMfa.isPending}>
+              {verifyMfa.isPending ? "Verifying…" : "Verify"}
+            </button>
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                setError(null);
+                setCode("");
+                setChallenge("");
+                setMode("sign-in");
+              }}
+            >
+              Back to sign in
             </button>
           </form>
         )}

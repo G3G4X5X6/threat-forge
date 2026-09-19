@@ -8,6 +8,43 @@ export type AuthUser = {
   email_verified: boolean;
 };
 
+export type SessionIssued = { token: string; user: AuthUser };
+
+/**
+ * Returned instead of a session when the account has a confirmed second factor. The shape is
+ * distinct so existing callers that read `token` keep working unchanged.
+ */
+export type MfaRequired = {
+  mfa_required: true;
+  challenge: string;
+  expires_at: string;
+};
+
+export type LoginOutcome = SessionIssued | MfaRequired;
+
+export function isMfaRequired(value: LoginOutcome): value is MfaRequired {
+  return (value as MfaRequired).mfa_required === true;
+}
+
+export type MfaStatus = {
+  available: boolean;
+  enabled: boolean;
+  confirmed_at: string | null;
+  recovery_codes_remaining: number;
+};
+
+export type MfaEnrollment = {
+  secret: string;
+  otpauth_uri: string;
+  issuer: string;
+  account: string;
+};
+
+export type MfaConfirmation = {
+  confirmed_at: string;
+  recovery_codes: string[];
+};
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -70,6 +107,30 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+/** Download an endpoint that returns a file with a Content-Disposition filename. */
+export async function apiDownload(
+  path: string,
+  fallbackFilename: string,
+): Promise<{ blob: Blob; filename: string }> {
+  const headers = new Headers();
+  const t = token();
+  if (t) headers.set("authorization", `Bearer ${t}`);
+  const res = await fetch(`/api/v1${path}`, { headers, credentials: "include" });
+  if (!res.ok) {
+    const text = await res.text();
+    let message = res.statusText;
+    try {
+      message = JSON.parse(text)?.error?.message ?? message;
+    } catch {
+      /* keep the status text */
+    }
+    throw new ApiError(res.status, "ERROR", message);
+  }
+  const disposition = res.headers.get("content-disposition") ?? "";
+  const match = /filename="([^"]+)"/.exec(disposition);
+  return { blob: await res.blob(), filename: match?.[1] ?? fallbackFilename };
+}
+
 /** Fetch endpoints that return YAML/plain text instead of JSON. */
 export async function apiText(path: string, init: RequestInit = {}): Promise<string> {
   const headers = new Headers(init.headers);
@@ -97,7 +158,15 @@ export async function apiText(path: string, init: RequestInit = {}): Promise<str
 export const client = {
   setupStatus: () => api<{ complete: boolean }>("/setup/status"),
   setup: (body: object) => api<{ token: string; user: AuthUser }>("/setup", { method: "POST", body: JSON.stringify(body) }),
-  login: (body: object) => api<{ token: string; user: AuthUser }>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  login: (body: object) => api<LoginOutcome>("/auth/login", { method: "POST", body: JSON.stringify(body) }),
+  verifyMfa: (body: { challenge: string; code: string }) =>
+    api<SessionIssued>("/auth/mfa/verify", { method: "POST", body: JSON.stringify(body) }),
+  mfaStatus: () => api<MfaStatus>("/auth/mfa"),
+  mfaEnroll: () => api<MfaEnrollment>("/auth/mfa/enroll", { method: "POST" }),
+  mfaConfirm: (body: { code: string }) =>
+    api<MfaConfirmation>("/auth/mfa/confirm", { method: "POST", body: JSON.stringify(body) }),
+  mfaDisable: (body: { password: string; code: string }) =>
+    api<void>("/auth/mfa/disable", { method: "POST", body: JSON.stringify(body) }),
   logout: () => api<void>("/auth/logout", { method: "POST" }),
   logoutAll: () => api<void>("/auth/logout-all", { method: "POST" }),
   me: () => api<AuthUser>("/auth/me"),
@@ -215,9 +284,20 @@ export const client = {
   },
   candidates: (id: string) => api<Candidate[]>(`/threat-models/${id}/candidates`),
   threats: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/threats`),
-  createThreatFromLibrary: (
+  // One endpoint covers both origins: `library_id` instantiates a library item, omitting it records
+  // a threat the analyst identified (`title` then required).
+  createThreat: (
     modelId: string,
-    body: { library_id: string; affected_element_ids?: string[] },
+    body: {
+      library_id?: string;
+      affected_element_ids?: string[];
+      title?: string;
+      description?: string;
+      severity?: string;
+      stride?: string;
+      confidence?: number;
+      taxonomy?: Array<{ scheme: string; key: string }>;
+    },
   ) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/threats`, {
       method: "POST",
@@ -268,6 +348,8 @@ export const client = {
       `/threat-models/${id}/findings/import`,
       { method: "POST", body: JSON.stringify({ content }) },
     ),
+  exportFindingsSarif: (id: string) =>
+    apiDownload(`/threat-models/${id}/findings/export`, "findings.sarif"),
   candidatesInbox: (assignee?: string) => {
     const trimmed = assignee?.trim();
     const query = trimmed ? `?assignee=${encodeURIComponent(trimmed)}` : "";
@@ -288,8 +370,7 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  deleteReference: (id: string) => api<void>(`/references/${id}`, { method: "DELETE" }),
-  assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
+  deleteReference: (id: string) => api<void>(`/references/${id}`, { method: "DELETE" }),  assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
   createAsset: (modelId: string, body: { name: string; description?: string; classification?: string }) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/assets`, {
       method: "POST",
@@ -419,6 +500,7 @@ export const client = {
       body: JSON.stringify({ kind, format }),
     }),
   storedReport: (id: string) => api<Record<string, string>>(`/reports/${id}`),
+  reportPdf: (id: string) => apiDownload(`/reports/${id}/pdf`, "report.pdf"),
   reportTemplates: () => api<Array<Record<string, unknown>>>("/report-templates"),
   upsertReportTemplate: (
     kind: string,
@@ -530,6 +612,15 @@ export const client = {
       body: JSON.stringify(body),
     }),
   deleteComment: (id: string) => api<void>(`/comments/${id}`, { method: "DELETE" }),
+  // Record lifecycle. A guarded delete answers 409 with the dependents that still reference the
+  // record, so the caller can clear them first.
+  deleteThreat: (id: string) => api<void>(`/threats/${id}`, { method: "DELETE" }),
+  deleteScenario: (id: string) => api<void>(`/scenarios/${id}`, { method: "DELETE" }),
+  deleteRisk: (id: string) => api<void>(`/risks/${id}`, { method: "DELETE" }),
+  deleteControl: (id: string) => api<void>(`/controls/${id}`, { method: "DELETE" }),
+  deleteFinding: (id: string) => api<void>(`/findings/${id}`, { method: "DELETE" }),
+  deleteRemediation: (id: string) => api<void>(`/remediation/${id}`, { method: "DELETE" }),
+  deleteEvidence: (id: string) => api<void>(`/evidence/${id}`, { method: "DELETE" }),
   activity: (modelId: string) =>
     api<Array<Record<string, unknown>>>(`/threat-models/${modelId}/activity`),
   dashboard: () =>

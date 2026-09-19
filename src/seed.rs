@@ -209,6 +209,64 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Allocation of Resources Without Limits or Throttling",
             None,
         ),
+        // Every key a builtin threat library copies onto a threat must exist here, otherwise
+        // instantiating that library item fails taxonomy validation outright.
+        (
+            "CWE",
+            "CWE-209",
+            "Generation of Error Message Containing Sensitive Information",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-213",
+            "Exposure of Sensitive Information Due to Incompatible Policies",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-345",
+            "Insufficient Verification of Data Authenticity",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-494",
+            "Download of Code Without Integrity Check",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-614",
+            "Sensitive Cookie in HTTPS Session Without 'Secure' Attribute",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-732",
+            "Incorrect Permission Assignment for Critical Resource",
+            None,
+        ),
+        ("CWE", "CWE-862", "Missing Authorization", None),
+        ("CWE", "CWE-918", "Server-Side Request Forgery (SSRF)", None),
+        (
+            "CWE",
+            "CWE-923",
+            "Improper Restriction of Communication Channel to Intended Endpoints",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-942",
+            "Permissive Cross-domain Policy with Untrusted Domains",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-1059",
+            "Insufficient Technical Documentation",
+            None,
+        ),
         ("OWASP", "A01:2021", "Broken Access Control", None),
         ("OWASP", "A02:2021", "Cryptographic Failures", None),
         ("OWASP", "A04:2021", "Insecure Design", None),
@@ -218,6 +276,67 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "A07:2021",
             "Identification and Authentication Failures",
             None,
+        ),
+        // OWASP API Security Top 10 (2023), the items the builtin api/web packs map onto threats.
+        (
+            "OWASP",
+            "API1:2023",
+            "Broken Object Level Authorization",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API2:2023",
+            "Broken Authentication",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API3:2023",
+            "Broken Object Property Level Authorization",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API4:2023",
+            "Unrestricted Resource Consumption",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API5:2023",
+            "Broken Function Level Authorization",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API6:2023",
+            "Unrestricted Access to Sensitive Business Flows",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API7:2023",
+            "Server Side Request Forgery",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API8:2023",
+            "Security Misconfiguration",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API9:2023",
+            "Improper Inventory Management",
+            Some("OWASP API Security Top 10 (2023)"),
+        ),
+        (
+            "OWASP",
+            "API10:2023",
+            "Unsafe Consumption of APIs",
+            Some("OWASP API Security Top 10 (2023)"),
         ),
         ("CAPEC", "CAPEC-151", "Identity Spoofing", None),
         ("CAPEC", "CAPEC-62", "Cross Site Request Forgery", None),
@@ -451,6 +570,94 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "spoofing",
             r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-287"}]"#,
         ),
+        (
+            "excessive-data-exposure",
+            "Excessive Data Exposure",
+            "Internet-exposed interface returns more object data than the caller needs.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-213"},{"scheme":"OWASP","key":"API3:2023"}]"#,
+        ),
+        (
+            "unrestricted-resource-consumption",
+            "Unrestricted Resource Consumption",
+            "Internet-exposed interface does not bound the size of an accepted request.",
+            "medium",
+            "denial-of-service",
+            r#"[{"scheme":"STRIDE","key":"denial-of-service"},{"scheme":"CWE","key":"CWE-770"},{"scheme":"OWASP","key":"API4:2023"}]"#,
+        ),
+        (
+            "ssrf-user-supplied-url",
+            "Server-Side Request Forgery",
+            "Interface fetches a caller-supplied URL without a destination allowlist.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-918"},{"scheme":"OWASP","key":"API7:2023"}]"#,
+        ),
+        (
+            "unsafe-third-party-api-consumption",
+            "Unsafe Third-Party API Consumption",
+            "Third-party API response is consumed without validating its shape or content.",
+            "medium",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-345"},{"scheme":"OWASP","key":"API10:2023"}]"#,
+        ),
+        (
+            "debug-errors-exposed",
+            "Debug Error Detail Exposed",
+            "Internet-exposed component returns stack traces or internal error detail.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-209"},{"scheme":"OWASP","key":"API8:2023"}]"#,
+        ),
+        (
+            "permissive-cors",
+            "Permissive CORS Policy",
+            "Internet-exposed component reflects a wildcard cross-origin policy.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-942"},{"scheme":"OWASP","key":"API8:2023"}]"#,
+        ),
+        (
+            "container-root-user",
+            "Container Running as Root",
+            "Workload process runs as the root user inside its container.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-250"}]"#,
+        ),
+        (
+            "writable-root-filesystem",
+            "Writable Container Root Filesystem",
+            "Container root filesystem is writable, so a compromise can persist on disk.",
+            "medium",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-732"}]"#,
+        ),
+        (
+            "deprecated-version-exposed",
+            "Deprecated Version Still Exposed",
+            "A retired API version is still reachable from the internet.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-1059"},{"scheme":"OWASP","key":"API9:2023"}]"#,
+        ),
+        (
+            "missing-network-policy",
+            "Missing Network Policy",
+            "Workload records no network policy, so any reachable peer can call it.",
+            "medium",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-923"}]"#,
+        ),
+        (
+            "mutable-image-tag",
+            "Mutable Container Image Tag",
+            "Workload image is referenced by a mutable tag rather than a digest.",
+            "medium",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-494"}]"#,
+        ),
     ];
     for (library_id, name, description, severity, stride, taxonomy_json) in library {
         sqlx::query(
@@ -582,6 +789,72 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "Keep restricted data off flow paths that touch internet-exposed components.",
             r#"[{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
+        (
+            "response-filtering",
+            "Filter Response Fields",
+            "Return only the object fields the caller is entitled to see, not the whole domain record.",
+            r#"[{"scheme":"CWE","key":"CWE-213"},{"scheme":"OWASP","key":"API3:2023"}]"#,
+        ),
+        (
+            "request-size-limit",
+            "Bound Request Size",
+            "Reject or truncate oversized request bodies and payloads at internet-exposed entry points.",
+            r#"[{"scheme":"CWE","key":"CWE-770"},{"scheme":"OWASP","key":"API4:2023"}]"#,
+        ),
+        (
+            "url-allowlist",
+            "Allowlist Outbound URLs",
+            "Resolve caller-supplied URLs only against an allowlist of schemes, hosts, and ports.",
+            r#"[{"scheme":"CWE","key":"CWE-918"},{"scheme":"OWASP","key":"API7:2023"}]"#,
+        ),
+        (
+            "validate-third-party-response",
+            "Validate Third-Party Responses",
+            "Validate the shape, schema, and integrity of a third-party API response before trusting it.",
+            r#"[{"scheme":"CWE","key":"CWE-345"},{"scheme":"OWASP","key":"API10:2023"}]"#,
+        ),
+        (
+            "suppress-debug-errors",
+            "Suppress Debug Error Detail",
+            "Return generic errors to callers and keep stack traces in server-side logs only.",
+            r#"[{"scheme":"CWE","key":"CWE-209"},{"scheme":"OWASP","key":"API8:2023"}]"#,
+        ),
+        (
+            "restrict-cors-origin",
+            "Restrict CORS Origin",
+            "Reflect only explicitly allowed origins instead of a wildcard cross-origin policy.",
+            r#"[{"scheme":"CWE","key":"CWE-942"},{"scheme":"OWASP","key":"API8:2023"}]"#,
+        ),
+        (
+            "non-root-user",
+            "Run as a Non-Root User",
+            "Run the workload process as an unprivileged user inside the container.",
+            r#"[{"scheme":"CWE","key":"CWE-250"}]"#,
+        ),
+        (
+            "readonly-root-filesystem",
+            "Read-Only Root Filesystem",
+            "Mount the container root filesystem read-only and write only to explicit volumes.",
+            r#"[{"scheme":"CWE","key":"CWE-732"}]"#,
+        ),
+        (
+            "retire-deprecated-version",
+            "Retire Deprecated Versions",
+            "Remove or gate a retired API version so it is no longer reachable from the internet.",
+            r#"[{"scheme":"CWE","key":"CWE-1059"},{"scheme":"OWASP","key":"API9:2023"}]"#,
+        ),
+        (
+            "network-policy",
+            "Enforce a Network Policy",
+            "Declare which peers may reach the workload, defaulting to deny.",
+            r#"[{"scheme":"CWE","key":"CWE-923"}]"#,
+        ),
+        (
+            "pin-image-digest",
+            "Pin Image by Digest",
+            "Reference the workload image by immutable digest rather than a mutable tag.",
+            r#"[{"scheme":"CWE","key":"CWE-494"}]"#,
+        ),
     ];
     for (control_id, name, description, taxonomy_json) in controls {
         let evidence_requirements = match control_id {
@@ -632,6 +905,39 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             }
             "isolate-restricted-data" => {
                 "Record the flow or network policy showing restricted data is not reachable from the internet-exposed component."
+            }
+            "response-filtering" => {
+                "Record the response serializer or schema showing only entitled fields are returned for a sample object."
+            }
+            "request-size-limit" => {
+                "Record the body-size limit configuration or a test that an oversized request is rejected."
+            }
+            "url-allowlist" => {
+                "Record the allowlist and a test that a caller-supplied URL outside it is refused."
+            }
+            "validate-third-party-response" => {
+                "Record the schema or signature validation applied to the third-party response."
+            }
+            "suppress-debug-errors" => {
+                "Record a production error response showing no stack trace or internal detail."
+            }
+            "restrict-cors-origin" => {
+                "Record the CORS configuration showing explicit allowed origins rather than a wildcard."
+            }
+            "non-root-user" => {
+                "Record the container security context or process user showing a non-root UID."
+            }
+            "readonly-root-filesystem" => {
+                "Record the mount configuration showing the root filesystem is read-only."
+            }
+            "retire-deprecated-version" => {
+                "Record the gateway or routing rule showing the retired version is no longer reachable."
+            }
+            "network-policy" => {
+                "Record the network policy, security group, or mesh authorization showing allowed peers."
+            }
+            "pin-image-digest" => {
+                "Record the workload spec showing the image referenced by digest."
             }
             _ => "Record configuration or test evidence that the control is in place.",
         };

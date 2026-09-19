@@ -631,6 +631,22 @@ impl CanonicalElement {
             "mass_assignment": self.properties.get("mass_assignment").cloned().unwrap_or(Value::Bool(false)),
             "audit_logging": self.properties.get("audit_logging").cloned().unwrap_or(Value::Bool(false)),
             "rate_limiting": self.properties.get("rate_limiting").cloned().unwrap_or(Value::Bool(false)),
+            // Controls that a well-built interface is expected to have default to `true`, so the
+            // matching rule fires only when the modeler records the control as missing. Risk
+            // indicators default to `false` for the same reason: never infer a finding.
+            "request_size_limit": self.properties.get("request_size_limit").cloned().unwrap_or(Value::Bool(true)),
+            "response_filtering": self.properties.get("response_filtering").cloned().unwrap_or(Value::Bool(true)),
+            "url_allowlist": self.properties.get("url_allowlist").cloned().unwrap_or(Value::Bool(true)),
+            "response_validation": self.properties.get("response_validation").cloned().unwrap_or(Value::Bool(true)),
+            "readonly_rootfs": self.properties.get("readonly_rootfs").cloned().unwrap_or(Value::Bool(true)),
+            "fetches_user_url": self.properties.get("fetches_user_url").cloned().unwrap_or(Value::Bool(false)),
+            "third_party_api": self.properties.get("third_party_api").cloned().unwrap_or(Value::Bool(false)),
+            "debug_errors": self.properties.get("debug_errors").cloned().unwrap_or(Value::Bool(false)),
+            "cors_wildcard": self.properties.get("cors_wildcard").cloned().unwrap_or(Value::Bool(false)),
+            "run_as_root": self.properties.get("run_as_root").cloned().unwrap_or(Value::Bool(false)),
+            "deprecated": self.properties.get("deprecated").cloned().unwrap_or(Value::Bool(false)),
+            "network_policy": self.properties.get("network_policy").cloned().unwrap_or(Value::Bool(true)),
+            "image_pinned": self.properties.get("image_pinned").cloned().unwrap_or(Value::Bool(true)),
             "authentication": self.properties.get("authentication").cloned().unwrap_or(json!({})),
             "authorization": self.properties.get("authorization").cloned().unwrap_or(json!({"required": true})),
             "encryption": self.properties.get("encryption").cloned().unwrap_or(json!({})),

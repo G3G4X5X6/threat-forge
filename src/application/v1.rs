@@ -962,6 +962,47 @@ pub async fn patch_remediation(
     .map_err(AppError::from)
 }
 
+/// Remove a remediation task. Tasks are leaves, so nothing else depends on them.
+pub async fn delete_remediation(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let current: RemediationTask =
+        sqlx::query_as("SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?")
+            .bind(id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?
+            .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+    let model_id: String = sqlx::query_scalar(
+        "SELECT f.model_id FROM findings f WHERE f.id=? AND f.organization_id=?",
+    )
+    .bind(&current.finding_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+    let _ = get_model_for(pool, ctx, &model_id, Permission::ModelWrite).await?;
+
+    let result = sqlx::query("DELETE FROM remediation_tasks WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if result.rows_affected() == 0 {
+        return Err(AppError::NotFound("remediation task".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "remediation",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": model_id, "finding_id": current.finding_id, "title": current.title}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
     #[derive(sqlx::FromRow)]

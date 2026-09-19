@@ -4,6 +4,7 @@
 - Multi-tenant Organizations, Teams, Users, fixed+custom Roles and permission-based RBAC.
 - Project-level permission overrides.
 - Email/password authentication with OIDC reserved.
+- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_MODEL_ENCRYPTION_KEY` is configured.
 - Scoped API tokens.
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.
@@ -25,5 +26,5 @@
 - Control verification and implementation evidence.
 - Import/export, technical/executive reports, dashboard, CLI, REST and SSE.
 - Persistent SQLite-backed job system.
-- Local storage with S3-compatible abstraction.
+- Local filesystem storage behind a `StorageBackend` seam (put/get).
 - Backup/restore.

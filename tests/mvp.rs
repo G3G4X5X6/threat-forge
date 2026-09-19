@@ -28,6 +28,7 @@ impl TestApp {
             database_url: String::new(),
             dev: false,
             session_ttl_hours: 12,
+            mfa_encryption_key: None,
         };
         let state = AppState::new(pool, config);
         application::spawn_workers(state.clone());
@@ -90,6 +91,7 @@ async fn dev_cors_router_does_not_panic() {
             database_url: String::new(),
             dev: true,
             session_ttl_hours: 12,
+            mfa_encryption_key: None,
         },
     );
     let router = api::router(state);
@@ -210,6 +212,19 @@ async fn mvp_closed_loop_and_tenant_isolation() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 
+    // Committing a canonical file writes its captured identity back, so the model is
+    // renamed to the imported name instead of keeping the creation-time name.
+    let (status, body) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Example REST API", "{body}");
+
     let (status, body) = app
         .json(
             "POST",
@@ -318,7 +333,7 @@ async fn mvp_closed_loop_and_tenant_isolation() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let report = body["body"].as_str().unwrap();
-    assert!(report.contains("Checkout API"), "{report}");
+    assert!(report.contains("Example REST API"), "{report}");
     assert!(
         !report.contains("See evidence records attached to the model."),
         "{report}"
@@ -384,6 +399,7 @@ async fn mvp_closed_loop_and_tenant_isolation() {
             database_url: String::new(),
             dev: false,
             session_ttl_hours: 12,
+            mfa_encryption_key: None,
         },
     );
     let other_router = api::router(other_state.clone());
@@ -408,6 +424,9 @@ async fn mvp_closed_loop_and_tenant_isolation() {
     )
     .await
     .unwrap();
+    let application::LoginOutcome::Session(login) = login else {
+        panic!("expected a session when the account has no second factor");
+    };
 
     let req = Request::builder()
         .method("GET")

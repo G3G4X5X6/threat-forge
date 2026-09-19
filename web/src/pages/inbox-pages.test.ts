@@ -204,7 +204,7 @@ describe("Workspace libraries catalog", () => {
   it("shows catalog evidence requirements before adding a control", () => {
     expect(workspace).toContain("Control catalog");
     expect(workspace).toContain("Evidence required");
-    expect(workspace).toContain("createThreatFromLibrary");
+    expect(workspace).toContain("createThreat");
   });
 });
 

@@ -1,0 +1,20 @@
+id: web.permissive-cors
+version: 1.0.0
+name: Wildcard CORS on Internet-Exposed Application
+scope:
+  primary: application
+match:
+  element_types: [application, process, service, api_endpoint]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.cors_wildcard == true
+threat:
+  library_id: permissive-cors
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} is internet exposed and reflects a wildcard CORS policy."
+recommendations:
+  - control_id: restrict-cors-origin
+tags: [web, owasp-api8, cors]

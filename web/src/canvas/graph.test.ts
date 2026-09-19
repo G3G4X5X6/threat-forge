@@ -543,6 +543,52 @@ describe("canvas architecture projection", () => {
     );
   });
 
+  it("exposes the OWASP API and container hardening rule inputs", () => {
+    const apiLabels = ruleFlagsFor("api_endpoint").map((flag) => flag.label);
+    expect(apiLabels).toEqual(
+      expect.arrayContaining([
+        "Response filtering",
+        "Request size limit",
+        "Fetches user-supplied URL",
+        "URL allowlist",
+        "Consumes third-party API",
+        "Validates third-party response",
+        "Debug errors returned",
+        "Wildcard CORS",
+        "Deprecated version",
+      ]),
+    );
+    // Container hardening inputs belong to workloads, not data stores.
+    expect(ruleFlagsFor("microservice").map((flag) => flag.label)).toEqual(
+      expect.arrayContaining([
+        "Runs as root",
+        "Read-only root filesystem",
+        "Network policy",
+        "Image pinned by digest",
+      ]),
+    );
+    expect(ruleFlagsFor("data_store").map((flag) => flag.label)).not.toContain("Runs as root");
+    expect(ruleFlagsFor("data_store").map((flag) => flag.label)).not.toContain("Network policy");
+    // Default-true controls are shown from their fallback, so the inspector renders them as on.
+    for (const label of [
+      "Response filtering",
+      "Network policy",
+      "Image pinned by digest",
+    ]) {
+      const flag = ruleFlagsFor("microservice").find((entry) => entry.label === label) ??
+        ruleFlagsFor("api_endpoint").find((entry) => entry.label === label);
+      expect(flag?.fallback, `${label} should default on`).toBe(true);
+    }
+    const fetchesUserUrl = ruleFlagsFor("api_endpoint").find(
+      (flag) => flag.label === "Fetches user-supplied URL",
+    );
+    expect(fetchesUserUrl?.fallback).toBeUndefined();
+    const deprecated = ruleFlagsFor("api_endpoint").find(
+      (flag) => flag.label === "Deprecated version",
+    );
+    expect(deprecated?.fallback).toBeUndefined();
+  });
+
   it("applies a rule flag across selected components", () => {
     const next = applyFlagToElements(
       [

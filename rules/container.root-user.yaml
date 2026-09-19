@@ -1,0 +1,19 @@
+id: container.root-user
+version: 1.0.0
+name: Container Running as Root
+scope:
+  primary: microservice
+match:
+  element_types: [microservice, service, process]
+conditions:
+  all:
+    - expr: element.run_as_root == true
+threat:
+  library_id: container-root-user
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} runs as root."
+recommendations:
+  - control_id: non-root-user
+tags: [container, hardening, elevation]

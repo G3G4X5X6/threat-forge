@@ -147,6 +147,17 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/cloud.exposed-queue.yaml"),
         include_str!("../../rules/cloud.component-outside-zone.yaml"),
         include_str!("../../rules/container.host-network.yaml"),
+        include_str!("../../rules/container.root-user.yaml"),
+        include_str!("../../rules/container.writable-root-filesystem.yaml"),
+        include_str!("../../rules/api.excessive-data-exposure.yaml"),
+        include_str!("../../rules/api.unrestricted-resource-consumption.yaml"),
+        include_str!("../../rules/api.ssrf-user-url-fetch.yaml"),
+        include_str!("../../rules/api.unsafe-third-party-consumption.yaml"),
+        include_str!("../../rules/web.debug-errors-exposed.yaml"),
+        include_str!("../../rules/web.permissive-cors.yaml"),
+        include_str!("../../rules/api.deprecated-version-exposed.yaml"),
+        include_str!("../../rules/cloud.missing-network-policy.yaml"),
+        include_str!("../../rules/container.mutable-image-tag.yaml"),
     ];
     FILES
         .iter()

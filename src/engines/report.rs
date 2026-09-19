@@ -498,6 +498,10 @@ fn threat_line(threat: &Threat, candidates: &[ThreatCandidate]) -> String {
             Some(library_id) => line.push_str(&format!(" — library {library_id}")),
             None => line.push_str(" — library"),
         }
+    } else if threat.generated_by.as_deref() == Some("manual") {
+        // No rule fired and no library item was instantiated, so the report says so instead of
+        // leaving the reader to guess where the threat came from.
+        line.push_str(" — recorded manually");
     }
     line
 }

@@ -2,6 +2,7 @@ pub mod attack;
 pub mod diagram;
 pub mod expr;
 pub mod import;
+pub mod pdf;
 pub mod report;
 pub mod risk;
 pub mod rule;

@@ -1,0 +1,21 @@
+id: api.ssrf-user-url-fetch
+version: 1.0.0
+name: Server-Side Request Forgery From User-Supplied URL
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.fetches_user_url == true
+    - expr: element.url_allowlist == false
+threat:
+  library_id: ssrf-user-supplied-url
+  severity: high
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} fetches a user-supplied URL without a recorded allowlist."
+recommendations:
+  - control_id: url-allowlist
+tags: [api, owasp-api7, ssrf]

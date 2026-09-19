@@ -28,7 +28,6 @@ trust_boundaries
 boundary_memberships
 assets
 data_objects
-relationships
 threat_candidates (includes `assignee`)
 threats
 threat_scenarios
@@ -54,9 +53,10 @@ rule_exceptions
 jobs
 api_tokens
 audit_events
-integrations
 import_drafts (one pending architecture draft per organization+model)
 storage_objects
+
+No table stores a generic graph edge: `DataFlow` is a first-class object and other semantic relationships are domain-specific (see Domain Model). A `relationships` table from the initial migration was never populated and is dropped by `0017`; the same migration drops the placeholder `integrations` table, which no code path referenced. An integration feature will add its own tables when it lands.
 
 `threat_candidates.taxonomy_json` stores Analyze ATT&CK/other mappings for pending candidates. `threat_candidates.assignee` is an optional free-text review owner. `rule_exceptions` stores a model-scoped rule id, reason, and optional expiry that Analyze consults before writing new candidates. `analysis_results.payload_json` stores one row per rule hit for an analysis run, including hits skipped by an active exception (`disposition` `recorded` or `skipped_exception`). `references_table` stores an external title and `http(s)` URL for a record on one model (`model_id`, `related_type`, `related_id`). `threat_model_members` stores a user and role that authorize only that model.
 

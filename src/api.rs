@@ -18,11 +18,11 @@ use utoipa::OpenApi;
 use crate::application::{
     self, ArchitectureWrite, ChangePassword, CreateAsset, CreateComment, CreateControl,
     CreateDataObject, CreateEvidence, CreateModel, CreateProject, CreateReference, CreateReport,
-    CreateRisk, CreateRuleException, CreateScenario, CreateThreatFromLibrary, EmailVerifyConfirm,
-    ImportSarif, LinkControlThreat, LoginRequest, PasswordResetConfirm, PasswordResetRequest,
-    PatchAsset, PatchControl, PatchDataObject, PatchFinding, PatchModel, PatchProject,
-    PatchRiskStatus, PatchScenario, PatchThreat, ReviewAction, RiskOverride, RiskTreat,
-    SetupRequest, UploadEvidenceMeta, VerifyControl,
+    CreateRisk, CreateRuleException, CreateScenario, CreateThreat, EmailVerifyConfirm, ImportSarif,
+    LinkControlThreat, LoginRequest, MfaCode, MfaDisable, MfaVerify, PasswordResetConfirm,
+    PasswordResetRequest, PatchAsset, PatchControl, PatchDataObject, PatchFinding, PatchModel,
+    PatchProject, PatchRiskStatus, PatchScenario, PatchThreat, ReviewAction, RiskOverride,
+    RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
 };
 use crate::domain::{AuthUser, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -37,6 +37,11 @@ const SESSION_COOKIE: &str = "tm_session";
         setup_status,
         setup,
         login,
+        verify_mfa,
+        mfa_status,
+        mfa_enroll,
+        mfa_confirm,
+        mfa_disable,
         me,
         list_projects,
         create_project,
@@ -72,6 +77,8 @@ const SESSION_COOKIE: &str = "tm_session";
         attack_coverage,
         attack_navigator,
         import_sarif_findings,
+        export_findings_sarif,
+        get_report_pdf,
         patch_risk_status,
         create_risk,
         create_scenario,
@@ -83,8 +90,120 @@ const SESSION_COOKIE: &str = "tm_session";
         patch_control,
         list_control_threats,
         link_control_threat,
+        delete_threat,
+        delete_scenario,
+        delete_risk,
+        delete_control,
+        delete_finding,
+        delete_evidence,
+        delete_remediation,
+        create_threat,
         openapi,
-        job_events
+        job_events,
+        add_project_member,
+        add_team_member,
+        analysis_events,
+        apply_template,
+        change_password,
+        create_asset,
+        create_comment,
+        create_control,
+        create_data_object,
+        create_evidence,
+        create_library_item,
+        create_model,
+        create_reference,
+        create_remediation,
+        create_report,
+        create_risk_model,
+        create_role,
+        create_rule_version,
+        create_taxonomy_item,
+        create_team,
+        delete_asset,
+        delete_comment,
+        delete_data_object,
+        delete_model,
+        delete_project,
+        delete_reference,
+        delete_report_template,
+        diff_revisions,
+        download_evidence_content,
+        email_verification_confirm,
+        email_verification_request,
+        export_model,
+        get_job,
+        get_model,
+        get_project,
+        get_report,
+        get_retention_policy,
+        get_run,
+        invite_user,
+        list_assets,
+        list_audit,
+        list_comments,
+        list_control_catalog,
+        list_control_packs,
+        list_controls,
+        list_data_objects,
+        list_evidence,
+        list_findings,
+        list_findings_inbox,
+        list_libraries,
+        list_model_activity,
+        list_model_audit,
+        list_model_members,
+        list_models,
+        list_permissions,
+        list_project_members,
+        list_references,
+        list_remediation_inbox,
+        list_report_templates,
+        list_reports,
+        list_risks,
+        list_rule_exceptions,
+        list_rule_packs,
+        list_rule_versions,
+        list_run_results,
+        list_runs,
+        list_scenarios,
+        list_taxonomy,
+        list_teams,
+        list_threats,
+        list_users,
+        lock_model,
+        logout,
+        logout_all,
+        override_risk,
+        password_reset_confirm,
+        password_reset_request,
+        patch_asset,
+        patch_data_object,
+        patch_finding,
+        patch_model,
+        patch_project,
+        patch_remediation,
+        patch_scenario,
+        patch_threat,
+        publish_rule_version,
+        purge_retention,
+        reject_candidate,
+        remove_model_member,
+        remove_project_member,
+        rename_organization,
+        restore_snapshot,
+        revoke_token,
+        search,
+        set_default_risk_model,
+        simulate_rule,
+        suppress_candidate,
+        transition_model,
+        treat_risk,
+        unlock_model,
+        update_retention_policy,
+        upload_evidence,
+        upsert_report_template,
+        verify_control,
     ),
     tags((name = "threat-modeling", description = "Threat Modeling Platform API"))
 )]
@@ -97,6 +216,11 @@ pub fn router(state: AppState) -> Router {
         .route("/setup/status", get(setup_status))
         .route("/setup", post(setup))
         .route("/auth/login", post(login))
+        .route("/auth/mfa", get(mfa_status))
+        .route("/auth/mfa/verify", post(verify_mfa))
+        .route("/auth/mfa/enroll", post(mfa_enroll))
+        .route("/auth/mfa/confirm", post(mfa_confirm))
+        .route("/auth/mfa/disable", post(mfa_disable))
         .route("/auth/logout", post(logout))
         .route("/auth/logout-all", post(logout_all))
         .route("/auth/me", get(me))
@@ -148,9 +272,12 @@ pub fn router(state: AppState) -> Router {
         .route("/threat-models/{id}/candidates", get(list_candidates))
         .route(
             "/threat-models/{id}/threats",
-            get(list_threats).post(create_threat_from_library),
+            get(list_threats).post(create_threat),
         )
-        .route("/threats/{id}", axum::routing::patch(patch_threat))
+        .route(
+            "/threats/{id}",
+            axum::routing::patch(patch_threat).delete(delete_threat),
+        )
         .route(
             "/threat-models/{id}/scenarios",
             get(list_scenarios).post(create_scenario),
@@ -160,7 +287,10 @@ pub fn router(state: AppState) -> Router {
             get(list_rule_exceptions).post(create_rule_exception),
         )
         .route("/rule-exceptions/{id}", delete(delete_rule_exception))
-        .route("/scenarios/{id}", axum::routing::patch(patch_scenario))
+        .route(
+            "/scenarios/{id}",
+            axum::routing::patch(patch_scenario).delete(delete_scenario),
+        )
         .route(
             "/threat-models/{id}/risks",
             get(list_risks).post(create_risk),
@@ -170,7 +300,10 @@ pub fn router(state: AppState) -> Router {
             get(list_controls).post(create_control),
         )
         .route("/threat-models/{id}/findings", get(list_findings))
-        .route("/findings/{id}", axum::routing::patch(patch_finding))
+        .route(
+            "/findings/{id}",
+            axum::routing::patch(patch_finding).delete(delete_finding),
+        )
         .route("/candidates", get(list_candidates_inbox))
         .route("/controls", get(list_controls_inbox))
         .route("/findings", get(list_findings_inbox))
@@ -186,6 +319,7 @@ pub fn router(state: AppState) -> Router {
         .route("/references/{id}", delete(delete_reference))
         .route("/threat-models/{id}/evidence/upload", post(upload_evidence))
         .route("/evidence/{id}/content", get(download_evidence_content))
+        .route("/evidence/{id}", delete(delete_evidence))
         .route(
             "/threat-models/{id}/assets",
             get(list_assets).post(create_asset),
@@ -265,7 +399,10 @@ pub fn router(state: AppState) -> Router {
             get(list_reports).post(create_report),
         )
         .route("/snapshots/{id}/restore", post(restore_snapshot))
-        .route("/remediation/{id}", axum::routing::patch(patch_remediation))
+        .route(
+            "/remediation/{id}",
+            axum::routing::patch(patch_remediation).delete(delete_remediation),
+        )
         .route("/threat-models/{id}/export", get(export_model))
         .route("/threat-models/{id}/diagram", get(get_diagram))
         .route("/threat-models/{id}/import", post(import_model))
@@ -290,6 +427,7 @@ pub fn router(state: AppState) -> Router {
             "/data-objects/{id}",
             axum::routing::patch(patch_data_object).delete(delete_data_object),
         )
+        .route("/risks/{id}", delete(delete_risk))
         .route("/risks/{id}/override", post(override_risk))
         .route("/risks/{id}/treat", post(treat_risk))
         .route(
@@ -301,6 +439,7 @@ pub fn router(state: AppState) -> Router {
             "/controls/{id}/verifications",
             get(list_control_verifications),
         )
+        .route("/controls/{id}", delete(delete_control))
         .route("/controls/{id}/verify", post(verify_control))
         .route("/controls/{id}", axum::routing::patch(patch_control))
         .route(
@@ -312,7 +451,8 @@ pub fn router(state: AppState) -> Router {
         .route("/analysis-runs/{id}/events", get(analysis_events))
         .route("/jobs/{id}", get(get_job))
         .route("/jobs/{id}/events", get(job_events))
-        .route("/reports/{id}", get(get_report));
+        .route("/reports/{id}", get(get_report))
+        .route("/reports/{id}/pdf", get(get_report_pdf));
 
     let attack_catalog = Router::new()
         .route(
@@ -335,6 +475,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/threat-models/{id}/attack-navigator",
             get(attack_navigator),
+        )
+        .route(
+            "/threat-models/{id}/findings/export",
+            get(export_findings_sarif),
         )
         .layer(RequestBodyLimitLayer::new(2 * 1024 * 1024))
         .merge(attack_catalog)
@@ -488,15 +632,79 @@ async fn login(
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
-    let resp = application::login(&state, body, ip).await?;
-    let mut response = Json(serde_json::json!(resp)).into_response();
+    let outcome = application::login(&state, body, ip).await?;
+    let mut response = Json(serde_json::json!(outcome)).into_response();
+    // Only an outright session may set the cookie; a pending second factor must not.
+    if let application::LoginOutcome::Session(session) = &outcome {
+        response.headers_mut().insert(
+            header::SET_COOKIE,
+            session_cookie(&session.token, state.config.dev),
+        );
+    }
+    Ok(response)
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/mfa/verify")]
+async fn verify_mfa(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<MfaVerify>,
+) -> AppResult<Response> {
+    let ip = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let session = application::verify_mfa_challenge(&state, body, ip).await?;
+    let mut response = Json(serde_json::json!(session)).into_response();
     response.headers_mut().insert(
         header::SET_COOKIE,
-        session_cookie(&resp.token, state.config.dev),
+        session_cookie(&session.token, state.config.dev),
     );
     Ok(response)
 }
 
+#[utoipa::path(get, path = "/api/v1/auth/mfa")]
+async fn mfa_status(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::mfa_status(&state, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/mfa/enroll")]
+async fn mfa_enroll(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::mfa_enroll(&state, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/mfa/confirm")]
+async fn mfa_confirm(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<MfaCode>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::mfa_confirm(&state, &ctx, &body.code).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/mfa/disable")]
+async fn mfa_disable(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<MfaDisable>,
+) -> AppResult<StatusCode> {
+    application::mfa_disable(&state, &ctx, body).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/auth/logout")]
 async fn logout(State(state): State<AppState>, Token(token): Token) -> AppResult<StatusCode> {
     if !token.is_empty() {
         application::logout(&state.pool, &token).await?;
@@ -504,11 +712,13 @@ async fn logout(State(state): State<AppState>, Token(token): Token) -> AppResult
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/logout-all")]
 async fn logout_all(State(state): State<AppState>, Auth(ctx): Auth) -> AppResult<StatusCode> {
     application::logout_all(&state.pool, &ctx).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/change-password")]
 async fn change_password(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -519,6 +729,7 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/password-reset/request")]
 async fn password_reset_request(
     State(state): State<AppState>,
     Json(body): Json<PasswordResetRequest>,
@@ -528,6 +739,7 @@ async fn password_reset_request(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/password-reset/confirm")]
 async fn password_reset_confirm(
     State(state): State<AppState>,
     Json(body): Json<PasswordResetConfirm>,
@@ -536,6 +748,7 @@ async fn password_reset_confirm(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/email-verification/request")]
 async fn email_verification_request(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -545,6 +758,7 @@ async fn email_verification_request(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/auth/email-verification/confirm")]
 async fn email_verification_confirm(
     State(state): State<AppState>,
     Json(body): Json<EmailVerifyConfirm>,
@@ -584,6 +798,7 @@ async fn create_project(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{id}")]
 async fn get_project(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -594,6 +809,7 @@ async fn get_project(
     )?))
 }
 
+#[utoipa::path(patch, path = "/api/v1/projects/{id}")]
 async fn patch_project(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -605,6 +821,7 @@ async fn patch_project(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/projects/{id}")]
 async fn delete_project(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -614,6 +831,7 @@ async fn delete_project(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{id}/threat-models")]
 async fn list_models(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -624,6 +842,7 @@ async fn list_models(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{id}/threat-models")]
 async fn create_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -638,6 +857,7 @@ async fn create_model(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}")]
 async fn get_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -648,6 +868,7 @@ async fn get_model(
     )?))
 }
 
+#[utoipa::path(patch, path = "/api/v1/threat-models/{id}")]
 async fn patch_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -659,6 +880,7 @@ async fn patch_model(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/threat-models/{id}")]
 async fn delete_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -668,6 +890,7 @@ async fn delete_model(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/lock")]
 async fn lock_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -678,6 +901,7 @@ async fn lock_model(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/unlock")]
 async fn unlock_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -751,6 +975,7 @@ async fn analyze_model(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/analysis-runs")]
 async fn list_runs(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -772,6 +997,7 @@ async fn list_candidates(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/threats")]
 async fn list_threats(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -782,17 +1008,19 @@ async fn list_threats(
     )?))
 }
 
-async fn create_threat_from_library(
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/threats")]
+async fn create_threat(
     State(state): State<AppState>,
     Auth(ctx): Auth,
     Path(id): Path<String>,
-    Json(body): Json<CreateThreatFromLibrary>,
+    Json(body): Json<CreateThreat>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::create_threat_from_library(&state.pool, &ctx, &id, body).await?,
+        application::create_threat(&state.pool, &ctx, &id, body).await?,
     )?))
 }
 
+#[utoipa::path(patch, path = "/api/v1/threats/{id}")]
 async fn patch_threat(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -804,6 +1032,17 @@ async fn patch_threat(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/threats/{id}")]
+async fn delete_threat(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_threat(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/scenarios")]
 async fn list_scenarios(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -829,6 +1068,7 @@ async fn create_scenario(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/rule-exceptions")]
 async fn list_rule_exceptions(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -864,6 +1104,7 @@ async fn delete_rule_exception(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(patch, path = "/api/v1/scenarios/{id}")]
 async fn patch_scenario(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -875,6 +1116,17 @@ async fn patch_scenario(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/scenarios/{id}")]
+async fn delete_scenario(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_scenario(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/risks")]
 async fn list_risks(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -900,6 +1152,7 @@ async fn create_risk(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/controls")]
 async fn list_controls(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -910,6 +1163,7 @@ async fn list_controls(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/controls")]
 async fn create_control(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -924,6 +1178,7 @@ async fn create_control(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/findings")]
 async fn list_findings(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -946,6 +1201,28 @@ async fn import_sarif_findings(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/findings/export")]
+async fn export_findings_sarif(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let doc = application::export_findings_sarif(&state.pool, &ctx, &id).await?;
+    let body = serde_json::to_vec_pretty(&doc)?;
+    let mut response = body.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/sarif+json"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment; filename=\"findings.sarif\""),
+    );
+    Ok(response)
+}
+
+#[utoipa::path(patch, path = "/api/v1/findings/{id}")]
 async fn patch_finding(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -955,6 +1232,16 @@ async fn patch_finding(
     Ok(Json(serde_json::to_value(
         application::patch_finding(&state.pool, &ctx, &id, body).await?,
     )?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/findings/{id}")]
+async fn delete_finding(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_finding(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]
@@ -984,6 +1271,7 @@ async fn list_controls_inbox(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/findings")]
 async fn list_findings_inbox(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -993,6 +1281,7 @@ async fn list_findings_inbox(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/remediation")]
 async fn list_remediation_inbox(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1002,6 +1291,7 @@ async fn list_remediation_inbox(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/references")]
 async fn list_references(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1012,6 +1302,7 @@ async fn list_references(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/references")]
 async fn create_reference(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1026,6 +1317,7 @@ async fn create_reference(
     ))
 }
 
+#[utoipa::path(delete, path = "/api/v1/references/{id}")]
 async fn delete_reference(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1035,6 +1327,7 @@ async fn delete_reference(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/evidence")]
 async fn list_evidence(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1045,6 +1338,7 @@ async fn list_evidence(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/evidence")]
 async fn create_evidence(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1059,6 +1353,7 @@ async fn create_evidence(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/evidence/upload")]
 async fn upload_evidence(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1145,6 +1440,7 @@ async fn upload_evidence(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/evidence/{id}/content")]
 async fn download_evidence_content(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1166,6 +1462,17 @@ async fn download_evidence_content(
     Ok(response)
 }
 
+#[utoipa::path(delete, path = "/api/v1/evidence/{id}")]
+async fn delete_evidence(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_evidence(&state, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/assets")]
 async fn list_assets(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1176,6 +1483,7 @@ async fn list_assets(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/assets")]
 async fn create_asset(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1190,6 +1498,7 @@ async fn create_asset(
     ))
 }
 
+#[utoipa::path(patch, path = "/api/v1/assets/{id}")]
 async fn patch_asset(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1201,6 +1510,7 @@ async fn patch_asset(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/data-objects")]
 async fn list_data_objects(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1211,6 +1521,7 @@ async fn list_data_objects(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/data-objects")]
 async fn create_data_object(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1225,6 +1536,7 @@ async fn create_data_object(
     ))
 }
 
+#[utoipa::path(patch, path = "/api/v1/data-objects/{id}")]
 async fn patch_data_object(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1236,6 +1548,7 @@ async fn patch_data_object(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/assets/{id}")]
 async fn delete_asset(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1245,6 +1558,7 @@ async fn delete_asset(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(delete, path = "/api/v1/data-objects/{id}")]
 async fn delete_data_object(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1254,6 +1568,7 @@ async fn delete_data_object(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/reports")]
 async fn create_report(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1270,6 +1585,7 @@ struct ExportQuery {
     format: Option<String>,
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/export")]
 async fn export_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1388,6 +1704,7 @@ async fn bulk_review_candidates(
     Ok(Json(serde_json::json!({"updated": updated})))
 }
 
+#[utoipa::path(post, path = "/api/v1/candidates/{id}/reject")]
 async fn reject_candidate(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1399,6 +1716,7 @@ async fn reject_candidate(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/candidates/{id}/suppress")]
 async fn suppress_candidate(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1410,6 +1728,7 @@ async fn suppress_candidate(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/risks/{id}/override")]
 async fn override_risk(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1421,6 +1740,17 @@ async fn override_risk(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/risks/{id}")]
+async fn delete_risk(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_risk(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/risks/{id}/treat")]
 async fn treat_risk(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1466,6 +1796,7 @@ async fn list_control_verifications(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/controls/{id}/verify")]
 async fn verify_control(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1475,6 +1806,16 @@ async fn verify_control(
     Ok(Json(serde_json::to_value(
         application::verify_control(&state.pool, &ctx, &id, body).await?,
     )?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/controls/{id}")]
+async fn delete_control(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_control(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(patch, path = "/api/v1/controls/{id}")]
@@ -1512,6 +1853,7 @@ async fn link_control_threat(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/analysis-runs/{id}/results")]
 async fn list_run_results(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1522,6 +1864,7 @@ async fn list_run_results(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/analysis-runs/{id}")]
 async fn get_run(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1532,6 +1875,7 @@ async fn get_run(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/jobs/{id}")]
 async fn get_job(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1551,6 +1895,7 @@ async fn job_events(
     Ok(sse_for_job(&state, id))
 }
 
+#[utoipa::path(get, path = "/api/v1/analysis-runs/{id}/events")]
 async fn analysis_events(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1580,6 +1925,7 @@ fn sse_for_job(
     Sse::new(stream)
 }
 
+#[utoipa::path(get, path = "/api/v1/reports/{id}")]
 async fn get_report(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1590,12 +1936,33 @@ async fn get_report(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/reports/{id}/pdf")]
+async fn get_report_pdf(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Response> {
+    let (filename, bytes) = application::render_report_pdf(&state.pool, &ctx, &id).await?;
+    let mut response = bytes.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/pdf"),
+    );
+    let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', "_"));
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    Ok(response)
+}
+
 #[derive(Debug, Deserialize)]
 struct AuditListQuery {
     action: Option<String>,
     resource_type: Option<String>,
 }
 
+#[utoipa::path(get, path = "/api/v1/audit-events")]
 async fn list_audit(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1612,6 +1979,7 @@ async fn list_audit(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/comments")]
 async fn list_comments(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1622,6 +1990,7 @@ async fn list_comments(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/comments")]
 async fn create_comment(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1636,6 +2005,7 @@ async fn create_comment(
     ))
 }
 
+#[utoipa::path(delete, path = "/api/v1/comments/{id}")]
 async fn delete_comment(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1645,6 +2015,7 @@ async fn delete_comment(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/activity")]
 async fn list_model_activity(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1655,6 +2026,7 @@ async fn list_model_activity(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/audit")]
 async fn list_model_audit(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1673,6 +2045,7 @@ async fn list_model_audit(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/rule-packs")]
 async fn list_rule_packs(
     State(state): State<AppState>,
     Auth(_ctx): Auth,
@@ -1692,6 +2065,7 @@ async fn dashboard(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/users")]
 async fn list_users(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1701,6 +2075,7 @@ async fn list_users(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/users")]
 async fn invite_user(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1714,6 +2089,7 @@ async fn invite_user(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/teams")]
 async fn list_teams(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1723,6 +2099,7 @@ async fn list_teams(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/teams")]
 async fn create_team(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1736,6 +2113,7 @@ async fn create_team(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/teams/{id}/members")]
 async fn add_team_member(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1770,6 +2148,7 @@ async fn create_token(
     ))
 }
 
+#[utoipa::path(delete, path = "/api/v1/api-tokens/{id}")]
 async fn revoke_token(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1779,6 +2158,7 @@ async fn revoke_token(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/libraries")]
 async fn list_libraries(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1794,6 +2174,7 @@ struct LibrariesQuery {
     project_id: Option<String>,
 }
 
+#[utoipa::path(post, path = "/api/v1/libraries")]
 async fn create_library_item(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1805,6 +2186,7 @@ async fn create_library_item(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/control-catalog")]
 async fn list_control_catalog(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1814,6 +2196,7 @@ async fn list_control_catalog(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/control-packs")]
 async fn list_control_packs(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1828,6 +2211,7 @@ struct TaxonomyQuery {
     scheme: Option<String>,
 }
 
+#[utoipa::path(get, path = "/api/v1/taxonomy")]
 async fn list_taxonomy(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1881,6 +2265,7 @@ async fn attack_navigator(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/taxonomy")]
 async fn create_taxonomy_item(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1899,6 +2284,7 @@ struct RuleVersionsQuery {
     pack_id: Option<String>,
 }
 
+#[utoipa::path(get, path = "/api/v1/rule-versions")]
 async fn list_rule_versions(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1909,6 +2295,7 @@ async fn list_rule_versions(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/rule-versions")]
 async fn create_rule_version(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1922,6 +2309,7 @@ async fn create_rule_version(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/rule-versions/{id}/publish")]
 async fn publish_rule_version(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1932,6 +2320,7 @@ async fn publish_rule_version(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/rules/simulate")]
 async fn simulate_rule(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1942,6 +2331,7 @@ async fn simulate_rule(
     ))
 }
 
+#[utoipa::path(patch, path = "/api/v1/organization")]
 async fn rename_organization(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1957,6 +2347,7 @@ struct SearchQuery {
     q: String,
 }
 
+#[utoipa::path(get, path = "/api/v1/search")]
 async fn search(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1977,6 +2368,7 @@ async fn list_templates(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/report-templates")]
 async fn list_report_templates(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1986,6 +2378,7 @@ async fn list_report_templates(
     )?))
 }
 
+#[utoipa::path(put, path = "/api/v1/report-templates/{kind}/{format}")]
 async fn upsert_report_template(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -1997,6 +2390,7 @@ async fn upsert_report_template(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/report-templates/{kind}/{format}")]
 async fn delete_report_template(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2006,6 +2400,7 @@ async fn delete_report_template(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/retention-policy")]
 async fn get_retention_policy(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2015,6 +2410,7 @@ async fn get_retention_policy(
     )?))
 }
 
+#[utoipa::path(put, path = "/api/v1/retention-policy")]
 async fn update_retention_policy(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2025,6 +2421,7 @@ async fn update_retention_policy(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/retention-policy/purge")]
 async fn purge_retention(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2087,6 +2484,7 @@ struct DiffQuery {
     to: String,
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/diff")]
 async fn diff_revisions(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2098,6 +2496,7 @@ async fn diff_revisions(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/transition")]
 async fn transition_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2122,6 +2521,7 @@ async fn list_remediation(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/remediation")]
 async fn create_remediation(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2136,6 +2536,7 @@ async fn create_remediation(
     ))
 }
 
+#[utoipa::path(patch, path = "/api/v1/remediation/{id}")]
 async fn patch_remediation(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2147,11 +2548,22 @@ async fn patch_remediation(
     )?))
 }
 
+#[utoipa::path(delete, path = "/api/v1/remediation/{id}")]
+async fn delete_remediation(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::v1::delete_remediation(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 #[derive(Deserialize)]
 struct ApplyTemplate {
     template_id: String,
 }
 
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/apply-template")]
 async fn apply_template(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2163,6 +2575,7 @@ async fn apply_template(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/snapshots/{id}/restore")]
 async fn restore_snapshot(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2173,6 +2586,7 @@ async fn restore_snapshot(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/reports")]
 async fn list_reports(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2193,6 +2607,7 @@ async fn list_roles(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/roles")]
 async fn create_role(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2206,6 +2621,7 @@ async fn create_role(
     ))
 }
 
+#[utoipa::path(get, path = "/api/v1/permissions")]
 async fn list_permissions(Auth(ctx): Auth) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v1::list_permissions(&ctx)?,
@@ -2222,6 +2638,7 @@ async fn list_risk_models(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/risk-models")]
 async fn create_risk_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2235,6 +2652,7 @@ async fn create_risk_model(
     ))
 }
 
+#[utoipa::path(post, path = "/api/v1/risk-models/{id}/default")]
 async fn set_default_risk_model(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2245,6 +2663,7 @@ async fn set_default_risk_model(
     )?))
 }
 
+#[utoipa::path(get, path = "/api/v1/projects/{id}/members")]
 async fn list_project_members(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2255,6 +2674,7 @@ async fn list_project_members(
     )?))
 }
 
+#[utoipa::path(post, path = "/api/v1/projects/{id}/members")]
 async fn add_project_member(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2269,6 +2689,7 @@ async fn add_project_member(
     ))
 }
 
+#[utoipa::path(delete, path = "/api/v1/projects/{id}/members/{user_id}")]
 async fn remove_project_member(
     State(state): State<AppState>,
     Auth(ctx): Auth,
@@ -2278,6 +2699,7 @@ async fn remove_project_member(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/members")]
 async fn list_model_members(
     State(state): State<AppState>,
     Auth(ctx): Auth,
