@@ -6,7 +6,7 @@
 - Use SQLx migrations.
 - Keep business-critical fields relational; use JSON only for extensibility.
 - Use indexes on organization_id, project_id, model_id, status, severity, created_at and foreign keys.
-- Organization-wide search (`GET /search`) uses tenant-scoped `LIKE` queries in v1 for projects, models, threats, findings, risks, controls, and library items. Risk and control hits open the model tab with that record selected. FTS5 remains the planned acceleration path for large libraries.
+- Organization-wide search (`GET /search`) uses tenant-scoped `LIKE` queries in v1 for projects, models, threats, scenarios, findings, remediation tasks, risks, controls, pending candidates, assets, data objects, and library items. Those model records open the matching tab with that record selected. Assets and data objects both open the Assets tab. Accepted, rejected, and suppressed candidates are omitted. FTS5 remains the planned acceleration path for large libraries.
 
 ## Important tables
 organizations

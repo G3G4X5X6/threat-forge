@@ -56,5 +56,8 @@
 ## Evidence
 {{evidence}}
 
+## Findings
+{{findings}}
+
 ## Remediation
 {{remediation}}

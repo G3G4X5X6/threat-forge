@@ -5697,6 +5697,7 @@ pub async fn generate_report(
             &controls,
             &candidates,
             &evidence,
+            &findings,
             analysis_id,
             rule_pack_version,
             format,
@@ -7233,14 +7234,39 @@ async fn load_import_draft_view(
     })
 }
 
-pub async fn list_audit(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<AuditEvent>> {
+pub async fn list_audit(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    action: Option<&str>,
+    resource_type: Option<&str>,
+) -> AppResult<Vec<AuditEvent>> {
     ctx.require(Permission::AuditRead)?;
-    Ok(sqlx::query_as::<_, AuditEvent>(
-        "SELECT * FROM audit_events WHERE organization_id=? ORDER BY created_at DESC LIMIT 200",
-    )
-    .bind(&ctx.organization_id)
-    .fetch_all(pool)
-    .await?)
+    let (extra, binds) = audit_filters(action, resource_type);
+    let sql = format!(
+        "SELECT * FROM audit_events WHERE organization_id=?{extra} ORDER BY created_at DESC LIMIT 200"
+    );
+    let mut query = sqlx::query_as::<_, AuditEvent>(&sql).bind(&ctx.organization_id);
+    for bind in &binds {
+        query = query.bind(bind);
+    }
+    Ok(query.fetch_all(pool).await?)
+}
+
+fn audit_filters(action: Option<&str>, resource_type: Option<&str>) -> (String, Vec<String>) {
+    let mut sql = String::new();
+    let mut binds = Vec::new();
+    if let Some(action) = action.map(str::trim).filter(|value| !value.is_empty()) {
+        sql.push_str(" AND action=?");
+        binds.push(action.to_string());
+    }
+    if let Some(resource_type) = resource_type
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        sql.push_str(" AND resource_type=?");
+        binds.push(resource_type.to_string());
+    }
+    (sql, binds)
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -7515,21 +7541,27 @@ pub async fn list_model_audit(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     model_id: &str,
+    action: Option<&str>,
+    resource_type: Option<&str>,
 ) -> AppResult<Vec<AuditEvent>> {
     let _ = get_model(pool, ctx, model_id).await?;
     let like = format!("%\"model_id\":\"{model_id}\"%");
-    Ok(sqlx::query_as::<_, AuditEvent>(
+    let (extra, binds) = audit_filters(action, resource_type);
+    let sql = format!(
         "SELECT * FROM audit_events
          WHERE organization_id=?
-           AND (resource_id=? OR metadata_json LIKE ?)
+           AND (resource_id=? OR metadata_json LIKE ?){extra}
          ORDER BY created_at DESC
-         LIMIT 200",
-    )
-    .bind(&ctx.organization_id)
-    .bind(model_id)
-    .bind(&like)
-    .fetch_all(pool)
-    .await?)
+         LIMIT 200"
+    );
+    let mut query = sqlx::query_as::<_, AuditEvent>(&sql)
+        .bind(&ctx.organization_id)
+        .bind(model_id)
+        .bind(&like);
+    for bind in &binds {
+        query = query.bind(bind);
+    }
+    Ok(query.fetch_all(pool).await?)
 }
 
 pub async fn list_rule_packs(pool: &SqlitePool) -> AppResult<Vec<crate::domain::RulePack>> {
@@ -7686,4 +7718,336 @@ pub fn file_analyze_with_profile(
     }
     let hits = engines::analyze(&model, profile).map_err(AppError::Internal)?;
     Ok((issues, hits))
+}
+
+struct FileReportRows {
+    threats: Vec<Threat>,
+    scenarios: Vec<ThreatScenario>,
+    risks: Vec<Risk>,
+    controls: Vec<ControlImplementation>,
+    findings: Vec<Finding>,
+    evidence: Vec<Evidence>,
+    remediations: Vec<RemediationTask>,
+    candidates: Vec<ThreatCandidate>,
+    verifications: Vec<report_engine::ReportVerification>,
+    exceptions: Vec<report_engine::ReportException>,
+    references: Vec<report_engine::ReportReference>,
+    comments: Vec<report_engine::ReportComment>,
+}
+
+fn json_text(value: impl Serialize) -> String {
+    serde_json::to_string(&value).unwrap_or_else(|_| "[]".into())
+}
+
+impl FileReportRows {
+    fn from_model(model: &CanonicalModel) -> Self {
+        let security = model.security.as_ref();
+        let model_id = model.id.clone();
+        let empty = String::new();
+        Self {
+            threats: security
+                .map(|block| block.threats.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| Threat {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    candidate_id: row.candidate_id.clone(),
+                    library_id: row.library_id.clone(),
+                    title: row.title.clone(),
+                    description: row.description.clone(),
+                    status: row.status.clone(),
+                    severity: row.severity.clone(),
+                    stride: row.stride.clone(),
+                    generated_by: row.generated_by.clone(),
+                    confidence: None,
+                    affected_element_ids_json: json_text(&row.affected_element_ids),
+                    evidence_ids_json: "[]".into(),
+                    taxonomy_json: json_text(&row.taxonomy),
+                    created_by: None,
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
+            scenarios: security
+                .map(|block| block.scenarios.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| ThreatScenario {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    threat_id: row.threat_id.clone(),
+                    title: row.title.clone(),
+                    description: row.description.clone(),
+                    actor: row.actor.clone(),
+                    created_at: empty.clone(),
+                })
+                .collect(),
+            risks: security
+                .map(|block| block.risks.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| Risk {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    threat_id: row.threat_id.clone(),
+                    scenario_id: row.scenario_id.clone(),
+                    title: row.title.clone(),
+                    status: row.status.clone(),
+                    calculated_likelihood: row.calculated_likelihood,
+                    calculated_impact: row.calculated_impact,
+                    calculated_score: row.calculated_score,
+                    override_likelihood: row.override_likelihood,
+                    override_impact: row.override_impact,
+                    override_score: row.override_score,
+                    final_likelihood: row.final_likelihood,
+                    final_impact: row.final_impact,
+                    final_score: row.final_score,
+                    override_reason: row.override_reason.clone(),
+                    overridden_by: None,
+                    overridden_at: None,
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
+            controls: security
+                .map(|block| block.controls.as_slice())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| ControlImplementation {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    control_id: row.control_id.clone(),
+                    threat_id: row.threat_ids.first().cloned(),
+                    status: row.status.clone(),
+                    owner: row.owner.clone(),
+                    notes: row.notes.clone(),
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
+            findings: security
+                .and_then(|block| block.findings.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| Finding {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    threat_id: row.threat_id.clone(),
+                    risk_id: row.risk_id.clone(),
+                    title: row.title.clone(),
+                    status: row.status.clone(),
+                    severity: row.severity.clone(),
+                    source: row.source.clone(),
+                    fingerprint: row.fingerprint.clone(),
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
+            evidence: security
+                .and_then(|block| block.evidence.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| Evidence {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    kind: row.kind.clone(),
+                    title: row.title.clone(),
+                    body: row.body.clone(),
+                    url: row.url.clone(),
+                    storage_ref: None,
+                    related_type: row.related_type.clone(),
+                    related_id: row.related_id.clone(),
+                    created_by: empty.clone(),
+                    created_at: empty.clone(),
+                })
+                .collect(),
+            remediations: security
+                .and_then(|block| block.remediations.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| RemediationTask {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    finding_id: row.finding_id.clone(),
+                    title: row.title.clone(),
+                    status: row.status.clone(),
+                    assignee: row.assignee.clone(),
+                    due_at: row.due_at.clone(),
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
+            candidates: security
+                .and_then(|block| block.candidates.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| ThreatCandidate {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    analysis_run_id: None,
+                    rule_id: row.rule_id.clone(),
+                    rule_version: row.rule_version.clone(),
+                    rule_pack_version: row.rule_pack_version.clone(),
+                    library_id: row.library_id.clone(),
+                    fingerprint: row.fingerprint.clone(),
+                    title: row.title.clone(),
+                    status: row.status.clone(),
+                    severity: row.severity.clone(),
+                    confidence: row.confidence,
+                    generated_by: row.generated_by.clone(),
+                    affected_element_ids_json: json_text(&row.affected_element_ids),
+                    evidence_json: json_text(&row.evidence),
+                    recommendations_json: json_text(&row.recommendations),
+                    explanation_json: json_text(&row.explanation),
+                    suppression_reason: row.suppression_reason.clone(),
+                    suppression_expires_at: row.suppression_expires_at.clone(),
+                    reviewed_by: None,
+                    reviewed_at: None,
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                    taxonomy_json: json_text(&row.taxonomy),
+                    assignee: row.assignee.clone(),
+                })
+                .collect(),
+            verifications: security
+                .and_then(|block| block.verifications.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| report_engine::ReportVerification {
+                    implementation_id: row.implementation_id.clone(),
+                    result: row.result.clone(),
+                    notes: row.notes.clone(),
+                })
+                .collect(),
+            exceptions: security
+                .and_then(|block| block.rule_exceptions.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| report_engine::ReportException {
+                    rule_id: row.rule_id.clone(),
+                    reason: row.reason.clone(),
+                    expires_at: row.expires_at.clone(),
+                })
+                .collect(),
+            references: security
+                .and_then(|block| block.references.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| report_engine::ReportReference {
+                    title: row.title.clone(),
+                    url: row.url.clone(),
+                    related_type: row.related_type.clone(),
+                })
+                .collect(),
+            comments: security
+                .and_then(|block| block.comments.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| report_engine::ReportComment {
+                    author: row.author_id.clone(),
+                    body: row.body.clone(),
+                    related_type: row.related_type.clone(),
+                })
+                .collect(),
+        }
+    }
+}
+
+pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
+    let model = file_model(text)?;
+    let rows = FileReportRows::from_model(&model);
+    match kind.trim() {
+        "executive" => report_engine::render_executive(
+            &model,
+            &rows.threats,
+            &rows.risks,
+            &rows.controls,
+            &rows.candidates,
+            &rows.evidence,
+            &rows.findings,
+            None,
+            "n/a",
+            report_engine::ReportFormat::Markdown,
+            None,
+        ),
+        "technical" => report_engine::render_technical(
+            &model,
+            &rows.threats,
+            &rows.risks,
+            &rows.controls,
+            &rows.findings,
+            &rows.evidence,
+            &rows.remediations,
+            &rows.candidates,
+            None,
+            "n/a",
+            report_engine::ReportFormat::Markdown,
+            None,
+            &[],
+            &rows.verifications,
+            &rows.scenarios,
+            &rows.exceptions,
+            &rows.references,
+            &rows.comments,
+        ),
+        other => Err(AppError::Validation(format!(
+            "unsupported report kind: {other}"
+        ))),
+    }
+}
+
+#[cfg(test)]
+mod file_report_tests {
+    use super::file_report;
+
+    #[test]
+    fn file_report_lists_security_findings_and_risks() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-file
+name: File report
+elements: []
+flows: []
+boundaries: []
+security:
+  findings:
+    - id: f1
+      title: Query built from user input
+      status: open
+      severity: high
+      source: sarif
+  risks:
+    - id: r1
+      title: Gateway exposure
+      status: open
+      final_score: 16
+"#;
+        let executive = file_report(yaml, "executive").expect("executive");
+        assert!(executive.contains("## Findings"), "{executive}");
+        assert!(
+            executive.contains("Query built from user input — high, open, source sarif"),
+            "{executive}"
+        );
+        assert!(
+            executive.contains("Gateway exposure (score 16)"),
+            "{executive}"
+        );
+        let technical = file_report(yaml, "technical").expect("technical");
+        assert!(technical.contains("## Findings"), "{technical}");
+        assert!(
+            technical.contains("Query built from user input — high, open, source sarif"),
+            "{technical}"
+        );
+        assert!(
+            technical.contains("Gateway exposure score=16 status=open"),
+            "{technical}"
+        );
+    }
 }

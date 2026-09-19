@@ -6,7 +6,7 @@ import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { prettyStatus } from "../lib/copy";
-import { candidateReviewHref, controlWorkspaceHref } from "../lib/inbox";
+import { candidateReviewHref, controlWorkspaceHref, findingWorkspaceHref, remediationWorkspaceHref } from "../lib/inbox";
 import { useUi } from "../store";
 
 export default function FindingsCenterPage({ user }: { user: AuthUser }) {
@@ -260,7 +260,9 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                     </td>
                   </tr>
                 ) : (
-                  visibleFindings.map((row) => (
+                  visibleFindings.map((row) => {
+                    const href = findingWorkspaceHref(String(row.model_id), String(row.id));
+                    return (
                     <tr key={String(row.id)}>
                       <td>{String(row.title)}</td>
                       <td>
@@ -285,19 +287,20 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                       <td>{prettyStatus(String(row.source ?? ""))}</td>
                       <td>{String(row.project_name)}</td>
                       <td>
-                        <Link className="model-name-link" to={`/models/${row.model_id}?tab=findings`}>
+                        <Link className="model-name-link" to={href}>
                           {String(row.model_name)}
                         </Link>
                       </td>
                       <td>{Number(row.open_remediation) || 0} open</td>
                       <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
                       <td>
-                        <Link className="btn" to={`/models/${row.model_id}?tab=findings`}>
+                        <Link className="btn" to={href}>
                           Open
                         </Link>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -337,28 +340,28 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                     </td>
                   </tr>
                 ) : (
-                  openRemediation.map((row) => (
+                  openRemediation.map((row) => {
+                    const href = remediationWorkspaceHref(String(row.model_id), String(row.id));
+                    return (
                     <tr key={String(row.id)}>
                       <td>{String(row.title)}</td>
                       <td>{String(row.finding_title)}</td>
                       <td>{String(row.project_name)}</td>
                       <td>
-                        <Link
-                          className="model-name-link"
-                          to={`/models/${row.model_id}?tab=remediation`}
-                        >
+                        <Link className="model-name-link" to={href}>
                           {String(row.model_name)}
                         </Link>
                       </td>
                       <td className="mono">{String(row.due_at ?? "—").slice(0, 10)}</td>
                       <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
                       <td>
-                        <Link className="btn" to={`/models/${row.model_id}?tab=remediation`}>
+                        <Link className="btn" to={href}>
                           Open
                         </Link>
                       </td>
                     </tr>
-                  ))
+                    );
+                  })
                 )}
               </tbody>
             </table>

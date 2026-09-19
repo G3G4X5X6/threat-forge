@@ -23,6 +23,8 @@ describe("Findings Center candidates queue", () => {
     expect(findings).toContain("controlsInbox");
     expect(findings).toContain("candidateReviewHref");
     expect(findings).toContain("controlWorkspaceHref");
+    expect(findings).toContain("remediationWorkspaceHref");
+    expect(findings).toContain("findingWorkspaceHref");
     expect(findings).not.toMatch(/\b(accept|reject|suppress)\b/i);
     const candidatesBlock = findings.slice(
       findings.indexOf('id="candidates"'),
@@ -67,6 +69,7 @@ describe("Workspace analysis results", () => {
 describe("Workspace model audit", () => {
   it("lists audit events for the open model", () => {
     expect(workspace).toContain("modelAudit");
+    expect(workspace).toContain("Audit action filter");
     expect(workspace).toContain("No audit events for this threat model yet.");
   });
 });

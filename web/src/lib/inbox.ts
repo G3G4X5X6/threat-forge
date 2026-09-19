@@ -8,6 +8,16 @@ export function controlWorkspaceHref(modelId: string, implementationId: string):
   return `/models/${modelId}?${params.toString()}`;
 }
 
+export function remediationWorkspaceHref(modelId: string, taskId: string): string {
+  const params = new URLSearchParams({ tab: "remediation", selected: taskId });
+  return `/models/${modelId}?${params.toString()}`;
+}
+
+export function findingWorkspaceHref(modelId: string, findingId: string): string {
+  const params = new URLSearchParams({ tab: "findings", selected: findingId });
+  return `/models/${modelId}?${params.toString()}`;
+}
+
 export function selectedQueryValue(raw: string | null | undefined): string | null {
   const value = (raw ?? "").trim();
   return value.length === 0 ? null : value;

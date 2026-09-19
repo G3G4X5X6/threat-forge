@@ -190,42 +190,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Report { model, kind } => {
             let text = std::fs::read_to_string(&model)?;
-            let parsed = application::file_model(&text)?;
-            let body = if kind == "executive" {
-                threat_modeling::engines::report::render_executive(
-                    &parsed,
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    None,
-                    "n/a",
-                    threat_modeling::engines::report::ReportFormat::Markdown,
-                    None,
-                )?
-            } else {
-                threat_modeling::engines::report::render_technical(
-                    &parsed,
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    None,
-                    "n/a",
-                    threat_modeling::engines::report::ReportFormat::Markdown,
-                    None,
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                    &[],
-                )?
-            };
+            let body = application::file_report(&text, &kind)?;
             println!("{body}");
         }
         Commands::Rule(RuleCmd::Test { path }) => {

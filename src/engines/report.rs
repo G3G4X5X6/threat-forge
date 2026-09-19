@@ -166,6 +166,7 @@ pub fn render_technical(
             format,
         ),
         evidence => cited_evidence(threats, controls, evidence, format),
+        findings => item_list(finding_lines(findings), format),
         remediation => remediation_rows,
         exceptions => item_list(exception_lines(exceptions), format),
         references => item_list(reference_lines(references), format),
@@ -182,6 +183,7 @@ pub fn render_executive(
     controls: &[ControlImplementation],
     candidates: &[ThreatCandidate],
     evidence: &[Evidence],
+    findings: &[Finding],
     analysis_id: Option<&str>,
     rule_pack_version: &str,
     format: ReportFormat,
@@ -225,6 +227,7 @@ pub fn render_executive(
             }
         }), format),
         control_coverage => format!("{}/{} controls implemented or verified", verified, controls.len()),
+        findings => item_list(finding_lines(findings), format),
         remediation_summary => format!("{} formal threats, {} candidates awaiting review", threats.len(), candidates.iter().filter(|c| c.status == "candidate").count()),
         analysis_snapshot => format!(
             "Model `{}` / analysis {} / packs {}",
@@ -790,6 +793,15 @@ fn exception_lines(exceptions: &[ReportException]) -> impl Iterator<Item = Strin
     })
 }
 
+fn finding_lines(findings: &[Finding]) -> impl Iterator<Item = String> + '_ {
+    findings.iter().map(|finding| {
+        format!(
+            "{} — {}, {}, source {}",
+            finding.title, finding.severity, finding.status, finding.source
+        )
+    })
+}
+
 fn item_list<I: Iterator<Item = String>>(items: I, format: ReportFormat) -> String {
     let items: Vec<String> = items.collect();
     if items.is_empty() {
@@ -1127,6 +1139,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
             None,
             "web@1.0.0+api@1.0.0",
             ReportFormat::Markdown,
@@ -1429,6 +1442,7 @@ boundaries:
             &model(),
             &[threat()],
             &[risk()],
+            &[],
             &[],
             &[],
             &[],

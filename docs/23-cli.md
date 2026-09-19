@@ -7,7 +7,7 @@ Commands:
 - `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; PDF is deferred)
 - `analyze`
 - `validate`
-- `report` (reads the same wrappers as import; prints Markdown)
+- `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)

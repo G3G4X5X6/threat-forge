@@ -12,6 +12,9 @@
 ## Control Coverage
 {{control_coverage}}
 
+## Findings
+{{findings}}
+
 ## Remediation
 {{remediation_summary}}
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateReviewHref, controlWorkspaceHref, inboxWorkHint, selectedQueryValue } from "./inbox";
+import { candidateReviewHref, controlWorkspaceHref, findingWorkspaceHref, inboxWorkHint, remediationWorkspaceHref, selectedQueryValue } from "./inbox";
 
 describe("candidateReviewHref", () => {
   it("deep-links to the model Review tab with the candidate selected", () => {
@@ -8,6 +8,12 @@ describe("candidateReviewHref", () => {
     );
     expect(controlWorkspaceHref("model-1", "ctrl-9")).toBe(
       "/models/model-1?tab=controls&selected=ctrl-9",
+    );
+    expect(remediationWorkspaceHref("model-1", "task-9")).toBe(
+      "/models/model-1?tab=remediation&selected=task-9",
+    );
+    expect(findingWorkspaceHref("model-1", "find-9")).toBe(
+      "/models/model-1?tab=findings&selected=find-9",
     );
   });
 });

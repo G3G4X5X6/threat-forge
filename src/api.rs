@@ -1574,12 +1574,25 @@ async fn get_report(
     )?))
 }
 
+#[derive(Debug, Deserialize)]
+struct AuditListQuery {
+    action: Option<String>,
+    resource_type: Option<String>,
+}
+
 async fn list_audit(
     State(state): State<AppState>,
     Auth(ctx): Auth,
+    Query(query): Query<AuditListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::list_audit(&state.pool, &ctx).await?,
+        application::list_audit(
+            &state.pool,
+            &ctx,
+            query.action.as_deref(),
+            query.resource_type.as_deref(),
+        )
+        .await?,
     )?))
 }
 
@@ -1630,9 +1643,17 @@ async fn list_model_audit(
     State(state): State<AppState>,
     Auth(ctx): Auth,
     Path(id): Path<String>,
+    Query(query): Query<AuditListQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
-        application::list_model_audit(&state.pool, &ctx, &id).await?,
+        application::list_model_audit(
+            &state.pool,
+            &ctx,
+            &id,
+            query.action.as_deref(),
+            query.resource_type.as_deref(),
+        )
+        .await?,
     )?))
 }
 

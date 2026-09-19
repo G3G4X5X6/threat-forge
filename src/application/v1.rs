@@ -1940,7 +1940,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
             subtitle: severity,
             model_id: Some(model_id.clone()),
             project_id: None,
-            href: format!("/models/{model_id}?tab=threats"),
+            href: format!("/models/{model_id}?tab=threats&selected={id}"),
         });
     }
 
@@ -1966,12 +1966,45 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
     for (id, title, model_id, status) in findings {
         hits.push(SearchHit {
             kind: "finding".into(),
-            id,
+            id: id.clone(),
             title,
             subtitle: Some(status),
             model_id: Some(model_id.clone()),
             project_id: None,
-            href: format!("/models/{model_id}?tab=findings"),
+            href: format!("/models/{model_id}?tab=findings&selected={id}"),
+        });
+    }
+
+    let mut candidate_sql = String::from(
+        "SELECT id, title, model_id, rule_id FROM threat_candidates
+         WHERE organization_id=? AND status='candidate'
+           AND (lower(title) LIKE ? OR lower(rule_id) LIKE ?)",
+    );
+    if scope_models {
+        candidate_sql.push_str(" AND ");
+        candidate_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    candidate_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let mut candidate_query = sqlx::query_as::<_, (String, String, String, String)>(&candidate_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        candidate_query = candidate_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let candidates = candidate_query.fetch_all(pool).await?;
+    for (id, title, model_id, rule_id) in candidates {
+        hits.push(SearchHit {
+            kind: "candidate".into(),
+            id: id.clone(),
+            title,
+            subtitle: Some(rule_id),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=candidates&selected={id}"),
         });
     }
 
@@ -2035,6 +2068,137 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
             model_id: Some(model_id.clone()),
             project_id: None,
             href: format!("/models/{model_id}?tab=controls&selected={id}"),
+        });
+    }
+
+    let mut scenario_sql = String::from(
+        "SELECT s.id, s.title, t.model_id, s.actor FROM threat_scenarios s
+         JOIN threats t ON t.id = s.threat_id
+         WHERE s.organization_id=? AND (lower(s.title) LIKE ? OR lower(COALESCE(s.description,'')) LIKE ?)",
+    );
+    if scope_models {
+        scenario_sql.push_str(" AND ");
+        scenario_sql.push_str(&model_visibility_sql("t.model_id"));
+    }
+    scenario_sql.push_str(" ORDER BY s.created_at DESC LIMIT 8");
+    let mut scenario_query =
+        sqlx::query_as::<_, (String, String, String, Option<String>)>(&scenario_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern)
+            .bind(&pattern);
+    if scope_models {
+        scenario_query = scenario_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let scenarios = scenario_query.fetch_all(pool).await?;
+    for (id, title, model_id, actor) in scenarios {
+        hits.push(SearchHit {
+            kind: "scenario".into(),
+            id: id.clone(),
+            title,
+            subtitle: actor,
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=scenarios&selected={id}"),
+        });
+    }
+
+    let mut remediation_sql = String::from(
+        "SELECT r.id, r.title, f.model_id, r.status FROM remediation_tasks r
+         JOIN findings f ON f.id = r.finding_id
+         WHERE r.organization_id=? AND lower(r.title) LIKE ?",
+    );
+    if scope_models {
+        remediation_sql.push_str(" AND ");
+        remediation_sql.push_str(&model_visibility_sql("f.model_id"));
+    }
+    remediation_sql.push_str(" ORDER BY r.updated_at DESC LIMIT 8");
+    let mut remediation_query =
+        sqlx::query_as::<_, (String, String, String, String)>(&remediation_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern);
+    if scope_models {
+        remediation_query = remediation_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let tasks = remediation_query.fetch_all(pool).await?;
+    for (id, title, model_id, status) in tasks {
+        hits.push(SearchHit {
+            kind: "remediation".into(),
+            id: id.clone(),
+            title,
+            subtitle: Some(status),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=remediation&selected={id}"),
+        });
+    }
+
+    let mut asset_sql = String::from(
+        "SELECT id, name, model_id, classification FROM assets
+         WHERE organization_id=? AND (lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?)",
+    );
+    if scope_models {
+        asset_sql.push_str(" AND ");
+        asset_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    asset_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let mut asset_query = sqlx::query_as::<_, (String, String, String, Option<String>)>(&asset_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        asset_query = asset_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let assets = asset_query.fetch_all(pool).await?;
+    for (id, name, model_id, classification) in assets {
+        hits.push(SearchHit {
+            kind: "asset".into(),
+            id: id.clone(),
+            title: name,
+            subtitle: classification,
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=assets&selected={id}"),
+        });
+    }
+
+    let mut data_sql = String::from(
+        "SELECT id, name, model_id, sensitivity FROM data_objects
+         WHERE organization_id=? AND (lower(name) LIKE ? OR lower(COALESCE(classification,'')) LIKE ?)",
+    );
+    if scope_models {
+        data_sql.push_str(" AND ");
+        data_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    data_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let mut data_query = sqlx::query_as::<_, (String, String, String, Option<String>)>(&data_sql)
+        .bind(&ctx.organization_id)
+        .bind(&pattern)
+        .bind(&pattern);
+    if scope_models {
+        data_query = data_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let data_objects = data_query.fetch_all(pool).await?;
+    for (id, name, model_id, sensitivity) in data_objects {
+        hits.push(SearchHit {
+            kind: "data".into(),
+            id: id.clone(),
+            title: name,
+            subtitle: sensitivity,
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=assets&selected={id}"),
         });
     }
 

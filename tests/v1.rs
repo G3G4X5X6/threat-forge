@@ -9755,3 +9755,462 @@ async fn search_finds_risks_and_controls() {
         "{found}"
     );
 }
+
+#[tokio::test]
+async fn technical_report_lists_findings() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Finding report").await;
+    let sarif = include_str!("fixtures/sarif-min.json");
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("## Findings"), "{body}");
+    assert!(
+        body.contains("js/sql-injection: Query built from user input. — high, open, source sarif"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn executive_report_lists_findings() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Executive findings").await;
+    let sarif = include_str!("fixtures/sarif-min.json");
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("## Findings"), "{body}");
+    assert!(
+        body.contains("js/sql-injection: Query built from user input. — high, open, source sarif"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn search_finds_pending_candidates_and_drops_accepted() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search candidates").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(json!({
+                "elements": [
+                    {"id": "user", "type": "external_entity", "name": "User", "position": {"x": 40, "y": 80}},
+                    {"id": "api", "type": "process", "name": "API", "position": {"x": 240, "y": 80}}
+                ],
+                "flows": [{
+                    "id": "login",
+                    "source_id": "user",
+                    "target_id": "api",
+                    "protocol": "HTTPS",
+                    "authentication": {"required": false}
+                }],
+                "boundaries": []
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, analyzed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{analyzed}");
+    let (status, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{candidates}");
+    let candidate = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["rule_id"] == "stride.spoofing-unauthenticated-entry")
+        .expect("spoofing candidate");
+    let candidate_id = candidate["id"].as_str().unwrap();
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=unauthenticated-entry",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "candidate"
+                && hit["id"] == candidate_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=candidates&selected={candidate_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{candidate_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=unauthenticated-entry",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        !found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["id"] == candidate_id),
+        "{found}"
+    );
+}
+
+#[tokio::test]
+async fn audit_lists_filter_by_action_and_resource() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Audit filter").await;
+    let (status, locked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/lock"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{locked}");
+
+    let (status, rows) = app
+        .json(
+            "GET",
+            &format!(
+                "/api/v1/threat-models/{model_id}/audit?action=lock&resource_type=threat_model"
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(
+        rows.as_array().unwrap().iter().any(|row| {
+            row["action"] == "lock"
+                && row["resource_type"] == "threat_model"
+                && row["resource_id"] == model_id
+        }),
+        "{rows}"
+    );
+
+    let (status, rows) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/audit?action=unlock"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(rows.as_array().unwrap().is_empty(), "{rows}");
+
+    let (status, rows) = app
+        .json(
+            "GET",
+            "/api/v1/audit-events?action=lock&resource_type=threat_model",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    assert!(
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["action"] == "lock" && row["resource_id"] == model_id),
+        "{rows}"
+    );
+}
+
+#[tokio::test]
+async fn search_opens_the_matching_threat_and_finding() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search records").await;
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-rate-limit"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap();
+    let sarif = include_str!("fixtures/sarif-min.json");
+    let (status, imported) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/findings/import"),
+            Some(json!({ "content": sarif })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, findings) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/findings"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{findings}");
+    let finding_id = findings.as_array().unwrap()[0]["id"].as_str().unwrap();
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=rate%20limiting",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "threat"
+                && hit["id"] == threat_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=threats&selected={threat_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=sql-injection", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "finding"
+                && hit["id"] == finding_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=findings&selected={finding_id}"))
+        }),
+        "{found}"
+    );
+}
+
+#[tokio::test]
+async fn search_opens_scenarios_remediation_and_inventory() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search work").await;
+    let (status, threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/threats"),
+            Some(json!({"library_id": "missing-rate-limit"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{threat}");
+    let threat_id = threat["id"].as_str().unwrap();
+    let (status, scenario) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/scenarios"),
+            Some(json!({
+                "threat_id": threat_id,
+                "title": "Token replay at the edge",
+                "actor": "outsider"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{scenario}");
+    let scenario_id = scenario["id"].as_str().unwrap();
+    let (status, asset) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Ledger vault", "classification": "restricted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{asset}");
+    let asset_id = asset["id"].as_str().unwrap();
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/data-objects"),
+            Some(json!({"name": "Session token store", "sensitivity": "high"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    let data_id = data["id"].as_str().unwrap();
+
+    let (status, tasks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/remediation"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tasks}");
+    let task_id = tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| {
+            row["title"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Missing Rate Limiting")
+        })
+        .expect("library remediation")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=token%20replay", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "scenario"
+                && hit["id"] == scenario_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=scenarios&selected={scenario_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=remediate%20missing",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "remediation"
+                && hit["id"] == task_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=remediation&selected={task_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=ledger%20vault", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "asset"
+                && hit["id"] == asset_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=assets&selected={asset_id}"))
+        }),
+        "{found}"
+    );
+
+    let (status, found) = app
+        .json(
+            "GET",
+            "/api/v1/search?q=session%20token",
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert!(
+        found["hits"].as_array().unwrap().iter().any(|hit| {
+            hit["kind"] == "data"
+                && hit["id"] == data_id
+                && hit["href"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("tab=assets&selected={data_id}"))
+        }),
+        "{found}"
+    );
+}

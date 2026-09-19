@@ -2990,14 +2990,28 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
 }
 
 function Audit({ modelId }: { modelId: string }) {
-  const q = useQuery({ queryKey: ["model-audit", modelId], queryFn: () => client.modelAudit(modelId) });
-  if (q.isError) {
-    return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
-  }
+  const [action, setAction] = useState("");
+  const q = useQuery({
+    queryKey: ["model-audit", modelId, action.trim()],
+    queryFn: () => client.modelAudit(modelId, action),
+  });
   return (
     <div className="page">
+      <div className="row" style={{ marginBottom: 12 }}>
+        <input
+          className="search"
+          style={{ maxWidth: 280 }}
+          value={action}
+          onChange={(e) => setAction(e.target.value)}
+          placeholder="Action"
+          aria-label="Audit action filter"
+        />
+      </div>
+      {q.isError && (
+        <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />
+      )}
       {q.isLoading && <div className="busy">Loading audit events…</div>}
-      {!q.isLoading && (q.data ?? []).length === 0 && (
+      {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
         <div className="empty">No audit events for this threat model yet.</div>
       )}
       <table className="table">
