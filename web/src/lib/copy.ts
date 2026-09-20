@@ -62,6 +62,47 @@ export function evidenceText(raw: string) {
   }
 }
 
+/** One date vocabulary for every table, so the same value never renders two ways. */
+export function formatDate(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "—";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 10);
+  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
+}
+
+/** Date plus a short local time, for audit-style rows. */
+export function formatDateTime(value: unknown): string {
+  const raw = String(value ?? "").trim();
+  if (!raw) return "—";
+  const d = new Date(raw);
+  if (Number.isNaN(d.getTime())) return raw.slice(0, 19);
+  return `${d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })} ${d.toLocaleTimeString(
+    undefined,
+    { hour: "2-digit", minute: "2-digit" },
+  )}`;
+}
+
+/**
+ * Maps a status/severity string onto one of the shared chip variants, so the
+ * same state reads the same colour everywhere instead of rendering plain.
+ */
+export function statusChipClass(value: unknown): string {
+  const key = String(value ?? "").trim().toLowerCase();
+  if (!key) return "chip";
+  if (["critical", "high", "error", "fail", "rejected", "blocked", "overdue"].includes(key)) {
+    return "chip chip-danger";
+  }
+  if (["medium", "warning", "warn", "partial", "in_review", "in_progress", "pending", "deferred", "accepted_risk"].includes(key)) {
+    return "chip chip-warning";
+  }
+  if (["low", "info", "open", "planned", "draft"].includes(key)) return "chip chip-info";
+  if (["resolved", "closed", "verified", "mitigated", "pass", "done", "complete", "completed", "accepted"].includes(key)) {
+    return "chip chip-ok";
+  }
+  return "chip";
+}
+
 /** Reject and suppress require a non-empty human reason; accept does not. */
 export function reviewNeedsReason(action: "accept" | "reject" | "suppress"): boolean {
   return action === "reject" || action === "suppress";

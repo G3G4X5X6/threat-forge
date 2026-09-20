@@ -64,6 +64,20 @@ function kindLabel(type: string) {
   return type.replaceAll("_", " ");
 }
 
+/**
+ * Keyboard activation for canvas elements. React Flow only focuses nodes when
+ * `nodesFocusable` is on, so the plate itself is focusable and mirrors what a
+ * click does: this node becomes the only selected element and the canvas
+ * `onSelectionChange` handler drives the inspector from there.
+ */
+function useKeyboardSelection() {
+  const { setNodes, setEdges } = useReactFlow();
+  return (id: string) => {
+    setNodes((nodes) => nodes.map((node) => ({ ...node, selected: node.id === id })));
+    setEdges((edges) => edges.map((edge) => ({ ...edge, selected: false })));
+  };
+}
+
 export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) {
   const shape = shapeClass(data.type);
   const edges = useEdges();
@@ -71,6 +85,7 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
   const pinHandles = uniquePinHandles(id, edges);
   const pinKey = pinHandles.map((pin) => formatFlowHandle(pin)).join("|");
   const isText = data.type === "text";
+  const selectByKeyboard = useKeyboardSelection();
 
   useEffect(() => {
     updateNodeInternals(id);
@@ -85,13 +100,20 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
         keepAspectRatio={false}
       />
       <div
-        className={`node ${isText ? "node-text" : `node-dfd ${shape}`}${data.focused ? " node-focus" : ""}${selected ? " node-selected" : ""}`}
+        className={`node ${isText ? "node-text" : `node-dfd ${shape} node-${data.type}`}${data.focused ? " node-focus" : ""}${selected ? " node-selected" : ""}`}
         role="button"
+        tabIndex={0}
         aria-label={`${kindLabel(data.type)} ${data.label}`}
+        aria-pressed={selected}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          selectByKeyboard(id);
+        }}
       >
         {!isText && data.type === "api_endpoint" && <span className="node-bar" aria-hidden="true" />}
         {!isText && <div className="kind">{kindLabel(data.type)}</div>}
-        <strong>{data.label}</strong>
+        <strong title={data.label}>{data.label}</strong>
         {!isText && data.stride && data.stride.length > 0 && (
           <span className="stride-strip" aria-label="STRIDE coverage">
             {data.stride.map((bucket) => (
@@ -102,12 +124,12 @@ export function ElementNode({ id, data, selected }: NodeProps<ElementFlowNode>) 
           </span>
         )}
       </div>
-      {data.overlay && (
+      {!isText && data.overlay && (
         <span className={`node-mark chip chip-${data.overlay.severity}`} title="Open candidates and accepted threats">
           {data.overlay.count}
         </span>
       )}
-      {data.issue && (
+      {!isText && data.issue && (
         <span className={`node-issue chip chip-${data.issue.level}`} title="Validation issues">
           {data.issue.count}
         </span>
@@ -197,7 +219,8 @@ export function ZoneGlyph({ shape = "box" }: { shape?: "box" | "line" }) {
   );
 }
 
-function BoxBoundaryNode({ data, selected }: NodeProps<BoundaryFlowNode>) {
+function BoxBoundaryNode({ id, data, selected }: NodeProps<BoundaryFlowNode>) {
+  const selectByKeyboard = useKeyboardSelection();
   return (
     <>
       <NodeResizer isVisible={selected} minWidth={240} minHeight={160} />
@@ -211,7 +234,14 @@ function BoxBoundaryNode({ data, selected }: NodeProps<BoundaryFlowNode>) {
       <div
         className={`boundary-node${selected ? " boundary-node-selected" : ""}`}
         role="button"
+        tabIndex={0}
         aria-label={`trust boundary ${data.label}`}
+        aria-pressed={selected}
+        onKeyDown={(event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          selectByKeyboard(id);
+        }}
       >
         {data.label}
       </div>
@@ -222,6 +252,7 @@ function BoxBoundaryNode({ data, selected }: NodeProps<BoundaryFlowNode>) {
 function LineBoundaryNode({ id, data, selected, width, height }: NodeProps<BoundaryFlowNode>) {
   const { locked, persistView } = useCanvasSheet();
   const { setNodes, getNodes, screenToFlowPosition } = useReactFlow();
+  const selectByKeyboard = useKeyboardSelection();
   const dragCleanup = useRef<(() => void) | null>(null);
   const points = normalizeLinePoints(data.points);
   const box = { width: width && width > 0 ? width : 520, height: height && height > 0 ? height : 120 };
@@ -359,6 +390,16 @@ function LineBoundaryNode({ id, data, selected, width, height }: NodeProps<Bound
         <div
           className={`boundary-line-name${selected ? " boundary-line-name-selected" : ""}`}
           style={{ left: `${nameAt.x * 100}%`, top: `${nameAt.y * 100}%` }}
+          role="button"
+          tabIndex={0}
+          title={data.label}
+          aria-label={`trust boundary ${data.label}`}
+          aria-pressed={selected}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" && event.key !== " ") return;
+            event.preventDefault();
+            selectByKeyboard(id);
+          }}
         >
           {data.label}
         </div>

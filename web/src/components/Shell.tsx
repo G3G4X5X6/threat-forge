@@ -20,6 +20,7 @@ export default function Shell({
 }) {
   const toasts = useUi((s) => s.toasts);
   const toast = useUi((s) => s.toast);
+  const dismiss = useUi((s) => s.dismiss);
   const qc = useQueryClient();
   const [accountOpen, setAccountOpen] = useState(false);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -51,7 +52,7 @@ export default function Shell({
       setMfaCode("");
       setRecoveryCodes([]);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const mfaConfirm = useMutation({
@@ -63,7 +64,7 @@ export default function Shell({
       await qc.invalidateQueries({ queryKey: ["mfa"] });
       toast("Two-factor authentication enabled");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const mfaDisable = useMutation({
@@ -74,7 +75,7 @@ export default function Shell({
       await qc.invalidateQueries({ queryKey: ["mfa"] });
       toast("Two-factor authentication disabled");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const changePassword = useMutation({
@@ -89,7 +90,7 @@ export default function Shell({
       setAccountOpen(false);
       toast("Password updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const verifyEmail = useMutation({
@@ -102,7 +103,7 @@ export default function Shell({
       await qc.invalidateQueries({ queryKey: ["me"] });
       toast("Email verified");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const logoutAll = useMutation({
@@ -111,7 +112,7 @@ export default function Shell({
       setToken(null);
       window.location.assign("/login");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   return (
@@ -212,27 +213,30 @@ export default function Shell({
       </header>
       <main id="main">{children}</main>
       <CommandPalette />
-      <div className="toast-stack" aria-live="polite">
+      <div className="toast-stack" aria-live="polite" aria-atomic="false">
         {toasts.map((t) => (
-          <div key={t.id} className="toast">
-            {t.message}
+          <div key={t.id} className={`toast toast-${t.level}`} role={t.level === "error" ? "alert" : "status"}>
+            <span className="grow">{t.message}</span>
+            <button className="toast-close" type="button" aria-label="Dismiss" onClick={() => dismiss(t.id)}>
+              ×
+            </button>
           </div>
         ))}
       </div>
       {accountOpen && (
         <div className="command-overlay" role="presentation" onClick={() => setAccountOpen(false)}>
           <form
-            className="command-panel"
-            style={{ padding: 16, display: "grid", gap: 10 }}
+            className="command-panel dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Change password"
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => {
               e.preventDefault();
               changePassword.mutate();
             }}
           >
-            <strong className="display" style={{ fontSize: 20 }}>
-              Change password
-            </strong>
+            <strong className="display">Change password</strong>
             <label className="field">
               <span>Current password</span>
               <input
@@ -255,7 +259,7 @@ export default function Shell({
             </label>
             <div className="row">
               <button className="btn btn-primary" type="submit" disabled={changePassword.isPending}>
-                Save
+                {changePassword.isPending ? "Saving…" : "Save"}
               </button>
               <button className="btn" type="button" onClick={() => setAccountOpen(false)}>
                 Cancel
@@ -267,14 +271,18 @@ export default function Shell({
       {mfaOpen && (
         <div className="command-overlay" role="presentation" onClick={() => setMfaOpen(false)}>
           <div
-            className="command-panel"
-            style={{ padding: 16, display: "grid", gap: 10 }}
+            className="command-panel dialog-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Two-factor authentication"
             onClick={(e) => e.stopPropagation()}
           >
-            <strong className="display" style={{ fontSize: 20 }}>
-              Two-factor authentication
-            </strong>
-            {mfaStatus.isLoading && <p className="kicker">Loading…</p>}
+            <strong className="display">Two-factor authentication</strong>
+            {mfaStatus.isLoading && (
+              <p className="busy" role="status">
+                Loading…
+              </p>
+            )}
             {mfaStatus.isError && <p className="error">{(mfaStatus.error as Error).message}</p>}
             {mfaStatus.data && !mfaStatus.data.available && (
               <p className="kicker">
@@ -390,7 +398,7 @@ export default function Shell({
                 <p className="kicker">
                   Save these recovery codes now. Each works once and they are never shown again.
                 </p>
-                <ul className="mono" style={{ margin: 0, paddingLeft: 18 }}>
+                <ul className="mono explain-list">
                   {recoveryCodes.map((value) => (
                     <li key={value}>{value}</li>
                   ))}

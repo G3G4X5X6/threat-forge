@@ -85,14 +85,13 @@ export function CanvasInspector({
   const targetName = flow
     ? (projection.elements.find((el) => el.id === flow.target_id)?.name ?? flow.target_id)
     : "";
-  const heading =
-    element ? "Component" : flow ? "Data flow" : boundary ? "Trust boundary" : selection?.kind === "many" ? "Selection" : "Selection";
+  const heading = element ? "Component" : flow ? "Data flow" : boundary ? "Trust boundary" : "Selection";
   const bulkElements =
     selection?.kind === "many" ? projection.elements.filter((el) => selection.ids.includes(el.id)) : [];
 
   return (
-    <aside className="inspector">
-      <div className="kicker">{heading}</div>
+    <aside className="inspector" aria-label={`${heading} details`}>
+      <div className="kicker inspector-kind">{heading}</div>
       {!selection && <div className="empty">Select a component, flow, or trust boundary.</div>}
       {selection?.kind === "many" && (
         <p className="kicker">
@@ -492,7 +491,7 @@ function FlowEditor({
           </select>
         </label>
       ))}
-      <div className="stack" style={{ gap: 6 }}>
+      <div className="stack-md">
         <span className="kicker">Data on this flow</span>
         {dataOptions.length === 0 ? <p className="kicker">No data objects in the inventory.</p> : null}
         {dataOptions.map((row) => (

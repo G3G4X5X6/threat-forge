@@ -1,9 +1,9 @@
 export default function QueryError({ message, onRetry }: { message: string; onRetry?: () => void }) {
   return (
-    <div className="empty">
+    <div className="empty" role="alert">
       <div className="error">{message}</div>
       {onRetry && (
-        <button className="btn" style={{ marginTop: 12 }} onClick={onRetry}>
+        <button className="btn empty-action" onClick={onRetry}>
           Retry
         </button>
       )}

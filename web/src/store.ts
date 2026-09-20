@@ -22,7 +22,9 @@ export type WorkspaceTab =
 
 export type PaletteCommand = { id: string; label: string; hint?: string; run: () => void };
 
-type Toast = { id: string; message: string };
+type ToastLevel = "info" | "ok" | "warn" | "error";
+
+type Toast = { id: string; message: string; level: ToastLevel };
 
 type UiState = {
   tab: WorkspaceTab;
@@ -40,7 +42,7 @@ type UiState = {
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
   setSheetCommands: (commands: PaletteCommand[]) => void;
-  toast: (message: string) => void;
+  toast: (message: string, level?: ToastLevel) => void;
   dismiss: (id: string) => void;
 };
 
@@ -60,12 +62,15 @@ export const useUi = create<UiState>((set) => ({
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
   setSheetCommands: (sheetCommands) => set({ sheetCommands }),
-  toast: (message) => {
+  toast: (message, level = "info") => {
     const id = crypto.randomUUID();
-    set((s) => ({ toasts: [...s.toasts, { id, message }] }));
-    window.setTimeout(() => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, 3200);
+    set((s) => ({ toasts: [...s.toasts, { id, message, level }] }));
+    window.setTimeout(
+      () => {
+        set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+      },
+      level === "error" ? 6000 : 3200,
+    );
   },
   dismiss: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 }));

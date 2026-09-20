@@ -79,7 +79,43 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(
       /data-tool="connect"[\s\S]*?\.react-flow__handle\.node-handle-pin[\s\S]*?pointer-events:\s*none/,
     );
-    expect(css).toMatch(/\.react-flow__edgelabel-renderer[\s\S]*?z-index:\s*12/);
+    expect(css).toMatch(/\.react-flow__edgelabel-renderer[\s\S]*?z-index:\s*var\(--z-canvas-overlay\)/);
+  });
+
+  it("keeps the React Flow layering ladder below the page overlays", () => {
+    const z = (name: string) => {
+      const match = css.match(new RegExp(`--${name}:\\s*(\\d+)`));
+      expect(match, `${name} should be defined`).not.toBeNull();
+      return Number(match![1]);
+    };
+    // Canvas interior must never escape above the page chrome.
+    for (const name of [
+      "z-canvas-label",
+      "z-canvas-pin",
+      "z-canvas-badge",
+      "z-canvas-resize",
+      "z-canvas-handle",
+      "z-canvas-grab",
+      "z-canvas-overlay",
+      "z-canvas-panel",
+    ]) {
+      expect(z(name), `${name} must sit under the modal scrim`).toBeLessThan(z("z-overlay"));
+    }
+    // A menu opened from inside a modal has to paint above that modal.
+    expect(z("z-menu")).toBeGreaterThan(z("z-panel"));
+    expect(z("z-tip")).toBeGreaterThan(z("z-menu"));
+    expect(z("z-toast")).toBeGreaterThan(z("z-panel"));
+    // Nothing may outrank the escape hatches.
+    expect(z("z-top")).toBeGreaterThan(z("z-tip"));
+  });
+
+  it("styles React Flow's own chrome instead of letting the vendor defaults through", () => {
+    expect(css).toMatch(/\.canvas-desk \.react-flow__controls\b/);
+    expect(css).toMatch(/\.canvas-desk \.react-flow__controls-button\b/);
+    expect(css).toMatch(/\.canvas-desk \.react-flow__selection[\s\S]*?var\(--wash\)/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-hit\s*\{[^}]*pointer-events:\s*stroke/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-mark-medium/);
+    expect(css).toMatch(/\.canvas-desk \.react-flow__node-element \.react-flow__handle\s*\{[^}]*border-radius:\s*0/);
   });
 
   it("forces trust-boundary shells to ignore pointer events so flows underneath stay selectable", () => {
@@ -146,5 +182,156 @@ describe("ATT&CK coverage cells", () => {
     expect(css).toMatch(/\.attack-cell-candidate\s*\{[^}]*border-color:\s*var\(--oxide\)/);
     expect(css).toMatch(/\.attack-cell-threat\s*\{[^}]*background:\s*var\(--patina\)/);
     expect(css).toMatch(/\.attack-cell-none/);
+  });
+});
+
+/** Everything outside the :root token block, so literal values are easy to audit. */
+function bodyOutsideTokenBlock(source: string) {
+  return source.replace(/:root\s*\{[\s\S]*?\n\}/, "");
+}
+
+describe("design tokens", () => {
+  it("defines every custom property it consumes", () => {
+    const defined = new Set(
+      [...css.matchAll(/(--[a-z0-9-]+)\s*:/g)].map((match) => match[1]),
+    );
+    const used = new Set([...css.matchAll(/var\((--[a-z0-9-]+)/g)].map((match) => match[1]));
+    const missing = [...used].filter((name) => !defined.has(name));
+    expect(missing, `undefined custom properties: ${missing.join(", ")}`).toEqual([]);
+  });
+
+  it("never makes a custom property reference itself, which the spec voids", () => {
+    const declaration = /^\s*(--[a-z0-9-]+):\s*([^;]+);/;
+    const cyclic: string[] = [];
+    for (const line of css.split("\n")) {
+      const match = declaration.exec(line);
+      if (!match) continue;
+      if (new RegExp(`var\\(\\s*${match[1]}\\s*[,)]`).test(match[2])) cyclic.push(match[1]);
+    }
+    expect(cyclic, `cyclic custom properties: ${cyclic.join(", ")}`).toEqual([]);
+  });
+
+  it("keeps literal colours inside the token block so a palette change stays in one place", () => {
+    const body = bodyOutsideTokenBlock(css);
+    const literals = [
+      ...body.matchAll(/#[0-9a-fA-F]{3,8}\b/g),
+      ...body.matchAll(/rgba?\([^)]*\)/g),
+    ].map((match) => match[0]);
+    expect(literals, `raw colours outside :root: ${literals.join(", ")}`).toEqual([]);
+  });
+});
+
+describe("shared control primitives", () => {
+  it("gives every button the control height without needing a wrapping row", () => {
+    expect(css).toMatch(/\.btn\s*\{[^}]*height:\s*var\(--control-height\)/);
+    expect(css).not.toMatch(/\.row:has\(/);
+  });
+
+  it("styles the native controls that previously fell through to the browser default", () => {
+    for (const selector of [
+      "input::placeholder",
+      "input:disabled",
+      "textarea:disabled",
+      "input[readonly]",
+      'input[type="checkbox"]',
+      'input[type="file"]',
+      "input[type=\"file\"]::file-selector-button",
+      "input:-webkit-autofill",
+      'input[aria-invalid="true"]',
+    ]) {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      expect(css, `${selector} has no rule`).toMatch(new RegExp(escaped));
+    }
+  });
+
+  it("keeps a visible keyboard ring on menu items instead of only a hover wash", () => {
+    expect(css).toMatch(/\.menu-item:focus-visible\s*\{[^}]*outline:/);
+    expect(css).not.toMatch(/\.menu-item:focus\s*\{[^}]*outline:\s*none/);
+  });
+
+  it("gives loading, empty and toast states a real treatment", () => {
+    expect(css).toMatch(/@keyframes dsh-spin/);
+    expect(css).toMatch(/\.busy::before/);
+    expect(css).toMatch(/\.table td\.empty-row/);
+    expect(css).toMatch(/\.toast-error\s*\{[^}]*background:\s*var\(--oxide\)/);
+    expect(css).toMatch(/\.toast-ok\s*\{/);
+  });
+
+  it("provides the shared layout and form classes the pages now use", () => {
+    for (const name of [
+      ".panel-title",
+      ".panel-title-sub",
+      ".subpanel-title",
+      ".field-tight",
+      ".field-sm",
+      ".field-flex-2",
+      ".filter-input",
+      ".toolbar",
+      ".stack-sm",
+      ".stack-md",
+      ".row-sm",
+      ".row-between",
+      ".table-actions",
+      ".dialog-panel",
+      ".rule",
+      ".wrap-anywhere",
+    ]) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      expect(css, `${name} is missing`).toMatch(new RegExp(escaped));
+    }
+  });
+
+  it("right-aligns table action columns without forcing metadata columns right", () => {
+    expect(css).toMatch(/\.table td\.table-actions\s*\{[^}]*text-align:\s*right/);
+    expect(css).toMatch(/\.table td:last-child:not\(:only-child\):has\(> span\)/);
+  });
+});
+
+describe("stylesheet structure", () => {
+  it("keeps every brace paired, so a partial edit cannot silently void later rules", () => {
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\([^)]*\)/g, "");
+    let depth = 0;
+    let wentNegative = false;
+    for (const char of stripped) {
+      if (char === "{") depth += 1;
+      if (char === "}") {
+        depth -= 1;
+        if (depth < 0) wentNegative = true;
+      }
+    }
+    expect(wentNegative, "a closing brace appeared before its opening brace").toBe(false);
+    expect(depth, "unbalanced braces in styles.css").toBe(0);
+  });
+
+  it("never leaves a declaration orphaned outside a rule block", () => {
+    const lines = css.split("\n");
+    const orphaned: string[] = [];
+    let depth = 0;
+    lines.forEach((line, index) => {
+      const stripped = line
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/url\([^)]*\)/g, "")
+        .replace(/"[^"]*"/g, '""');
+      const opens = (stripped.match(/\{/g) ?? []).length;
+      const closes = (stripped.match(/\}/g) ?? []).length;
+      const trimmed = stripped.trim();
+      // A line ending in a comma is a continued selector, not a declaration.
+      if (depth <= 0 && opens === 0 && closes === 0 && /^[a-z-]+\s*:/.test(trimmed) && !trimmed.endsWith(",")) {
+        orphaned.push(`line ${index + 1}: ${line.trim()}`);
+      }
+      depth += opens - closes;
+    });
+    expect(orphaned, `declarations outside any rule: ${orphaned.join("; ")}`).toEqual([]);
+  });
+});
+
+describe("print", () => {
+  it("hides app chrome and unclips scroll containers when printing", () => {
+    expect(css).toMatch(/@media print/);
+    const printBlock = css.slice(css.indexOf("@media print"));
+    expect(printBlock).toMatch(/\.topbar[\s\S]*?display:\s*none\s*!important/);
+    expect(printBlock).toMatch(/\.inspector[\s\S]*?display:\s*none\s*!important/);
+    expect(printBlock).toMatch(/\.pre,[\s\S]*?overflow:\s*visible/);
+    expect(printBlock).toMatch(/@page\s*\{[^}]*margin:/);
   });
 });

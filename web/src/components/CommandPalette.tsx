@@ -156,7 +156,7 @@ export default function CommandPalette() {
             }}
           />
           {commands.length === 0 && (
-            <div className="empty" style={{ padding: 14 }}>
+            <div className="empty palette-empty">
               {q.trim().length >= 2 && search.isFetching
                 ? "Searching…"
                 : "No matching commands or records."}

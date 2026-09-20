@@ -40,7 +40,7 @@ export default function SetupPage() {
             setup.mutate();
           }}
         >
-          <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+          <h2 className="display auth-title">
             First-run setup
           </h2>
           <label className="field">
@@ -78,7 +78,7 @@ export default function SetupPage() {
               required
             />
           </label>
-          {error && <div className="error">{error}</div>}
+          {error && (<div className="error" role="alert">{error}</div>)}
           <button className="btn btn-primary" type="submit" disabled={setup.isPending}>
             {setup.isPending ? "Creating…" : "Create organization"}
           </button>

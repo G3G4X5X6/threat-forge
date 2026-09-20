@@ -96,7 +96,7 @@ export default function LoginPage() {
               login.mutate();
             }}
           >
-            <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+            <h2 className="display auth-title">
               Sign in
             </h2>
             <label className="field">
@@ -118,7 +118,7 @@ export default function LoginPage() {
               />
             </label>
             {message && <div className="kicker">{message}</div>}
-            {error && <div className="error">{error}</div>}
+            {error && (<div className="error" role="alert">{error}</div>)}
             <button className="btn btn-primary" type="submit" disabled={login.isPending}>
               {login.isPending ? "Signing in…" : "Sign in"}
             </button>
@@ -144,7 +144,7 @@ export default function LoginPage() {
               verifyMfa.mutate();
             }}
           >
-            <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+            <h2 className="display auth-title">
               Two-factor code
             </h2>
             <p className="kicker">
@@ -163,7 +163,7 @@ export default function LoginPage() {
               />
             </label>
             {message && <div className="kicker">{message}</div>}
-            {error && <div className="error">{error}</div>}
+            {error && (<div className="error" role="alert">{error}</div>)}
             <button className="btn btn-primary" type="submit" disabled={verifyMfa.isPending}>
               {verifyMfa.isPending ? "Verifying…" : "Verify"}
             </button>
@@ -189,7 +189,7 @@ export default function LoginPage() {
               requestReset.mutate();
             }}
           >
-            <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+            <h2 className="display auth-title">
               Reset password
             </h2>
             <p className="kicker">
@@ -205,7 +205,7 @@ export default function LoginPage() {
               />
             </label>
             {message && <div className="kicker">{message}</div>}
-            {error && <div className="error">{error}</div>}
+            {error && (<div className="error" role="alert">{error}</div>)}
             <button className="btn btn-primary" type="submit" disabled={requestReset.isPending}>
               {requestReset.isPending ? "Requesting…" : "Request reset"}
             </button>
@@ -230,7 +230,7 @@ export default function LoginPage() {
               confirmReset.mutate();
             }}
           >
-            <h2 className="display" style={{ margin: 0, fontSize: 28 }}>
+            <h2 className="display auth-title">
               Choose new password
             </h2>
             <label className="field">
@@ -253,7 +253,7 @@ export default function LoginPage() {
               />
             </label>
             {message && <div className="kicker">{message}</div>}
-            {error && <div className="error">{error}</div>}
+            {error && (<div className="error" role="alert">{error}</div>)}
             <button className="btn btn-primary" type="submit" disabled={confirmReset.isPending}>
               {confirmReset.isPending ? "Updating…" : "Update password"}
             </button>

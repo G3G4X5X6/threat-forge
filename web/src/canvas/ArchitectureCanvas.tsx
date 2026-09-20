@@ -92,6 +92,33 @@ type OverlayMode = "threats" | "risks" | "off";
 type CanvasTool = "select" | "connect" | "pan";
 type StampPlacePayload = { kind: "element"; type: string; label: string } | { kind: "boundary"; zone: ZoneStamp };
 
+/**
+ * Diagram colours have to be real values because React Flow requires them for
+ * SVG attributes and for the minimap. They are resolved from the same design
+ * tokens the stylesheet uses, so the canvas and the chrome never drift apart.
+ */
+function token(name: string, fallback: string): string {
+  if (typeof window === "undefined") return fallback;
+  const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  return value || fallback;
+}
+
+const INK = "#141c2b";
+const OXIDE = "#6f2a1f";
+const PATINA = "#1d585c";
+const RULE = "#aeb8c4";
+const SEV_MEDIUM = "#8a5a12";
+
+function canvasColors() {
+  return {
+    ink: token("--ink", INK),
+    oxide: token("--oxide", OXIDE),
+    patina: token("--patina", PATINA),
+    rule: token("--rule", RULE),
+    sevMedium: token("--sev-medium", SEV_MEDIUM),
+  };
+}
+
 export default function ArchitectureCanvas({
   modelId,
   locked,
@@ -316,8 +343,12 @@ function CanvasInner({
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
+  // The sheet persists on every edit, so it has to say when that write is in
+  // flight or failed — otherwise a rejected save looks like a silent no-op.
+  const saving = save.isPending;
+  const saveError = save.isError ? (save.error as Error).message : "";
 
   const exportSvg = useMutation({
     mutationFn: () => client.downloadDiagram(modelId, "svg"),
@@ -325,7 +356,7 @@ function CanvasInner({
       downloadBlob(filename, blob);
       toast(`Downloaded ${filename}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const persist = useCallback(
@@ -556,7 +587,7 @@ function CanvasInner({
             authentication_json: draft.authentication_json,
             encryption_json: draft.encryption_json,
           },
-          markerEnd: flowMarker("#141c2b"),
+          markerEnd: flowMarker(canvasColors().ink),
         },
         getEdges(),
       ).map((edge) => ({ ...edge, selected: edge.id === id }));
@@ -840,7 +871,30 @@ function CanvasInner({
   const model = arch.data;
 
   return (
-    <div className={stampPlacing ? "canvas-desk is-stamp-placing" : "canvas-desk"}>
+    <div
+      className={[
+        "canvas-desk",
+        stampPlacing ? "is-stamp-placing" : "",
+        locked ? "is-locked" : "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
+    >
+      {locked && (
+        <p className="canvas-locked" role="status">
+          Architecture locked — unlock to edit the sheet.
+        </p>
+      )}
+      {!locked && saving && (
+        <p className="canvas-locked canvas-saving" role="status" aria-busy="true">
+          Saving…
+        </p>
+      )}
+      {!locked && !saving && saveError && (
+        <p className="canvas-locked canvas-save-error" role="alert">
+          Not saved — {saveError}
+        </p>
+      )}
       <div className="palette" role="toolbar" aria-label="Architecture tools">
         <div className="palette-group">
           <p className="palette-label">Tools</p>
@@ -854,7 +908,13 @@ function CanvasInner({
           >
             Select
           </button>
-          <button className="btn" aria-pressed={tool === "connect"} disabled={locked} onClick={() => setTool("connect")}>
+          <button
+            className="btn"
+            aria-pressed={tool === "connect"}
+            disabled={locked}
+            title={locked ? "Unlock architecture to connect elements" : undefined}
+            onClick={() => setTool("connect")}
+          >
             {connectFrom ? "Click target" : "Connect"}
           </button>
           <button
@@ -930,15 +990,16 @@ function CanvasInner({
         <span className="palette-rule" />
         <div className="palette-group">
           <p className="palette-label">Sheet</p>
-          <button className="btn" onClick={arrangeGraph}>
+          <button className="btn" disabled={locked} title={locked ? "Unlock architecture to arrange" : undefined} onClick={arrangeGraph}>
             Arrange
           </button>
-          <button className="btn" onClick={walkStride}>
+          <button className="btn" disabled={locked} title={locked ? "Unlock architecture to annotate STRIDE" : undefined} onClick={walkStride}>
             Next STRIDE
           </button>
           <button
             className="btn"
             aria-pressed={overlayMode !== "off"}
+            aria-label={`Overlay marks: ${overlayMode === "threats" ? "threats" : overlayMode === "risks" ? "risk heat" : "off"}`}
             onClick={() =>
               setOverlayMode((mode) => (mode === "threats" ? "risks" : mode === "risks" ? "off" : "threats"))
             }
@@ -949,8 +1010,12 @@ function CanvasInner({
       </div>
       <div className="canvas-stage">
         <CanvasSheetProvider value={sheetCtx}>
-          {arch.isLoading && <div className="busy canvas-empty">Loading architecture…</div>}
-          {!arch.isLoading && nodes.length === 0 && (
+          {arch.isLoading && (
+            <div className="busy canvas-empty" role="status">
+              Loading architecture…
+            </div>
+          )}
+          {!arch.isLoading && nodesInitialized && nodes.length === 0 && (
             <p className="canvas-empty display">Place a process, store, or trust boundary on the sheet.</p>
           )}
           <DropdownMenu.Root
@@ -1087,10 +1152,9 @@ function CanvasInner({
                 <MiniMap
                   pannable
                   zoomable
-                  nodeColor={(node) => (node.type === "boundary" ? "#1d585c" : "#141c2b")}
-                  maskColor="rgba(247, 243, 234, 0.72)"
-                />
-                <Background color="#aeb8c4" gap={GRID_SIZE} size={1} />
+                  nodeColor={(node) => (node.type === "boundary" ? canvasColors().patina : canvasColors().ink)}
+                  />
+                <Background color={canvasColors().rule} gap={GRID_SIZE} size={1} />
               </ReactFlow>
             </div>
             <DropdownMenu.Portal>
@@ -1325,15 +1389,16 @@ function toEdges(
   selectedIds: string[] = [],
 ): Edge[] {
   const selected = new Set(selectedIds);
+  const palette = canvasColors();
   return projectFlows(arch.flows, overlayMarks, issueMarks).map((flow) => {
     const color =
       flow.issue?.level === "error"
-        ? "#6f2a1f"
+        ? palette.oxide
         : flow.overlay
           ? markColor(flow.overlay.severity)
           : flow.crosses
-            ? "#6f2a1f"
-            : "#141c2b";
+            ? palette.oxide
+            : palette.ink;
     return {
       id: flow.id,
       type: "flow",
@@ -1370,7 +1435,8 @@ function toEdges(
 }
 
 function markColor(severity: string) {
-  if (severity === "critical" || severity === "high") return "#6f2a1f";
-  if (severity === "medium") return "#8a5a12";
-  return "#141c2b";
+  const palette = canvasColors();
+  if (severity === "critical" || severity === "high") return palette.oxide;
+  if (severity === "medium") return palette.sevMedium;
+  return palette.ink;
 }

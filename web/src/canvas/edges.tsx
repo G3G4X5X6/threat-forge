@@ -11,7 +11,7 @@ import {
   type EdgeProps,
   type EdgeTypes,
 } from "@xyflow/react";
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { connectStartRef, connectPointerLastRef, endpointDragRef, useCanvasSheet } from "./canvas-context";
 import {
   closestPointOnRect,
@@ -152,8 +152,8 @@ export function FlowEdgeView({
     [],
   );
 
-  const selectThis = (event: ReactMouseEvent) => {
-    event.stopPropagation();
+  const selectThis = (event?: { stopPropagation: () => void }) => {
+    event?.stopPropagation();
     setNodes((nodes) => nodes.map((node) => ({ ...node, selected: false })));
     setEdges((edges) => edges.map((edge) => ({ ...edge, selected: edge.id === id })));
   };
@@ -340,9 +340,6 @@ export function FlowEdgeView({
       <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} interactionWidth={24} />
       <path
         d={path}
-        fill="none"
-        stroke="transparent"
-        strokeWidth={24}
         className="flow-edge-hit"
         onDoubleClick={onPathDoubleClick}
         onMouseEnter={() => setHovered(true)}
@@ -362,14 +359,24 @@ export function FlowEdgeView({
             ]
               .filter(Boolean)
               .join(" ")}
-            style={{
-              transform: `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
-            }}
-            onMouseDown={selectThis}
+            style={
+              {
+                "--edge-label-x": `${labelX}px`,
+                "--edge-label-y": `${labelY}px`,
+              } as CSSProperties
+            }
             onClick={selectThis}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                selectThis();
+              }
+            }}
             role="button"
             tabIndex={0}
+            title={`${protocol} data flow`}
             aria-label={`${protocol} data flow`}
+            aria-pressed={selected}
           >
             {protocol}
           </div>
@@ -390,6 +397,7 @@ export function FlowEdgeView({
               key={`${id}-waypoint-${index}`}
               className="flow-waypoint nodrag nopan"
               style={{ transform: `translate(${point.x}px, ${point.y}px)` }}
+              title="Drag to move this bend"
               onPointerDown={(event) => onHandlePointerDown(event, index)}
             />
           ))}
@@ -400,7 +408,6 @@ export function FlowEdgeView({
               draggable={false}
               style={{ transform: `translate(${origin.x}px, ${origin.y}px)` }}
               title="Drag along the stamp edge"
-              role="button"
               aria-label="Move source endpoint"
               onMouseDown={(event) => {
                 event.stopPropagation();
@@ -413,7 +420,6 @@ export function FlowEdgeView({
               draggable={false}
               style={{ transform: `translate(${dest.x}px, ${dest.y}px)` }}
               title="Drag along the stamp edge"
-              role="button"
               aria-label="Move target endpoint"
               onMouseDown={(event) => {
                 event.stopPropagation();

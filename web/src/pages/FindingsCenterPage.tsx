@@ -5,7 +5,7 @@ import type { AuthUser } from "../api";
 import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { prettyStatus } from "../lib/copy";
+import { formatDate, prettyStatus, statusChipClass } from "../lib/copy";
 import { candidateReviewHref, controlWorkspaceHref, findingWorkspaceHref, remediationWorkspaceHref } from "../lib/inbox";
 import { useUi } from "../store";
 
@@ -33,7 +33,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Finding updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const visibleFindings = useMemo(() => {
@@ -65,14 +65,13 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
         </div>
 
         <section id="candidates">
-        <h2 className="display" style={{ fontSize: 22 }}>
+        <h2 className="display panel-title">
           Candidates
         </h2>
         <p className="kicker">Pending rule hits waiting for a human decision on the model.</p>
-        <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
+        <div className="row toolbar">
           <input
-            className="search"
-            style={{ maxWidth: 280 }}
+            className="search filter-input"
             value={assigneeFilter}
             onChange={(e) => setAssigneeFilter(e.target.value)}
             placeholder="Assignee"
@@ -85,26 +84,32 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             onRetry={() => void candidates.refetch()}
           />
         )}
-        {candidates.isLoading && <div className="busy">Loading candidates…</div>}
-        {!candidates.isLoading && !candidates.isError && (
+        {!candidates.isError && (
           <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Title</th>
-                  <th>Severity</th>
-                  <th>Rule</th>
-                  <th>Assignee</th>
-                  <th>Project</th>
-                  <th>Model</th>
-                  <th>Updated</th>
-                  <th />
+                  <th scope="col">Title</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Rule</th>
+                  <th scope="col">Assignee</th>
+                  <th scope="col">Project</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Updated</th>
+                  <th scope="col" />
                 </tr>
               </thead>
               <tbody>
+                {candidates.isLoading && (
+                  <tr>
+                    <td colSpan={8} className="empty-row">
+                      <span className="busy" role="status" aria-busy="true">Loading…</span>
+                    </td>
+                  </tr>
+                )}
                 {(candidates.data ?? []).length === 0 ? (
                   <tr>
-                    <td colSpan={8} className="muted">
+                    <td colSpan={8} className="empty-row">
                       No candidates waiting for review.
                     </td>
                   </tr>
@@ -115,7 +120,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                       <tr key={String(row.id)}>
                         <td>{String(row.title)}</td>
                         <td>
-                          <span className="chip">{prettyStatus(String(row.severity))}</span>
+                          <span className={statusChipClass(row.severity)}>{prettyStatus(String(row.severity))}</span>
                         </td>
                         <td className="mono">{String(row.rule_id)}</td>
                         <td>{String(row.assignee ?? "—")}</td>
@@ -125,8 +130,8 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                             {String(row.model_name)}
                           </Link>
                         </td>
-                        <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
-                        <td>
+                        <td className="mono">{formatDate(row.updated_at)}</td>
+                        <td className="table-actions">
                           <Link className="btn" to={href}>
                             Open
                           </Link>
@@ -142,7 +147,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
         </section>
 
         <section id="controls">
-          <h2 className="display" style={{ fontSize: 22 }}>
+          <h2 className="display panel-title">
             Controls
           </h2>
           <p className="kicker">Implementations that are not yet verified or marked not applicable.</p>
@@ -152,25 +157,31 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
               onRetry={() => void controls.refetch()}
             />
           )}
-          {controls.isLoading && <div className="busy">Loading controls…</div>}
-          {!controls.isLoading && !controls.isError && (
+          {!controls.isError && (
             <div className="table-wrap">
               <table className="table">
                 <thead>
                   <tr>
-                    <th>Control</th>
-                    <th>Status</th>
-                    <th>Owner</th>
-                    <th>Project</th>
-                    <th>Model</th>
-                    <th>Updated</th>
-                    <th />
+                    <th scope="col">Control</th>
+                    <th scope="col">Status</th>
+                    <th scope="col">Owner</th>
+                    <th scope="col">Project</th>
+                    <th scope="col">Model</th>
+                    <th scope="col">Updated</th>
+                    <th scope="col" />
                   </tr>
                 </thead>
                 <tbody>
-                  {(controls.data ?? []).length === 0 ? (
+                  {controls.isLoading && (
+                  <tr>
+                    <td colSpan={7} className="empty-row">
+                      <span className="busy" role="status" aria-busy="true">Loading…</span>
+                    </td>
+                  </tr>
+                )}
+                {(controls.data ?? []).length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="muted">
+                      <td colSpan={7} className="empty-row">
                         No controls waiting for verification.
                       </td>
                     </tr>
@@ -181,7 +192,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                         <tr key={String(row.id)}>
                           <td className="mono">{String(row.control_id)}</td>
                           <td>
-                            <span className="chip">{prettyStatus(String(row.status))}</span>
+                            <span className={statusChipClass(row.status)}>{prettyStatus(String(row.status))}</span>
                           </td>
                           <td>{String(row.owner ?? "—")}</td>
                           <td>{String(row.project_name)}</td>
@@ -190,8 +201,8 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                               {String(row.model_name)}
                             </Link>
                           </td>
-                          <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
-                          <td>
+                          <td className="mono">{formatDate(row.updated_at)}</td>
+                          <td className="table-actions">
                             <Link className="btn" to={href}>
                               Open
                             </Link>
@@ -206,8 +217,12 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
           )}
         </section>
 
-        <div className="row" style={{ marginBottom: 12, flexWrap: "wrap" }}>
+        <section id="findings">
+        <h2 className="display panel-title">Findings</h2>
+        <p className="kicker">Accepted threats and imported SARIF results, newest first.</p>
+        <div className="row toolbar">
           <select
+            className="status-select"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
             aria-label="Finding status filter"
@@ -220,8 +235,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             <option value="all">All statuses</option>
           </select>
           <input
-            className="search"
-            style={{ maxWidth: 280 }}
+            className="search filter-input"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Filter findings"
@@ -235,27 +249,33 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             onRetry={() => void findings.refetch()}
           />
         )}
-        {findings.isLoading && <div className="busy">Loading findings…</div>}
-        {!findings.isLoading && !findings.isError && (
-          <div className="table-wrap" id="findings">
+        {!findings.isError && (
+          <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Finding</th>
-                  <th>Severity</th>
-                  <th>Status</th>
-                  <th>Source</th>
-                  <th>Project</th>
-                  <th>Model</th>
-                  <th>Remediation</th>
-                  <th>Updated</th>
-                  <th />
+                  <th scope="col">Finding</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Source</th>
+                  <th scope="col">Project</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Remediation</th>
+                  <th scope="col">Updated</th>
+                  <th scope="col" />
                 </tr>
               </thead>
               <tbody>
+                {findings.isLoading && (
+                  <tr>
+                    <td colSpan={9} className="empty-row">
+                      <span className="busy" role="status" aria-busy="true">Loading…</span>
+                    </td>
+                  </tr>
+                )}
                 {visibleFindings.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="muted">
+                    <td colSpan={9} className="empty-row">
                       No findings match this filter.
                     </td>
                   </tr>
@@ -266,10 +286,11 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                     <tr key={String(row.id)}>
                       <td>{String(row.title)}</td>
                       <td>
-                        <span className="chip">{prettyStatus(String(row.severity))}</span>
+                        <span className={statusChipClass(row.severity)}>{prettyStatus(String(row.severity))}</span>
                       </td>
                       <td>
                         <select
+                          className="status-select"
                           value={String(row.status)}
                           aria-label={`Status for ${String(row.title)}`}
                           disabled={patchFinding.isPending}
@@ -277,11 +298,11 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                             patchFinding.mutate({ id: String(row.id), status: e.target.value })
                           }
                         >
-                          <option value="open">open</option>
-                          <option value="in_progress">in_progress</option>
-                          <option value="resolved">resolved</option>
-                          <option value="accepted_risk">accepted_risk</option>
-                          <option value="closed">closed</option>
+                          <option value="open">Open</option>
+                          <option value="in_progress">In progress</option>
+                          <option value="resolved">Resolved</option>
+                          <option value="accepted_risk">Accepted risk</option>
+                          <option value="closed">Closed</option>
                         </select>
                       </td>
                       <td>{prettyStatus(String(row.source ?? ""))}</td>
@@ -292,8 +313,8 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                         </Link>
                       </td>
                       <td>{Number(row.open_remediation) || 0} open</td>
-                      <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
-                      <td>
+                      <td className="mono">{formatDate(row.updated_at)}</td>
+                      <td className="table-actions">
                         <Link className="btn" to={href}>
                           Open
                         </Link>
@@ -306,10 +327,10 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             </table>
           </div>
         )}
+        </section>
 
-        <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
-          Open remediation
-        </h2>
+        <section id="remediation">
+        <h2 className="display panel-title">Open remediation</h2>
         <p className="kicker">Tasks still marked open across all models.</p>
         {remediation.isError && (
           <QueryError
@@ -317,25 +338,31 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             onRetry={() => void remediation.refetch()}
           />
         )}
-        {remediation.isLoading && <div className="busy">Loading remediation…</div>}
-        {!remediation.isLoading && !remediation.isError && (
-          <div className="table-wrap" id="remediation">
+        {!remediation.isError && (
+          <div className="table-wrap">
             <table className="table">
               <thead>
                 <tr>
-                  <th>Task</th>
-                  <th>Finding</th>
-                  <th>Project</th>
-                  <th>Model</th>
-                  <th>Due</th>
-                  <th>Updated</th>
-                  <th />
+                  <th scope="col">Task</th>
+                  <th scope="col">Finding</th>
+                  <th scope="col">Project</th>
+                  <th scope="col">Model</th>
+                  <th scope="col">Due</th>
+                  <th scope="col">Updated</th>
+                  <th scope="col" />
                 </tr>
               </thead>
               <tbody>
+                {remediation.isLoading && (
+                  <tr>
+                    <td colSpan={7} className="empty-row">
+                      <span className="busy" role="status" aria-busy="true">Loading…</span>
+                    </td>
+                  </tr>
+                )}
                 {openRemediation.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="muted">
+                    <td colSpan={7} className="empty-row">
                       No open remediation tasks.
                     </td>
                   </tr>
@@ -352,9 +379,9 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
                           {String(row.model_name)}
                         </Link>
                       </td>
-                      <td className="mono">{String(row.due_at ?? "—").slice(0, 10)}</td>
-                      <td className="mono">{String(row.updated_at ?? "").slice(0, 19)}</td>
-                      <td>
+                      <td className="mono">{formatDate(row.due_at)}</td>
+                      <td className="mono">{formatDate(row.updated_at)}</td>
+                      <td className="table-actions">
                         <Link className="btn" to={href}>
                           Open
                         </Link>
@@ -367,6 +394,7 @@ export default function FindingsCenterPage({ user }: { user: AuthUser }) {
             </table>
           </div>
         )}
+        </section>
       </div>
     </Shell>
   );

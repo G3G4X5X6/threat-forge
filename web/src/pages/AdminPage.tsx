@@ -4,7 +4,7 @@ import type { AuthUser } from "../api";
 import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { prettyStatus } from "../lib/copy";
+import { formatDate, prettyStatus } from "../lib/copy";
 import { useRecordSnapshot } from "../lib/record-snapshot";
 import { useUi } from "../store";
 
@@ -46,11 +46,11 @@ function OrganizationPanel() {
       toast(`Organization renamed to ${String(org.name)}`);
       setName("");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Organization
       </h2>
       <form
@@ -61,8 +61,7 @@ function OrganizationPanel() {
         }}
       >
         <input
-          className="search"
-          style={{ width: 280 }}
+          className="search field-xl"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="New organization name"
@@ -70,7 +69,7 @@ function OrganizationPanel() {
           required
         />
         <button className="btn btn-primary" type="submit" disabled={rename.isPending || !name.trim()}>
-          Rename
+          {rename.isPending ? "Renaming…" : "Rename"}
         </button>
       </form>
     </section>
@@ -92,11 +91,11 @@ function UsersPanel() {
       void qc.invalidateQueries({ queryKey: ["users"] });
       toast("User invited");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Users
       </h2>
       {users.isError && (
@@ -109,9 +108,9 @@ function UsersPanel() {
           invite.mutate();
         }}
       >
-        <input className="search" style={{ width: 200 }} value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Invite email" />
-        <input className="search" style={{ width: 140 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Display name" />
-        <input className="search" style={{ width: 140 }} type="password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Temporary password" />
+        <input className="search field-md" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Invite email" />
+        <input className="search field-sm" value={name} onChange={(e) => setName(e.target.value)} aria-label="Display name" />
+        <input className="search field-sm" type="password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Temporary password" />
         <select value={role} onChange={(e) => setRole(e.target.value)} aria-label="Role">
           <option value="member">member</option>
           <option value="viewer">viewer</option>
@@ -119,19 +118,35 @@ function UsersPanel() {
           <option value="admin">admin</option>
         </select>
         <button className="btn btn-primary" type="submit" disabled={invite.isPending}>
-          Invite user
+          {invite.isPending ? "Inviting…" : "Invite user"}
         </button>
       </form>
+      {users.isError && (
+        <QueryError message={(users.error as Error).message} onRetry={() => void users.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Email</th>
-            <th>Name</th>
-            <th>Role</th>
-            <th>Status</th>
+            <th scope="col">Email</th>
+            <th scope="col">Name</th>
+            <th scope="col">Role</th>
+            <th scope="col">Status</th>
           </tr>
         </thead>
         <tbody>
+          {users.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading users…</span>
+              </td>
+            </tr>
+          )}
+          {!users.isLoading && (users.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-row">No users yet.</td>
+            </tr>
+          )}
           {(users.data ?? []).map((u) => (
             <tr key={String(u.id)}>
               <td>{String(u.email)}</td>
@@ -142,6 +157,7 @@ function UsersPanel() {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -158,11 +174,11 @@ function TeamsPanel() {
       void qc.invalidateQueries({ queryKey: ["teams"] });
       toast("Team created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Teams
       </h2>
       <p className="kicker">
@@ -176,19 +192,38 @@ function TeamsPanel() {
           create.mutate();
         }}
       >
-        <input className="search" style={{ width: 200 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Team name" />
+        <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Team name" />
         <button className="btn" type="submit" disabled={create.isPending}>
-          Create team
+          {create.isPending ? "Creating…" : "Create team"}
         </button>
       </form>
+      {teams.isError && (
+        <QueryError message={(teams.error as Error).message} onRetry={() => void teams.refetch()} />
+      )}
+      {users.isError && (
+        <QueryError message={(users.error as Error).message} onRetry={() => void users.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Team</th>
-            <th>Members</th>
+            <th scope="col">Team</th>
+            <th scope="col">Members</th>
           </tr>
         </thead>
         <tbody>
+          {teams.isLoading && (
+            <tr>
+              <td colSpan={2} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading teams…</span>
+              </td>
+            </tr>
+          )}
+          {!teams.isLoading && (teams.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={2} className="empty-row">No teams yet.</td>
+            </tr>
+          )}
           {(teams.data ?? []).map((t) => (
             <TeamRow
               key={String(t.id)}
@@ -199,6 +234,7 @@ function TeamsPanel() {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -227,7 +263,7 @@ function TeamRow({
       refresh();
       toast("Member added");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (userId: string) => client.removeTeamMember(teamId, userId),
@@ -235,7 +271,7 @@ function TeamRow({
       refresh();
       toast("Member removed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const rows = members.data ?? [];
   const memberIds = new Set(rows.map((row) => String(row.user_id)));
@@ -248,23 +284,23 @@ function TeamRow({
         {members.isLoading && <span className="kicker">Loading…</span>}
         {!members.isLoading && rows.length === 0 && <span className="kicker">No members</span>}
         {rows.map((row) => (
-          <div className="row" key={String(row.user_id)} style={{ gap: 6 }}>
+          <div className="row-sm" key={String(row.user_id)}>
             <span>
               {String(row.display_name ?? row.email)}{" "}
               <span className="kicker">{String(row.email ?? "")}</span>
             </span>
             <button
-              className="btn"
+              className="btn btn-danger"
               type="button"
               disabled={remove.isPending}
               onClick={() => remove.mutate(String(row.user_id))}
               aria-label={`Remove ${String(row.email ?? row.user_id)} from ${teamName}`}
             >
-              Remove
+              {remove.isPending ? "Removing…" : "Remove"}
             </button>
           </div>
         ))}
-        <div className="row" style={{ gap: 6, marginTop: 6 }}>
+        <div className="row-sm row-tight">
           <select
             value={pick}
             onChange={(e) => setPick(e.target.value)}
@@ -283,7 +319,7 @@ function TeamRow({
             disabled={!pick || add.isPending}
             onClick={() => add.mutate(pick)}
           >
-            Add member
+            {add.isPending ? "Adding…" : "Add member"}
           </button>
         </div>
       </td>
@@ -304,7 +340,7 @@ function TokensPanel() {
       void qc.invalidateQueries({ queryKey: ["tokens"] });
       toast("Token created — copy it now");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const revoke = useMutation({
     mutationFn: (id: string) => client.revokeToken(id),
@@ -312,11 +348,11 @@ function TokensPanel() {
       void qc.invalidateQueries({ queryKey: ["tokens"] });
       toast("Token revoked");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         API tokens
       </h2>
       <form
@@ -326,40 +362,65 @@ function TokensPanel() {
           create.mutate();
         }}
       >
-        <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Token name" />
+        <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Token name" />
         <button className="btn btn-primary" type="submit" disabled={create.isPending}>
-          Create token
+          {create.isPending ? "Creating…" : "Create token"}
         </button>
       </form>
       {revealed && (
-        <p className="mono" style={{ wordBreak: "break-all" }}>
+        <p className="pre mono">
           {revealed}
         </p>
       )}
+      {tokens.isError && (
+        <QueryError message={(tokens.error as Error).message} onRetry={() => void tokens.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Created</th>
-            <th>Last used</th>
-            <th></th>
+            <th scope="col">Name</th>
+            <th scope="col">Created</th>
+            <th scope="col">Last used</th>
+            <th scope="col"></th>
           </tr>
         </thead>
         <tbody>
+          {tokens.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading API tokens…</span>
+              </td>
+            </tr>
+          )}
+          {!tokens.isLoading && (tokens.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-row">No API tokens yet.</td>
+            </tr>
+          )}
           {(tokens.data ?? []).map((t) => (
             <tr key={String(t.id)}>
               <td>{String(t.name)}</td>
               <td className="mono">{String(t.created_at)}</td>
               <td className="mono">{String(t.last_used_at ?? "never")}</td>
               <td>
-                <button className="btn btn-danger" onClick={() => revoke.mutate(String(t.id))}>
-                  Revoke
+                <button
+                  className="btn btn-danger"
+                  type="button"
+                  disabled={revoke.isPending}
+                  onClick={() => {
+                    if (!window.confirm("Revoke this API token? Requests using it will start failing.")) return;
+                    revoke.mutate(String(t.id));
+                  }}
+                >
+                  {revoke.isPending ? "Revoking…" : "Revoke"}
                 </button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -380,11 +441,11 @@ function RolesPanel() {
       void qc.invalidateQueries({ queryKey: ["roles"] });
       toast("Custom role created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Roles
       </h2>
       <form
@@ -394,19 +455,35 @@ function RolesPanel() {
           create.mutate();
         }}
       >
-        <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Role name" />
+        <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Role name" />
         <button className="btn" type="submit" disabled={create.isPending}>
-          Create custom role
+          {create.isPending ? "Creating…" : "Create custom role"}
         </button>
       </form>
+      {roles.isError && (
+        <QueryError message={(roles.error as Error).message} onRetry={() => void roles.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Scope</th>
+            <th scope="col">Name</th>
+            <th scope="col">Scope</th>
           </tr>
         </thead>
         <tbody>
+          {roles.isLoading && (
+            <tr>
+              <td colSpan={2} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading roles…</span>
+              </td>
+            </tr>
+          )}
+          {!roles.isLoading && (roles.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={2} className="empty-row">No custom roles yet.</td>
+            </tr>
+          )}
           {(roles.data ?? []).map((r) => (
             <tr key={String(r.id)}>
               <td>{String(r.name)}</td>
@@ -415,6 +492,7 @@ function RolesPanel() {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -436,7 +514,7 @@ function RiskModelsPanel() {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
       toast(asDefault ? "3×3 model added and set as default" : "Risk model added");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const setDefault = useMutation({
     mutationFn: (id: string) => client.setDefaultRiskModel(id),
@@ -444,20 +522,20 @@ function RiskModelsPanel() {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
       toast("Default risk model updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Risk models
       </h2>
       <p className="kicker">
         Organization default drives accept scoring, risk override, and analysis run version labels. Global 5×5
         remains the fallback when no org default is set.
       </p>
-      <div className="row" style={{ gap: 10 }}>
-        <button className="btn" onClick={() => create.mutate()} disabled={create.isPending}>
-          Add 3×3 model
+      <div className="row">
+        <button className="btn btn-primary" onClick={() => create.mutate()} disabled={create.isPending}>
+          {create.isPending ? "Adding…" : "Add 3×3 model"}
         </button>
         <label className="check">
           <input
@@ -468,16 +546,32 @@ function RiskModelsPanel() {
           Set as organization default on create
         </label>
       </div>
+      {models.isError && (
+        <QueryError message={(models.error as Error).message} onRetry={() => void models.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Version</th>
-            <th>Default</th>
-            <th />
+            <th scope="col">Name</th>
+            <th scope="col">Version</th>
+            <th scope="col">Default</th>
+            <th scope="col" />
           </tr>
         </thead>
         <tbody>
+          {models.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading risk models…</span>
+              </td>
+            </tr>
+          )}
+          {!models.isLoading && (models.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-row">No risk models yet.</td>
+            </tr>
+          )}
           {(models.data ?? []).map((m) => (
             <tr key={String(m.id)}>
               <td>{String(m.name)}</td>
@@ -491,7 +585,7 @@ function RiskModelsPanel() {
                     disabled={setDefault.isPending}
                     onClick={() => setDefault.mutate(String(m.id))}
                   >
-                    Set default
+                    {setDefault.isPending ? "Setting…" : "Set default"}
                   </button>
                 ) : null}
               </td>
@@ -499,6 +593,7 @@ function RiskModelsPanel() {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -517,17 +612,16 @@ function CatalogPanel() {
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Rule packs
       </h2>
       <p className="kicker">
         Published pack versions available to Analyze. Packs are immutable once published; editing stays out of
         v1 scope.
       </p>
-      <div className="row" style={{ marginBottom: 10 }}>
+      <div className="row toolbar">
         <input
-          className="search"
-          style={{ maxWidth: 260 }}
+          className="search filter-input"
           value={packFilter}
           onChange={(e) => setPackFilter(e.target.value)}
           placeholder="Filter rule packs"
@@ -537,13 +631,14 @@ function CatalogPanel() {
       {packs.isError && (
         <QueryError message={(packs.error as Error).message} onRetry={() => void packs.refetch()} />
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Pack</th>
-            <th>ID</th>
-            <th>Version</th>
-            <th>Status</th>
+            <th scope="col">Pack</th>
+            <th scope="col">ID</th>
+            <th scope="col">Version</th>
+            <th scope="col">Status</th>
           </tr>
         </thead>
         <tbody>
@@ -567,8 +662,9 @@ function CatalogPanel() {
           )}
         </tbody>
       </table>
+      </div>
 
-      <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+      <h2 className="display panel-title-sub">
         Control packs
       </h2>
       <p className="kicker">Immutable published control pack versions seeded for the control catalog.</p>
@@ -578,13 +674,14 @@ function CatalogPanel() {
           onRetry={() => void controlPacks.refetch()}
         />
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Pack</th>
-            <th>ID</th>
-            <th>Version</th>
-            <th>Status</th>
+            <th scope="col">Pack</th>
+            <th scope="col">ID</th>
+            <th scope="col">Version</th>
+            <th scope="col">Status</th>
           </tr>
         </thead>
         <tbody>
@@ -608,18 +705,23 @@ function CatalogPanel() {
           )}
         </tbody>
       </table>
+      </div>
 
-      <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+      <h2 className="display panel-title-sub">
         Plugins
       </h2>
       <p className="kicker">
         Built-in plus optional manifests under the data-dir plugins folder. Denied capabilities are stripped.
       </p>
+      {plugins.isError && (
+        <QueryError message={(plugins.error as Error).message} onRetry={() => void plugins.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Plugin</th>
-            <th>Capabilities</th>
+            <th scope="col">Plugin</th>
+            <th scope="col">Capabilities</th>
           </tr>
         </thead>
         <tbody>
@@ -645,6 +747,7 @@ function CatalogPanel() {
           )}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -697,7 +800,7 @@ evidence:
       void qc.invalidateQueries({ queryKey: ["rule-versions"] });
       toast("Draft rule version created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const publish = useMutation({
     mutationFn: (id: string) => client.publishRuleVersion(id),
@@ -705,7 +808,7 @@ evidence:
       void qc.invalidateQueries({ queryKey: ["rule-versions"] });
       toast("Rule version published");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const simulate = useMutation({
     mutationFn: () => client.simulateRule({ model_id: modelId, yaml_text: yaml }),
@@ -717,11 +820,11 @@ evidence:
           : `Simulate complete — ${data.hit_count} hit(s), read-only`,
       );
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Rule versions
       </h2>
       <p className="kicker">
@@ -729,30 +832,28 @@ evidence:
         rules are merged into Analyze. Simulate runs the draft against a model without writing candidates.
       </p>
       <form
-        className="stack"
-        style={{ gap: 8, marginBottom: 14 }}
+        className="stack toolbar"
         onSubmit={(e) => {
           e.preventDefault();
           create.mutate();
         }}
       >
         <div className="row">
-          <input className="search" style={{ width: 100 }} value={packId} onChange={(e) => setPackId(e.target.value)} aria-label="Pack id" placeholder="pack_id" />
-          <input className="search" style={{ width: 160 }} value={ruleId} onChange={(e) => setRuleId(e.target.value)} aria-label="Rule id" placeholder="rule_id" />
-          <input className="search" style={{ width: 90 }} value={version} onChange={(e) => setVersion(e.target.value)} aria-label="Version" placeholder="version" />
-          <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Rule name" placeholder="name" />
+          <input className="search field-xs" value={packId} onChange={(e) => setPackId(e.target.value)} aria-label="Pack id" placeholder="pack_id" />
+          <input className="search field-sm" value={ruleId} onChange={(e) => setRuleId(e.target.value)} aria-label="Rule id" placeholder="rule_id" />
+          <input className="search field-xs" value={version} onChange={(e) => setVersion(e.target.value)} aria-label="Version" placeholder="version" />
+          <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Rule name" placeholder="name" />
           <button className="btn btn-primary" type="submit" disabled={create.isPending}>
-            Save draft
+            {create.isPending ? "Saving…" : "Save draft"}
           </button>
         </div>
         <textarea
-          className="search"
-          style={{ width: "100%", minHeight: 140, fontFamily: "var(--mono, monospace)" }}
+          className="mono rule-editor"
           value={yaml}
           onChange={(e) => setYaml(e.target.value)}
           aria-label="Rule YAML"
         />
-        <div className="row" style={{ flexWrap: "wrap" }}>
+        <div className="row">
           <select
             aria-label="Simulate project"
             value={projectId}
@@ -796,18 +897,19 @@ evidence:
         </div>
       </form>
       {simHits && (
-        <div className="stack" style={{ gap: 8, marginBottom: 14 }}>
-          <p className="kicker" style={{ margin: 0 }}>
+        <div className="stack toolbar">
+          <p className="kicker">
             Simulate results — read-only, not written to Review ({simHits.length} hit
             {simHits.length === 1 ? "" : "s"})
           </p>
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Rule</th>
-                <th>Title</th>
-                <th>Severity</th>
-                <th>Affected</th>
+                <th scope="col">Rule</th>
+                <th scope="col">Title</th>
+                <th scope="col">Severity</th>
+                <th scope="col">Affected</th>
               </tr>
             </thead>
             <tbody>
@@ -823,7 +925,7 @@ evidence:
                     <td className="mono">{String(hit.rule_id)}</td>
                     <td>{String(hit.title)}</td>
                     <td>{String(hit.severity)}</td>
-                    <td className="mono" style={{ fontSize: 12 }}>
+                    <td className="mono">
                       {Array.isArray(hit.affected_element_ids)
                         ? hit.affected_element_ids.map(String).join(", ")
                         : "—"}
@@ -833,6 +935,7 @@ evidence:
               )}
             </tbody>
           </table>
+          </div>
         </div>
       )}
       {versions.isError && (
@@ -841,14 +944,15 @@ evidence:
           onRetry={() => void versions.refetch()}
         />
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Rule</th>
-            <th>Pack</th>
-            <th>Version</th>
-            <th>Status</th>
-            <th />
+            <th scope="col">Rule</th>
+            <th scope="col">Pack</th>
+            <th scope="col">Version</th>
+            <th scope="col">Status</th>
+            <th scope="col" />
           </tr>
         </thead>
         <tbody>
@@ -877,7 +981,7 @@ evidence:
                       disabled={publish.isPending}
                       onClick={() => publish.mutate(String(row.id))}
                     >
-                      Publish
+                      {publish.isPending ? "Publishing…" : "Publish"}
                     </button>
                   ) : null}
                 </td>
@@ -886,6 +990,7 @@ evidence:
           )}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -910,11 +1015,11 @@ function LibrariesPanel() {
       void qc.invalidateQueries({ queryKey: ["libraries"] });
       toast("Library item created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Threat libraries
       </h2>
         <p className="kicker">Global items are seeded; organization items can be added here. Project-scoped items are created from a Workspace Libraries tab.</p>
@@ -925,8 +1030,8 @@ function LibrariesPanel() {
           create.mutate();
         }}
       >
-        <input className="search" style={{ width: 160 }} value={libraryId} onChange={(e) => setLibraryId(e.target.value)} aria-label="Library id" />
-        <input className="search" style={{ width: 180 }} value={name} onChange={(e) => setName(e.target.value)} aria-label="Library name" />
+        <input className="search field-sm" value={libraryId} onChange={(e) => setLibraryId(e.target.value)} aria-label="Library id" />
+        <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Library name" />
         <select value={severity} onChange={(e) => setSeverity(e.target.value)} aria-label="Severity">
           <option value="low">low</option>
           <option value="medium">medium</option>
@@ -934,19 +1039,35 @@ function LibrariesPanel() {
           <option value="critical">critical</option>
         </select>
         <button className="btn btn-primary" type="submit" disabled={create.isPending}>
-          Add org library item
+          {create.isPending ? "Adding…" : "Add org library item"}
         </button>
       </form>
+      {libraries.isError && (
+        <QueryError message={(libraries.error as Error).message} onRetry={() => void libraries.refetch()} />
+      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>ID</th>
-            <th>Scope</th>
-            <th>Severity</th>
+            <th scope="col">Name</th>
+            <th scope="col">ID</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Severity</th>
           </tr>
         </thead>
         <tbody>
+          {libraries.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading libraries…</span>
+              </td>
+            </tr>
+          )}
+          {!libraries.isLoading && (libraries.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-row">No library items yet.</td>
+            </tr>
+          )}
           {(libraries.data ?? []).map((row) => (
             <tr key={String(row.id ?? row.library_id)}>
               <td>{String(row.name)}</td>
@@ -957,6 +1078,7 @@ function LibrariesPanel() {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -976,7 +1098,7 @@ function TaxonomyPanel() {
       setName("");
       toast("Custom taxonomy item created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const rows = (taxonomy.data ?? []).filter((item) => {
     if (!scheme) return true;
@@ -987,7 +1109,7 @@ function TaxonomyPanel() {
   ).sort();
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Taxonomy catalog
       </h2>
       <p className="kicker">
@@ -995,16 +1117,14 @@ function TaxonomyPanel() {
         mappings. Replace the Enterprise ATT&CK catalog from the ATT&amp;CK catalog card.
       </p>
       <form
-        className="row"
-        style={{ marginBottom: 10 }}
+        className="row toolbar"
         onSubmit={(e) => {
           e.preventDefault();
           create.mutate();
         }}
       >
         <input
-          className="search"
-          style={{ width: 160 }}
+          className="search field-sm"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder="custom-key"
@@ -1012,8 +1132,7 @@ function TaxonomyPanel() {
           required
         />
         <input
-          className="search"
-          style={{ width: 220 }}
+          className="search field-lg"
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="Display name"
@@ -1021,10 +1140,10 @@ function TaxonomyPanel() {
           required
         />
         <button className="btn btn-primary" type="submit" disabled={create.isPending}>
-          Add Custom
+          {create.isPending ? "Adding…" : "Add Custom"}
         </button>
       </form>
-      <div className="row" style={{ marginBottom: 10 }}>
+      <div className="row toolbar">
         <select
           aria-label="Filter taxonomy scheme"
           value={scheme}
@@ -1044,12 +1163,13 @@ function TaxonomyPanel() {
           onRetry={() => void taxonomy.refetch()}
         />
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Scheme</th>
-            <th>Key</th>
-            <th>Name</th>
+            <th scope="col">Scheme</th>
+            <th scope="col">Key</th>
+            <th scope="col">Name</th>
           </tr>
         </thead>
         <tbody>
@@ -1070,6 +1190,7 @@ function TaxonomyPanel() {
           )}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }
@@ -1107,7 +1228,7 @@ function ReportTemplatesPanel() {
       void qc.invalidateQueries({ queryKey: ["report-templates"] });
       toast("Report template saved");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const reset = useMutation({
     mutationFn: () => client.deleteReportTemplate(kind, format),
@@ -1115,12 +1236,12 @@ function ReportTemplatesPanel() {
       void qc.invalidateQueries({ queryKey: ["report-templates"] });
       toast("Reverted to built-in template");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Report templates
       </h2>
       <p className="kicker">
@@ -1133,7 +1254,7 @@ function ReportTemplatesPanel() {
           onRetry={() => void templates.refetch()}
         />
       )}
-      <div className="row" style={{ marginBottom: 10 }}>
+      <div className="row toolbar">
         <select aria-label="Report template kind" value={kind} onChange={(e) => setKind(e.target.value)}>
           <option value="technical">technical</option>
           <option value="executive">executive</option>
@@ -1159,7 +1280,6 @@ function ReportTemplatesPanel() {
           value={body}
           onChange={(e) => setBody(e.target.value)}
           className="mono"
-          style={{ width: "100%", fontSize: 12 }}
         />
       </label>
       <div className="row">
@@ -1167,12 +1287,15 @@ function ReportTemplatesPanel() {
           Save override
         </button>
         <button
-          className="btn"
+          className="btn btn-danger"
           type="button"
           disabled={reset.isPending || selected?.source !== "organization"}
-          onClick={() => reset.mutate()}
+          onClick={() => {
+            if (!window.confirm("Discard the organization override and revert to the built-in template?")) return;
+            reset.mutate();
+          }}
         >
-          Revert to built-in
+          {reset.isPending ? "Reverting…" : "Revert to built-in"}
         </button>
       </div>
     </section>
@@ -1190,11 +1313,11 @@ function AttackCatalogPanel() {
       void qc.invalidateQueries({ queryKey: ["taxonomy"] });
       toast(`ATT&CK ${meta.spec_version} imported (${meta.technique_count} techniques)`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <section className="admin-block" id="attack-catalog">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         ATT&amp;CK catalog
       </h2>
       <p className="kicker">
@@ -1209,24 +1332,31 @@ function AttackCatalogPanel() {
           {catalog.data.technique_count} techniques · source {catalog.data.source}
         </p>
       )}
-      <input
-        type="file"
-        accept=".json,application/json"
-        aria-label="ATT&CK STIX bundle"
-        disabled={upload.isPending}
-        onChange={(event) => {
-          const file = event.target.files?.[0];
-          event.target.value = "";
-          if (!file) return;
-          void file.text().then((text) => {
-            try {
-              upload.mutate(JSON.parse(text));
-            } catch {
-              toast("STIX bundle is not valid JSON");
-            }
-          });
-        }}
-      />
+      <label className="field">
+        <span>Replace the ATT&amp;CK catalog from a STIX bundle</span>
+        <input
+          type="file"
+          accept=".json,application/json"
+          disabled={upload.isPending}
+          onChange={(event) => {
+            const file = event.target.files?.[0];
+            event.target.value = "";
+            if (!file) return;
+            void file.text().then((text) => {
+              try {
+                upload.mutate(JSON.parse(text));
+              } catch {
+                toast("STIX bundle is not valid JSON");
+              }
+            });
+          }}
+        />
+      </label>
+      {upload.isPending && (
+        <p className="busy" role="status" aria-busy="true">
+          Replacing the ATT&amp;CK catalog…
+        </p>
+      )}
     </section>
   );
 }
@@ -1263,7 +1393,7 @@ function RetentionPanel() {
       void qc.invalidateQueries({ queryKey: ["retention-policy"] });
       toast("Retention policy saved");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const purge = useMutation({
     mutationFn: () => client.purgeRetention(),
@@ -1272,12 +1402,12 @@ function RetentionPanel() {
         `Purged audit=${result.deleted_audit_events} reports=${result.deleted_reports} jobs=${result.deleted_jobs} runs=${result.deleted_analysis_runs}`,
       );
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   return (
     <section className="admin-block">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Retention policy
       </h2>
       <p className="kicker">
@@ -1287,24 +1417,43 @@ function RetentionPanel() {
       {policy.isError && (
         <QueryError message={(policy.error as Error).message} onRetry={() => void policy.refetch()} />
       )}
-      <div className="row" style={{ flexWrap: "wrap", gap: 10 }}>
+      <div className="row row-loose">
         <label className="field">
           <span>Routine audit days</span>
-          <input className="search" style={{ width: 100 }} value={auditDays} onChange={(e) => setAuditDays(e.target.value)} />
+          <input
+            className="search field-xs"
+            type="number"
+            min={1}
+            value={auditDays}
+            onChange={(e) => setAuditDays(e.target.value)}
+          />
         </label>
         <label className="field">
           <span>Reports days</span>
-          <input className="search" style={{ width: 100 }} value={reportDays} onChange={(e) => setReportDays(e.target.value)} />
+          <input
+            className="search field-xs"
+            type="number"
+            min={1}
+            value={reportDays}
+            onChange={(e) => setReportDays(e.target.value)}
+          />
         </label>
         <label className="field">
           <span>Jobs days</span>
-          <input className="search" style={{ width: 100 }} value={jobDays} onChange={(e) => setJobDays(e.target.value)} />
+          <input
+            className="search field-xs"
+            type="number"
+            min={1}
+            value={jobDays}
+            onChange={(e) => setJobDays(e.target.value)}
+          />
         </label>
         <label className="field">
           <span>Analysis runs days</span>
           <input
-            className="search"
-            style={{ width: 100 }}
+            className="search field-xs"
+            type="number"
+            min={1}
             value={analysisDays}
             onChange={(e) => setAnalysisDays(e.target.value)}
           />
@@ -1312,10 +1461,20 @@ function RetentionPanel() {
       </div>
       <div className="row">
         <button className="btn btn-primary" type="button" disabled={save.isPending} onClick={() => save.mutate()}>
-          Save policy
+          {save.isPending ? "Saving…" : "Save policy"}
         </button>
-        <button className="btn" type="button" disabled={purge.isPending} onClick={() => purge.mutate()}>
-          Run purge now
+        <button
+          className="btn btn-danger"
+          type="button"
+          disabled={purge.isPending}
+          onClick={() => {
+            if (!window.confirm("Permanently delete audit events, reports, jobs, and analysis runs past retention?")) {
+              return;
+            }
+            purge.mutate();
+          }}
+        >
+          {purge.isPending ? "Purging…" : "Run purge now"}
         </button>
       </div>
     </section>
@@ -1334,7 +1493,7 @@ function OrgAuditPanel({ user }: { user: AuthUser }) {
   if (!canRead) {
     return (
       <section className="admin-block" id="organization-audit">
-        <h2 className="display" style={{ fontSize: 22 }}>
+        <h2 className="display panel-title">
           Organization audit
         </h2>
         <p className="kicker">Requires `audit.read` to list organization-wide events.</p>
@@ -1343,24 +1502,22 @@ function OrgAuditPanel({ user }: { user: AuthUser }) {
   }
   return (
     <section className="admin-block" id="organization-audit">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Organization audit
       </h2>
       <p className="kicker">
         Tenant-scoped events across models. Exact action and resource type filters match the API.
       </p>
-      <div className="row" style={{ marginBottom: 12, gap: 8 }}>
+      <div className="row toolbar">
         <input
-          className="search"
-          style={{ maxWidth: 280 }}
+          className="search filter-input"
           value={action}
           onChange={(e) => setAction(e.target.value)}
           placeholder="Action"
           aria-label="Org audit action filter"
         />
         <input
-          className="search"
-          style={{ maxWidth: 280 }}
+          className="search filter-input"
           value={resourceType}
           onChange={(e) => setResourceType(e.target.value)}
           placeholder="Resource type"
@@ -1370,22 +1527,31 @@ function OrgAuditPanel({ user }: { user: AuthUser }) {
       {q.isError && (
         <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />
       )}
-      {q.isLoading && <div className="busy">Loading audit events…</div>}
-      {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
-        <div className="empty">No organization audit events match these filters.</div>
-      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Time</th>
-            <th>Action</th>
-            <th>Resource</th>
+            <th scope="col">Time</th>
+            <th scope="col">Action</th>
+            <th scope="col">Resource</th>
           </tr>
         </thead>
         <tbody>
+          {q.isLoading && (
+            <tr>
+              <td colSpan={3} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading audit events…</span>
+              </td>
+            </tr>
+          )}
+          {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={3} className="empty-row">No organization audit events match these filters.</td>
+            </tr>
+          )}
           {(q.data ?? []).map((e) => (
             <tr key={String(e.id)}>
-              <td className="mono">{String(e.created_at)}</td>
+              <td className="mono">{formatDate(e.created_at)}</td>
               <td>{String(e.action)}</td>
               <td>
                 {String(e.resource_type)} {String(e.resource_id ?? "")}
@@ -1394,6 +1560,7 @@ function OrgAuditPanel({ user }: { user: AuthUser }) {
           ))}
         </tbody>
       </table>
+      </div>
     </section>
   );
 }

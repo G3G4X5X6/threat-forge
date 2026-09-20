@@ -5,7 +5,7 @@ import type { AuthUser } from "../api";
 import { client } from "../api";
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
-import { prettyStatus } from "../lib/copy";
+import { formatDate, prettyStatus, statusChipClass } from "../lib/copy";
 import { inboxWorkHint } from "../lib/inbox";
 import { useUi } from "../store";
 
@@ -24,14 +24,6 @@ const KIT_LABELS: Record<string, string> = {
   cloud: "Cloud",
   microservice: "Services",
 };
-
-function formatDate(value: unknown) {
-  const raw = String(value ?? "").trim();
-  if (!raw) return "—";
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return raw.slice(0, 10);
-  return d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" });
-}
 
 function kitLabel(profile: unknown) {
   const key = String(profile ?? "").trim();
@@ -54,7 +46,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
       setName("");
       toast("Project created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -105,7 +97,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
                 aria-label="New project name"
               />
               <button className="btn btn-primary" type="submit" disabled={create.isPending || !name.trim()}>
-                Create project
+                {create.isPending ? "Creating…" : "Create project"}
               </button>
             </form>
           </div>
@@ -114,7 +106,7 @@ export default function ProjectsPage({ user }: { user: AuthUser }) {
         {projects.isError && (
           <QueryError message={(projects.error as Error).message} onRetry={() => void projects.refetch()} />
         )}
-        {projects.isLoading && <div className="busy">Loading projects…</div>}
+        {projects.isLoading && <div className="busy" role="status" aria-busy="true">Loading projects…</div>}
 
         <div className="project-list">
           {!projects.isLoading && !projects.isError && visible.length === 0 && (
@@ -153,7 +145,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
       setEditing(false);
       toast("Project renamed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const deleteProject = useMutation({
     mutationFn: () => client.deleteProject(id),
@@ -162,7 +154,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Project deleted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const createModel = useMutation({
     mutationFn: () =>
@@ -176,7 +168,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Threat model created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const desc = String(project.description ?? "").trim();
@@ -208,7 +200,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
                 type="submit"
                 disabled={!projectName.trim() || renameProject.isPending}
               >
-                Save
+                {renameProject.isPending ? "Saving…" : "Save"}
               </button>
               <button
                 className="btn"
@@ -226,7 +218,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
             <>
               <h2 className="display project-title">{String(project.name)}</h2>
               <p className="kicker project-meta">
-                <span className="chip">{prettyStatus(String(project.status ?? "active"))}</span>
+                <span className={statusChipClass(project.status ?? "active")}>{prettyStatus(String(project.status ?? "active"))}</span>
                 <span>
                   {modelCount} model{modelCount === 1 ? "" : "s"}
                 </span>
@@ -242,7 +234,13 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
               <button className="btn" type="button" onClick={() => setEditing(true)}>
                 Rename
               </button>
-              <button className="btn" type="button" onClick={() => setShowMembers((v) => !v)}>
+              <button
+                className="btn"
+                type="button"
+                aria-expanded={showMembers}
+                aria-pressed={showMembers}
+                onClick={() => setShowMembers((v) => !v)}
+              >
                 {showMembers ? "Hide members" : "Members"}
               </button>
               <button
@@ -260,7 +258,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
                   deleteProject.mutate();
                 }}
               >
-                Delete
+                {deleteProject.isPending ? "Deleting…" : "Delete"}
               </button>
             </>
           )}
@@ -276,7 +274,7 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
             <option value="microservice">Services</option>
           </select>
           <button className="btn btn-primary" type="button" onClick={() => createModel.mutate()} disabled={createModel.isPending}>
-            New threat model
+            {createModel.isPending ? "Creating…" : "New threat model"}
           </button>
         </div>
       </header>
@@ -284,33 +282,38 @@ function ProjectSection({ project }: { project: Record<string, unknown> }) {
       {models.isError && (
         <QueryError message={(models.error as Error).message} onRetry={() => void models.refetch()} />
       )}
-      {models.isLoading && <div className="busy">Loading models…</div>}
-      {!models.isLoading && !models.isError && (
+      {!models.isError && (
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Model</th>
-                <th>Status</th>
-                <th>Kit</th>
-                <th>Environment</th>
-                <th>Architecture</th>
-                <th>Updated</th>
-                <th />
+                <th scope="col">Model</th>
+                <th scope="col">Status</th>
+                <th scope="col">Kit</th>
+                <th scope="col">Environment</th>
+                <th scope="col">Architecture</th>
+                <th scope="col">Updated</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
-              {modelCount === 0 ? (
+              {models.isLoading && (
                 <tr>
-                  <td colSpan={7} className="muted">
+                  <td colSpan={7} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading threat models…</span>
+                  </td>
+                </tr>
+              )}
+              {!models.isLoading && modelCount === 0 && (
+                <tr>
+                  <td colSpan={7} className="empty-row">
                     No threat models yet. Create one to open the canvas.
                   </td>
                 </tr>
-              ) : (
-                (models.data ?? []).map((m) => (
-                  <ModelRow key={String(m.id)} projectId={id} model={m} />
-                ))
               )}
+              {(models.data ?? []).map((m) => (
+                <ModelRow key={String(m.id)} projectId={id} model={m} />
+              ))}
             </tbody>
           </table>
         </div>
@@ -338,7 +341,7 @@ function ProjectMembersPanel({ projectId }: { projectId: string }) {
       void qc.invalidateQueries({ queryKey: ["project-members", projectId] });
       toast("Project role granted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const revoke = useMutation({
     mutationFn: (id: string) => client.removeProjectMember(projectId, id),
@@ -346,21 +349,19 @@ function ProjectMembersPanel({ projectId }: { projectId: string }) {
       void qc.invalidateQueries({ queryKey: ["project-members", projectId] });
       toast("Project role revoked");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const memberIds = new Set((members.data ?? []).map((m) => String(m.user_id)));
   const candidates = (users.data ?? []).filter((u) => !memberIds.has(String(u.id)));
 
   return (
     <div className="project-members">
-      <h3 className="display" style={{ fontSize: 18, margin: "4px 0 8px" }}>
-        Project role override
-      </h3>
-      <p className="kicker" style={{ marginBottom: 10 }}>
+      <h3 className="display subpanel-title">Project role override</h3>
+      <p className="kicker">
         Grant a project role to users whose organization role is too narrow. Membership permissions
         apply only inside this project.
       </p>
-      <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+      <div className="row toolbar">
         <select
           value={userId}
           onChange={(e) => setUserId(e.target.value)}
@@ -388,52 +389,57 @@ function ProjectMembersPanel({ projectId }: { projectId: string }) {
           disabled={!userId || grant.isPending}
           onClick={() => grant.mutate()}
         >
-          Grant role
+          {grant.isPending ? "Granting…" : "Grant role"}
         </button>
       </div>
       {members.isError && (
         <QueryError message={(members.error as Error).message} onRetry={() => void members.refetch()} />
       )}
-      {members.isLoading && <div className="busy">Loading members…</div>}
-      {!members.isLoading && !members.isError && (
+      {!members.isError && (
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>User</th>
-                <th>Email</th>
-                <th>Project role</th>
-                <th />
+                <th scope="col">User</th>
+                <th scope="col">Email</th>
+                <th scope="col">Project role</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
-              {(members.data ?? []).length === 0 ? (
+              {members.isLoading && (
                 <tr>
-                  <td colSpan={4} className="muted">
+                  <td colSpan={4} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading project overrides…</span>
+                  </td>
+                </tr>
+              )}
+              {!members.isLoading && (members.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} className="empty-row">
                     No project-level overrides yet.
                   </td>
                 </tr>
-              ) : (
-                (members.data ?? []).map((m) => (
+              )}
+              {(members.data ?? []).map((m) => (
                   <tr key={String(m.user_id)}>
                     <td>{String(m.display_name)}</td>
                     <td>{String(m.email)}</td>
                     <td>
-                      <span className="chip">{prettyStatus(String(m.role_name))}</span>
+                      <span className={statusChipClass(m.role_name)}>{prettyStatus(String(m.role_name))}</span>
                     </td>
                     <td>
                       <button
-                        className="btn"
+                        className="btn btn-danger"
                         type="button"
                         disabled={revoke.isPending}
                         onClick={() => revoke.mutate(String(m.user_id))}
                       >
-                        Revoke
+                        {revoke.isPending ? "Revoking…" : "Revoke"}
                       </button>
                     </td>
                   </tr>
-                ))
-              )}
+                ))}
             </tbody>
           </table>
         </div>
@@ -460,7 +466,7 @@ function ModelMembersPanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["model-members", modelId] });
       toast("Model role granted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const revoke = useMutation({
     mutationFn: (id: string) => client.removeModelMember(modelId, id),
@@ -468,19 +474,17 @@ function ModelMembersPanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["model-members", modelId] });
       toast("Model role revoked");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const memberIds = new Set((members.data ?? []).map((m) => String(m.user_id)));
   const candidates = (users.data ?? []).filter((u) => !memberIds.has(String(u.id)));
   return (
     <div className="project-members">
-      <h3 className="display" style={{ fontSize: 16, margin: "4px 0 8px" }}>
-        Model role
-      </h3>
-      <p className="kicker" style={{ marginBottom: 10 }}>
+      <h3 className="display subpanel-title">Model role</h3>
+      <p className="kicker">
         Grant a role that applies only to this threat model. It does not open the rest of the project.
       </p>
-      <div className="row" style={{ marginBottom: 10, flexWrap: "wrap" }}>
+      <div className="row toolbar">
         <select value={userId} onChange={(e) => setUserId(e.target.value)} aria-label="Model member">
           <option value="">Select user…</option>
           {candidates.map((u) => (
@@ -499,27 +503,60 @@ function ModelMembersPanel({ modelId }: { modelId: string }) {
             ))}
         </select>
         <button className="btn btn-primary" type="button" disabled={!userId || grant.isPending} onClick={() => grant.mutate()}>
-          Grant model role
+          {grant.isPending ? "Granting…" : "Grant model role"}
         </button>
       </div>
+      {members.isError && (
+        <QueryError message={(members.error as Error).message} onRetry={() => void members.refetch()} />
+      )}
+      {users.isError && (
+        <QueryError message={(users.error as Error).message} onRetry={() => void users.refetch()} />
+      )}
+      {roles.isError && (
+        <QueryError message={(roles.error as Error).message} onRetry={() => void roles.refetch()} />
+      )}
+      {!members.isError && (
+      <div className="table-wrap">
       <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">User</th>
+            <th scope="col">Email</th>
+            <th scope="col">Model role</th>
+            <th scope="col" />
+          </tr>
+        </thead>
         <tbody>
+          {members.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading model access…</span>
+              </td>
+            </tr>
+          )}
+          {!members.isLoading && (members.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={4} className="empty-row">No model-level overrides yet.</td>
+            </tr>
+          )}
           {(members.data ?? []).map((m) => (
             <tr key={String(m.user_id)}>
               <td>{String(m.display_name)}</td>
               <td>{String(m.email)}</td>
               <td>
-                <span className="chip">{prettyStatus(String(m.role_name))}</span>
+                <span className={statusChipClass(m.role_name)}>{prettyStatus(String(m.role_name))}</span>
               </td>
-              <td>
-                <button className="btn" type="button" disabled={revoke.isPending} onClick={() => revoke.mutate(String(m.user_id))}>
-                  Revoke model role
+              <td className="table-actions">
+                <button className="btn btn-danger" type="button" disabled={revoke.isPending} onClick={() => revoke.mutate(String(m.user_id))}>
+                  {revoke.isPending ? "Revoking…" : "Revoke model role"}
                 </button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
+      )}
     </div>
   );
 }
@@ -543,7 +580,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
       setEditing(false);
       toast("Threat model renamed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: () => client.deleteModel(modelId),
@@ -552,7 +589,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Threat model deleted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   if (editing) {
@@ -575,7 +612,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
               autoFocus
             />
             <button className="btn btn-primary" type="submit" disabled={!name.trim() || rename.isPending}>
-              Save
+              {rename.isPending ? "Saving…" : "Save"}
             </button>
             <button
               className="btn"
@@ -604,7 +641,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
         </Link>
       </td>
       <td>
-        <span className="chip">{prettyStatus(String(model.status))}</span>
+        <span className={statusChipClass(model.status)}>{prettyStatus(String(model.status))}</span>
       </td>
       <td>{kitLabel(model.profile)}</td>
       <td>{prettyStatus(String(model.environment ?? "—"))}</td>
@@ -615,7 +652,13 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
           <button className="btn" type="button" onClick={() => setEditing(true)}>
             Rename
           </button>
-          <button className="btn" type="button" onClick={() => setShowAccess((open) => !open)}>
+          <button
+            className="btn"
+            type="button"
+            aria-expanded={showAccess}
+            aria-pressed={showAccess}
+            onClick={() => setShowAccess((open) => !open)}
+          >
             Model access
           </button>
           <button
@@ -627,7 +670,7 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
               remove.mutate();
             }}
           >
-            Delete
+            {remove.isPending ? "Deleting…" : "Delete"}
           </button>
         </div>
       </td>

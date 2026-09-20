@@ -21,7 +21,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -110,9 +110,12 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     onSuccess: (data) => {
       setIssues(data.issues);
       const errors = data.issues.filter((i) => i.level === "error");
-      toast(errors.length === 0 ? "Model is valid to analyze" : `${errors.length} validation errors`);
+      toast(
+        errors.length === 0 ? "Model is valid to analyze" : `${errors.length} validation errors`,
+        errors.length === 0 ? "ok" : "warn",
+      );
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const analyze = useMutation({
     mutationFn: async () => {
@@ -133,7 +136,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       if (tab !== "canvas") setTab("candidates");
       toast(tab === "canvas" ? "Analysis finished. Marks updated on the diagram." : "Analysis finished");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const loadExample = useMutation({
     mutationFn: async () => {
@@ -146,7 +149,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       toast("Example architecture loaded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const exportModel = useMutation({
     mutationFn: (format: "yaml" | "markdown" | "html") => client.exportModel(modelId, format),
@@ -161,7 +164,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       downloadText(`${slug || "threat-model"}.${ext}`, body, mime);
       toast(format === "yaml" ? "Architecture exported as YAML" : `Architecture exported as ${format}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const downloadDiagram = useMutation({
     mutationFn: (format: "svg" | "png") => client.downloadDiagram(modelId, format),
@@ -169,7 +172,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       downloadBlob(filename, blob);
       toast(`Downloaded ${filename}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const importFile = useMutation({
     mutationFn: (content: string) => client.importModel(modelId, content),
@@ -177,7 +180,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
       toast("Import draft ready to review");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   // `mutate` is stable across renders, so the callback only changes when the command palette
   // genuinely needs to re-register. Without this the effect below would re-run on every render.
@@ -192,7 +195,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       if (!file) return;
       void file.text().then(
         (content) => importFileRun(content),
-        (err: Error) => toast(err.message),
+        (err: Error) => toast(err.message, "error"),
       );
     };
     input.click();
@@ -203,7 +206,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       toast(model.data?.architecture_locked ? "Architecture unlocked" : "Architecture locked");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const applyTemplate = useMutation({
     mutationFn: (templateId: string) => client.applyTemplate(modelId, templateId),
@@ -212,7 +215,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       toast(`Template ${templateId} applied`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const templates = useQuery({ queryKey: ["templates"], queryFn: () => client.templates() });
   const step = nextTransition(String(model.data?.status ?? "draft"));
@@ -223,7 +226,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       toast("Model status updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   const locked = Boolean(model.data?.architecture_locked);
@@ -398,7 +401,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                   () => {
                     void qc.invalidateQueries({ queryKey: ["model", modelId] });
                   },
-                  (err: Error) => toast(err.message),
+                  (err: Error) => toast(err.message, "error"),
                 );
               }}
             />
@@ -496,7 +499,7 @@ function ImportDraftPanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       toast("Architecture committed from import");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const discard = useMutation({
     mutationFn: () => client.discardImportDraft(modelId),
@@ -504,7 +507,7 @@ function ImportDraftPanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
       toast("Import draft discarded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const row = draft.data;
   if (!row) return null;
@@ -527,10 +530,10 @@ function ImportDraftPanel({ modelId }: { modelId: string }) {
             disabled={!row.can_commit || busy}
             onClick={() => commit.mutate()}
           >
-            Commit architecture
+            {commit.isPending ? "Committing…" : "Commit architecture"}
           </button>
           <button className="btn" type="button" disabled={busy} onClick={() => discard.mutate()}>
-            Discard draft
+            {discard.isPending ? "Discarding…" : "Discard draft"}
           </button>
         </div>
       </div>
@@ -593,13 +596,13 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
   const setSelectedId = useUi((s) => s.setSelectedId);
   if (issues.length === 0) {
     return (
-      <div className="kicker" style={{ padding: "8px 16px" }}>
+      <div className="kicker issue-strip">
         Validation passed. The model can be analyzed.
       </div>
     );
   }
   return (
-    <div className="kicker" style={{ padding: "8px 16px", display: "flex", flexWrap: "wrap", gap: 8 }}>
+    <div className="kicker issue-strip issue-strip-row">
       {issues.map((issue, index) => (
         <button
           key={`${issue.code}-${issue.path ?? index}`}
@@ -670,7 +673,7 @@ function CandidateRecommendations({ raw }: { raw: string }) {
 function ThreatOriginView({ origin }: { origin: ReturnType<typeof originForThreat<Candidate>> }) {
   if (origin.kind === "candidate") {
     return (
-      <div className="stack" style={{ gap: 8 }}>
+      <div className="stack">
         <div className="mono kicker">{origin.candidate.rule_id}</div>
         <CandidateExplanation raw={origin.candidate.explanation_json} />
         <CandidateRecommendations raw={origin.candidate.recommendations_json} />
@@ -727,7 +730,7 @@ function RuleExceptions({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
       toast("Rule exception recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.deleteRuleException(id),
@@ -735,34 +738,28 @@ function RuleExceptions({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
       toast("Rule exception removed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
-    <section style={{ marginTop: 16 }}>
+    <section className="section-block">
       <div className="kicker">Rule exceptions</div>
-      <p className="muted" style={{ margin: "6px 0 10px" }}>
+      <p className="muted section-lead">
         An active exception keeps Analyze from opening new candidates for that rule on this model. Existing pending rows stay until review. An expired timestamp no longer skips the rule.
       </p>
-      <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-        <input
-          className="search"
-          style={{ maxWidth: 280 }}
+      <div className="row">
+        <input className="search filter-input"
           value={ruleId}
           onChange={(e) => setRuleId(e.target.value)}
           aria-label="Rule exception id"
           placeholder="rule id"
         />
-        <input
-          className="search"
-          style={{ maxWidth: 320 }}
+        <input className="search filter-input"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           aria-label="Rule exception reason"
           placeholder="Why this rule should not fire"
         />
-        <input
-          className="search"
-          style={{ maxWidth: 240 }}
+        <input className="search filter-input"
           value={expiresAt}
           onChange={(e) => setExpiresAt(e.target.value)}
           aria-label="Rule exception expires"
@@ -778,14 +775,13 @@ function RuleExceptions({ modelId }: { modelId: string }) {
         </button>
       </div>
       {(q.data ?? []).length > 0 && (
-        <ul className="stack" style={{ marginTop: 10 }}>
+        <ul className="stack section-list">
           {(q.data ?? []).map((row) => (
             <li
               key={String(row.id)}
               id={`exception-${String(row.id)}`}
-              className="row"
+              className="row row-between"
               data-selected={selectedId === String(row.id) ? "true" : undefined}
-              style={{ justifyContent: "space-between" }}
             >
               <span>
                 <strong>{String(row.rule_id)}</strong>
@@ -844,7 +840,7 @@ function Candidates({ modelId }: { modelId: string }) {
       }
       toast(vars.action === "accept" ? "Candidate accepted as a threat" : `Candidate ${vars.action}ed`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const patch = useMutation({
     mutationFn: ({ id, severity, assignee }: { id: string; severity: string; assignee: string }) =>
@@ -854,7 +850,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["candidates-inbox"] });
       toast("Candidate updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const bulk = useMutation({
     mutationFn: ({
@@ -883,7 +879,7 @@ function Candidates({ modelId }: { modelId: string }) {
       if (vars.action === "accept") setTab("threats");
       toast(`Reviewed ${vars.ids.length} candidates`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -946,17 +942,16 @@ function Candidates({ modelId }: { modelId: string }) {
 
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
+      <div className="page">
         <input
-          className="search"
-          style={{ maxWidth: 360 }}
+          className="search filter-input"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter by title, rule, or severity"
         />
         <RuleExceptions modelId={modelId} />
         {pending.length > 0 && (
-          <div className="row" style={{ marginTop: 10 }}>
+          <div className="row section-list">
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => bulkReview("accept")}>
               Bulk accept
             </button>
@@ -969,15 +964,11 @@ function Candidates({ modelId }: { modelId: string }) {
             <span className="kicker">{picked.filter((id) => pending.some((row) => row.id === id)).length} selected</span>
           </div>
         )}
-        {q.isLoading && <div className="busy">Loading candidates…</div>}
-        {!q.isLoading && rows.length === 0 && (
-          <div className="empty">No candidates. Draw architecture, then run Analyze.</div>
-        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>
+                <th scope="col">
                   <input
                     type="checkbox"
                     aria-label="Select all pending candidates"
@@ -986,14 +977,28 @@ function Candidates({ modelId }: { modelId: string }) {
                     onChange={(e) => setPicked(e.target.checked ? pending.map((row) => row.id) : [])}
                   />
                 </th>
-                <th>Candidate</th>
-                <th>Rule</th>
-                <th>Severity</th>
-                <th>Assignee</th>
-                <th>Status</th>
+                <th scope="col">Candidate</th>
+                <th scope="col">Rule</th>
+                <th scope="col">Severity</th>
+                <th scope="col">Assignee</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={6} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading candidates…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && rows.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="empty-row">
+                    No candidates. Draw architecture, then run Analyze.
+                  </td>
+                </tr>
+              )}
               {rows.map((c: Candidate) => (
                 <tr
                   key={c.id}
@@ -1028,7 +1033,7 @@ function Candidates({ modelId }: { modelId: string }) {
         {!selected && <div className="empty">Select a candidate to read its evidence.</div>}
         {selected && (
           <>
-            <h3 className="display" style={{ margin: 0, fontSize: 22 }}>
+            <h3 className="display panel-title">
               {selected.title}
             </h3>
             <div className="mono kicker">{selected.rule_id}</div>
@@ -1229,7 +1234,7 @@ function WorkInspector({
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       toast("Evidence recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const removeRecord = useMutation({
     mutationFn: (id: string) => {
@@ -1251,11 +1256,11 @@ function WorkInspector({
       setSelectedId("");
       toast(`${kind} removed`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   if (!selected) {
     return (
-      <aside className="inspector">
+      <aside className="inspector" aria-label={`${kind} details`}>
         <div className="empty">{empty}</div>
       </aside>
     );
@@ -1275,7 +1280,7 @@ function WorkInspector({
   return (
     <aside className="inspector">
       <div className="kicker">{kind}</div>
-      <h3 className="display" style={{ margin: 0, fontSize: 22 }}>
+      <h3 className="display panel-title">
         {title}
       </h3>
       <div className="row">
@@ -1319,35 +1324,37 @@ function WorkInspector({
         />
       </label>
       <button
-        className="btn"
+        className="btn btn-primary"
         type="button"
         disabled={addEvidence.isPending || !note.trim()}
         onClick={() => addEvidence.mutate()}
       >
-        Save evidence
+        {addEvidence.isPending ? "Saving…" : "Save evidence"}
       </button>
       {actions}
-      <button
-        className="btn"
-        type="button"
-        disabled={removeRecord.isPending}
-        onClick={() => removeRecord.mutate(String(selected.id))}
-        aria-label={`Remove ${kind}`}
-      >
-        Remove {kind}
-      </button>
-      {focusIds.length > 0 && (
+      <div className="row">
         <button
-          className="btn"
+          className="btn btn-danger"
           type="button"
-          onClick={() => {
-            setFocusIds(focusIds);
-            setTab("canvas");
-          }}
+          disabled={removeRecord.isPending}
+          onClick={() => removeRecord.mutate(String(selected.id))}
+          aria-label={`Remove ${kind}`}
         >
-          Show on canvas
+          {removeRecord.isPending ? "Removing…" : `Remove ${kind}`}
         </button>
-      )}
+        {focusIds.length > 0 && (
+          <button
+            className="btn"
+            type="button"
+            onClick={() => {
+              setFocusIds(focusIds);
+              setTab("canvas");
+            }}
+          >
+            Show on canvas
+          </button>
+        )}
+      </div>
       {chain.length > 0 && (
         <div className="linked">
           <div className="kicker">Linked work</div>
@@ -1390,7 +1397,7 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
       );
       toast("Navigator layer exported");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const openCell = (status: string, candidateIds: string[], threatIds: string[]) => {
     if (status === "candidate" && candidateIds[0]) {
@@ -1416,9 +1423,9 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
   return (
     <div className="workspace-body">
       <div className="page attack-matrix" id="attack-matrix">
-        <div className="row" style={{ justifyContent: "space-between", alignItems: "flex-end" }}>
+        <div className="row row-between toolbar-end">
           <div>
-            <h2 className="display" style={{ fontSize: 22 }}>
+            <h2 className="display panel-title">
               ATT&amp;CK coverage
             </h2>
             <p className="kicker">
@@ -1434,7 +1441,7 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
             Export Navigator
           </button>
         </div>
-        {coverage.isLoading && <div className="busy">Loading ATT&amp;CK matrix…</div>}
+        {coverage.isLoading && <div className="busy" role="status" aria-busy="true">Loading ATT&amp;CK matrix…</div>}
         <div className="attack-grid">
           {(coverage.data?.tactics ?? []).map((tactic) => (
             <section key={tactic.key} className="attack-column">
@@ -1541,7 +1548,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       toast("Threat updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const patchScenario = useMutation({
     mutationFn: (id: string) =>
@@ -1554,7 +1561,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
       toast("Scenario updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const addScenario = useMutation({
     mutationFn: () =>
@@ -1570,7 +1577,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setSelectedId(String(row.id));
       toast("Scenario added");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const addManualThreat = useMutation({
     mutationFn: () =>
@@ -1588,7 +1595,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setSelectedId(String(row.id));
       toast("Threat recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
@@ -1596,18 +1603,16 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
 
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
+      <div className="page">
         <input
-          className="search"
-          style={{ maxWidth: 360 }}
+          className="search filter-input"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter"
         />
         {kind === "threat" ? (
           <form
-            className="row"
-            style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+            className="row toolbar toolbar-end"
             onSubmit={(e) => {
               e.preventDefault();
               if (!newThreatTitle.trim()) {
@@ -1617,17 +1622,17 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               addManualThreat.mutate();
             }}
           >
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Record a threat the rules did not find</span>
               <input
                 aria-label="New threat title"
                 value={newThreatTitle}
                 onChange={(e) => setNewThreatTitle(e.target.value)}
                 placeholder="What can go wrong"
-                style={{ minWidth: 240 }}
+                className="field-lg"
               />
             </label>
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Severity</span>
               <select
                 aria-label="New threat severity"
@@ -1641,7 +1646,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 ))}
               </select>
             </label>
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">STRIDE</span>
               <input
                 aria-label="New threat stride"
@@ -1650,7 +1655,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="optional"
               />
             </label>
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Description</span>
               <input
                 aria-label="New threat description"
@@ -1666,8 +1671,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         ) : null}
         {kind === "scenario" ? (
           <form
-            className="row"
-            style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+            className="row toolbar toolbar-end"
             onSubmit={(e) => {
               e.preventDefault();
               if (!newScenarioThreat) {
@@ -1681,7 +1685,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               addScenario.mutate();
             }}
           >
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Threat</span>
               <select
                 aria-label="Scenario threat"
@@ -1696,7 +1700,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 ))}
               </select>
             </label>
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Title</span>
               <input
                 aria-label="New scenario title"
@@ -1705,7 +1709,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="How the threat happens"
               />
             </label>
-            <label className="stack" style={{ gap: 4 }}>
+            <label className="field-tight">
               <span className="kicker">Actor</span>
               <input
                 aria-label="New scenario actor"
@@ -1719,19 +1723,29 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
             </button>
           </form>
         ) : null}
-        {q.isLoading && <div className="busy">Loading…</div>}
-        {!q.isLoading && rows.length === 0 && <div className="empty">{empty}</div>}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>{kind === "threat" ? "Threat" : "Scenario"}</th>
-                {kind === "scenario" ? <th>Actor</th> : <th>Severity</th>}
-                {kind === "threat" ? <th>STRIDE</th> : null}
-                {kind === "threat" ? <th>Status</th> : null}
+                <th scope="col">{kind === "threat" ? "Threat" : "Scenario"}</th>
+                {kind === "scenario" ? <th scope="col">Actor</th> : <th scope="col">Severity</th>}
+                {kind === "threat" ? <th scope="col">STRIDE</th> : null}
+                {kind === "threat" ? <th scope="col">Status</th> : null}
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={kind === "threat" ? 4 : 3} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+                <tr>
+                  <td colSpan={kind === "threat" ? 4 : 3} className="empty-row">{empty}</td>
+                </tr>
+              )}
               {rows.map((row) => (
                 <tr
                   key={String(row.id)}
@@ -1763,8 +1777,8 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         empty="Select a record to read its evidence and linked work."
         actions={
           kind === "threat" && selected ? (
-            <div className="stack" style={{ gap: 10 }}>
-              <label className="stack" style={{ gap: 4 }}>
+            <div className="stack-md">
+              <label className="field-tight">
                 <span className="kicker">Status</span>
                 <select
                   aria-label="Threat status"
@@ -1778,16 +1792,17 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                   ))}
                 </select>
               </label>
-              <div className="stack" style={{ gap: 6 }}>
+              <div className="stack-sm">
                 <span className="kicker">Taxonomy mappings</span>
-                <div className="row" style={{ flexWrap: "wrap", gap: 6 }}>
+                <div className="row-sm">
                   {threatTaxonomy.length === 0 && <span className="muted">None mapped</span>}
                   {threatTaxonomy.map((m) => (
                     <button
                       key={`${m.scheme}:${m.key}`}
                       type="button"
-                      className="chip"
-                      title="Remove mapping"
+                      className="chip chip-button"
+                      title={`Remove ${m.scheme}/${m.key}`}
+                      aria-label={`Remove taxonomy mapping ${m.scheme}/${m.key}`}
                       onClick={() =>
                         setThreatTaxonomy((rows) =>
                           rows.filter((row) => !(row.scheme === m.scheme && row.key === m.key)),
@@ -1798,7 +1813,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     </button>
                   ))}
                 </div>
-                <div className="row" style={{ gap: 6 }}>
+                <div className="row-sm">
                   <select
                     aria-label="Add taxonomy mapping"
                     value={taxonomyPick}
@@ -1833,7 +1848,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     Add
                   </button>
                 </div>
-                <div className="stack" style={{ gap: 6 }}>
+                <div className="stack-sm">
                   <input
                     className="search"
                     aria-label="ATT&CK technique"
@@ -1886,8 +1901,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
             </div>
           ) : kind === "scenario" && selected ? (
             <form
-              className="stack"
-              style={{ gap: 10 }}
+              className="stack-md"
               onSubmit={(e) => {
                 e.preventDefault();
                 if (!scenarioTitle.trim()) {
@@ -1897,7 +1911,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 patchScenario.mutate(String(selected.id));
               }}
             >
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Title</span>
                 <input
                   className="search"
@@ -1906,7 +1920,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                   onChange={(e) => setScenarioTitle(e.target.value)}
                 />
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Actor</span>
                 <input
                   className="search"
@@ -1915,7 +1929,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                   onChange={(e) => setScenarioActor(e.target.value)}
                 />
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Description</span>
                 <textarea
                   aria-label="Scenario description"
@@ -1960,7 +1974,7 @@ function Findings({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Finding status updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const importSarif = useMutation({
     mutationFn: (content: string) => client.importSarif(modelId, content),
@@ -1973,7 +1987,7 @@ function Findings({ modelId }: { modelId: string }) {
         `Imported ${body.imported} SARIF finding${body.imported === 1 ? "" : "s"} (${body.skipped} skipped, ${body.unmatched} unmatched)`,
       );
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const pickSarifFile = () => {
     const input = document.createElement("input");
@@ -1984,7 +1998,7 @@ function Findings({ modelId }: { modelId: string }) {
       if (!file) return;
       void file.text().then(
         (content) => importSarif.mutate(content),
-        (err: Error) => toast(err.message),
+        (err: Error) => toast(err.message, "error"),
       );
     };
     input.click();
@@ -1995,7 +2009,7 @@ function Findings({ modelId }: { modelId: string }) {
       downloadBlob(filename, blob);
       toast(`Downloaded ${filename}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const openRemediation = useMutation({
     mutationFn: (finding: Record<string, unknown>) =>
@@ -2010,19 +2024,15 @@ function Findings({ modelId }: { modelId: string }) {
       useUi.getState().setTab("remediation");
       toast("Remediation task opened");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
-        {q.isLoading && <div className="busy">Loading findings…</div>}
-        {!q.isLoading && rows.length === 0 && (
-          <div className="empty">Findings come from accepted threats or SARIF import.</div>
-        )}
-        <div className="row" style={{ marginBottom: 10 }}>
+      <div className="page">
+        <div className="row toolbar">
           <button className="btn" type="button" disabled={importSarif.isPending} onClick={pickSarifFile}>
             Import SARIF
           </button>
@@ -2040,13 +2050,25 @@ function Findings({ modelId }: { modelId: string }) {
           <table className="table">
             <thead>
               <tr>
-                <th>Finding</th>
-                <th>Severity</th>
-                <th>Status</th>
-                <th>Source</th>
+                <th scope="col">Finding</th>
+                <th scope="col">Severity</th>
+                <th scope="col">Status</th>
+                <th scope="col">Source</th>
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={4} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading findings…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+                <tr>
+                  <td colSpan={4} className="empty-row">Findings come from accepted threats or SARIF import.</td>
+                </tr>
+              )}
               {rows.map((row) => (
                 <tr
                   key={String(row.id)}
@@ -2074,12 +2096,12 @@ function Findings({ modelId }: { modelId: string }) {
         empty="Select a finding to update its lifecycle status."
         actions={
           selected ? (
-            <div className="stack" style={{ gap: 10 }}>
+            <div className="stack-md">
               <p className="kicker">
                 Source {prettyStatus(String(selected.source ?? ""))}
                 {selected.fingerprint ? ` · ${String(selected.fingerprint).slice(0, 12)}` : ""}
               </p>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Status</span>
                 <select
                   aria-label="Finding status"
@@ -2134,7 +2156,7 @@ function AnalysisPolicyPanel({
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       toast("Analysis policy saved");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const update = (patch: Partial<AnalysisPolicy>) => {
     save.mutate({ ...policy, ...patch });
@@ -2195,10 +2217,15 @@ function LatestAnalysisResults({ modelId }: { modelId: string }) {
   const rows = results.data ?? [];
   return (
     <section>
-      <h3>Latest run results</h3>
-      {results.isLoading && <div className="busy">Loading…</div>}
-      {!results.isLoading && rows.length === 0 && <div className="empty">This run recorded no rule hits.</div>}
-      <ul>
+      <h3 className="section-title">Latest run results</h3>
+      {results.isLoading && <div className="busy" role="status" aria-busy="true">Loading run results…</div>}
+      {results.isError && (
+        <QueryError message={(results.error as Error).message} onRetry={() => void results.refetch()} />
+      )}
+      {!results.isLoading && !results.isError && rows.length === 0 && (
+        <div className="empty">This run recorded no rule hits.</div>
+      )}
+      <ul className="explain-list">
         {rows.map((row) => (
           <li key={String(row.id)}>
             {String(row.disposition) === "skipped_exception" ? "Skipped by exception" : "Recorded"}
@@ -2247,19 +2274,30 @@ function RecordTable({
   return (
     <div className="page">
       {header}
-      <input className="search" style={{ maxWidth: 360 }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" />
-      {q.isLoading && <div className="busy">Loading…</div>}
-      {!q.isLoading && rows.length === 0 && <div className="empty">{empty}</div>}
+      <input className="search filter-input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" />
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Title</th>
-            <th>Severity / score</th>
-            <th>Status</th>
-            <th></th>
+            <th scope="col">Title</th>
+            <th scope="col">Severity / score</th>
+            <th scope="col">Status</th>
+            <th scope="col"></th>
           </tr>
         </thead>
         <tbody>
+          {q.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading…</span>
+              </td>
+            </tr>
+          )}
+          {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+            <tr>
+              <td colSpan={4} className="empty-row">{empty}</td>
+            </tr>
+          )}
           {rows.map((row) => {
             const focusIds = affectedIdsForRecord(row, catalog);
             return (
@@ -2267,7 +2305,7 @@ function RecordTable({
               <td>{String(row.title ?? row.control_id ?? row.id)}</td>
               <td>{String(row.severity ?? row.final_score ?? "")}</td>
               <td>{prettyStatus(String(row.status ?? ""))}</td>
-              <td>
+              <td className="table-actions">
                 {focusIds.length > 0 ? (
                   <button
                     className="btn"
@@ -2285,6 +2323,7 @@ function RecordTable({
           })}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
@@ -2348,7 +2387,7 @@ function Risks({ modelId }: { modelId: string }) {
       setTreatNotes("");
       toast("Treatment recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const patchStatus = useMutation({
     mutationFn: (id: string) =>
@@ -2360,7 +2399,7 @@ function Risks({ modelId }: { modelId: string }) {
       setStatusNotes("");
       toast("Risk status updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const treatments = useQuery({
     queryKey: ["risk-treatments", selected?.id],
@@ -2383,7 +2422,7 @@ function Risks({ modelId }: { modelId: string }) {
       setSelectedId(String(row.id));
       toast("Risk recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const override = useMutation({
     mutationFn: (id: string) =>
@@ -2398,18 +2437,17 @@ function Risks({ modelId }: { modelId: string }) {
       setOverrideReason("");
       toast("Risk override saved; original score kept");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
+      <div className="page">
         <RiskMatrix items={rows} axes={axes} label={axes.label} />
         <form
-          className="row"
-          style={{ margin: "12px 0", flexWrap: "wrap", alignItems: "end" }}
+          className="row toolbar toolbar-end"
           onSubmit={(e) => {
             e.preventDefault();
             if (!newTitle.trim()) {
@@ -2419,7 +2457,7 @@ function Risks({ modelId }: { modelId: string }) {
             create.mutate();
           }}
         >
-          <label className="stack" style={{ gap: 4 }}>
+          <label className="field-tight">
             <span className="kicker">Title</span>
             <input
               aria-label="Risk title"
@@ -2428,7 +2466,7 @@ function Risks({ modelId }: { modelId: string }) {
               placeholder="Residual risk"
             />
           </label>
-          <label className="stack" style={{ gap: 4 }}>
+          <label className="field-tight">
             <span className="kicker">Likelihood</span>
             <select
               aria-label="Risk likelihood"
@@ -2442,7 +2480,7 @@ function Risks({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="stack" style={{ gap: 4 }}>
+          <label className="field-tight">
             <span className="kicker">Impact</span>
             <select
               aria-label="Risk impact"
@@ -2456,7 +2494,7 @@ function Risks({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="stack" style={{ gap: 4 }}>
+          <label className="field-tight">
             <span className="kicker">Scenario</span>
             <select
               aria-label="Risk scenario"
@@ -2475,23 +2513,31 @@ function Risks({ modelId }: { modelId: string }) {
             Record risk
           </button>
         </form>
-        {q.isLoading && <div className="busy">Loading risks…</div>}
-        {!q.isLoading && rows.length === 0 && (
-          <div className="empty">No risks yet. Accept a candidate or record a scored risk.</div>
-        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Risk</th>
-                <th>Scenario</th>
-                <th>Calculated</th>
-                <th>Final</th>
-                <th>Status</th>
-                <th>Controls</th>
+                <th scope="col">Risk</th>
+                <th scope="col">Scenario</th>
+                <th scope="col">Calculated</th>
+                <th scope="col">Final</th>
+                <th scope="col">Status</th>
+                <th scope="col">Controls</th>
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={6} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading risks…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+                <tr>
+                  <td colSpan={6} className="empty-row">No risks yet. Accept a candidate or record a scored risk.</td>
+                </tr>
+              )}
               {rows.map((r) => (
                 <tr
                   key={String(r.id)}
@@ -2544,7 +2590,7 @@ function Risks({ modelId }: { modelId: string }) {
         empty="Select a risk to treat it and jump to the parent threat."
         actions={
           selected ? (
-            <div className="stack" style={{ gap: 10 }}>
+            <div className="stack-md">
               <p className="kicker">
                 {(() => {
                   const row = coverageFor(String(selected.id));
@@ -2557,7 +2603,7 @@ function Risks({ modelId }: { modelId: string }) {
                   return `${row.mitigating_controls} control(s) on the parent threat, ${row.verified_controls} verified.`;
                 })()}
               </p>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Treatment strategy</span>
                 <select
                   aria-label="Treatment strategy"
@@ -2571,7 +2617,7 @@ function Risks({ modelId }: { modelId: string }) {
                   ))}
                 </select>
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Treatment notes</span>
                 <textarea
                   aria-label="Treatment notes"
@@ -2595,7 +2641,7 @@ function Risks({ modelId }: { modelId: string }) {
               >
                 Record treatment
               </button>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Lifecycle status</span>
                 <select
                   aria-label="Risk status"
@@ -2609,7 +2655,7 @@ function Risks({ modelId }: { modelId: string }) {
                   ))}
                 </select>
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Status notes</span>
                 <textarea
                   aria-label="Risk status notes"
@@ -2628,7 +2674,7 @@ function Risks({ modelId }: { modelId: string }) {
                 Save risk status
               </button>
               {treatments.data && treatments.data.length > 0 ? (
-                <ol className="kicker" style={{ margin: 0, paddingLeft: 18 }}>
+                <ol className="kicker numbered-list">
                   {treatments.data.map((row) => (
                     <li key={String(row.id)}>
                       {prettyStatus(String(row.status))}
@@ -2638,10 +2684,10 @@ function Risks({ modelId }: { modelId: string }) {
                   ))}
                 </ol>
               ) : null}
-              <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "4px 0" }} />
+              <hr className="rule" />
               <p className="kicker">Override uses {axes.label}</p>
-              <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                <label className="stack" style={{ gap: 4 }}>
+              <div className="row">
+                <label className="field-tight">
                   <span className="kicker">Likelihood</span>
                   <select
                     aria-label="Override likelihood"
@@ -2655,7 +2701,7 @@ function Risks({ modelId }: { modelId: string }) {
                     ))}
                   </select>
                 </label>
-                <label className="stack" style={{ gap: 4 }}>
+                <label className="field-tight">
                   <span className="kicker">Impact</span>
                   <select
                     aria-label="Override impact"
@@ -2670,7 +2716,7 @@ function Risks({ modelId }: { modelId: string }) {
                   </select>
                 </label>
               </div>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Override reason</span>
                 <textarea
                   aria-label="Override reason"
@@ -2768,7 +2814,7 @@ function Controls({ modelId }: { modelId: string }) {
       setNotes("");
       toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const patchControl = useMutation({
     mutationFn: (id: string) =>
@@ -2781,7 +2827,7 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       toast("Control implementation updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const linkThreat = useMutation({
     mutationFn: (id: string) => client.linkControlThreat(id, extraThreatId),
@@ -2792,7 +2838,7 @@ function Controls({ modelId }: { modelId: string }) {
       setExtraThreatId("");
       toast("Threat linked to control");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const create = useMutation({
     mutationFn: () =>
@@ -2808,7 +2854,7 @@ function Controls({ modelId }: { modelId: string }) {
       setCreateNotes("");
       toast("Control implementation added");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   useEffect(() => {
     const first = catalogList.data?.[0];
@@ -2819,15 +2865,15 @@ function Controls({ modelId }: { modelId: string }) {
   }
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
-        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
-          <label className="stack" style={{ gap: 4 }}>
+      <div className="page">
+        <div className="row toolbar toolbar-end">
+          <label className="field-tight">
             <span className="kicker">Catalog control</span>
             <select
               aria-label="Catalog control"
               value={newControlId}
               onChange={(e) => setNewControlId(e.target.value)}
-              style={{ minWidth: 200 }}
+              className="field-md"
             >
               {(catalogList.data ?? []).map((c) => (
                 <option key={String(c.control_id)} value={String(c.control_id)}>
@@ -2836,13 +2882,13 @@ function Controls({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="stack" style={{ gap: 4 }}>
+          <label className="field-tight">
             <span className="kicker">Link threat (optional)</span>
             <select
               aria-label="Link threat"
               value={linkThreatId}
               onChange={(e) => setLinkThreatId(e.target.value)}
-              style={{ minWidth: 180 }}
+              className="field-md"
             >
               <option value="">None</option>
               {(threats.data ?? []).map((t) => (
@@ -2852,9 +2898,7 @@ function Controls({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <input
-            className="search"
-            style={{ maxWidth: 220 }}
+          <input className="search filter-input"
             aria-label="Control notes"
             value={createNotes}
             onChange={(e) => setCreateNotes(e.target.value)}
@@ -2869,21 +2913,27 @@ function Controls({ modelId }: { modelId: string }) {
             Add control
           </button>
         </div>
-        {q.isLoading && <div className="busy">Loading controls…</div>}
-        {!q.isLoading && rows.length === 0 && (
-          <div className="empty">
-            No control implementations yet. Add one from the catalog, or accept a candidate that recommends controls.
-          </div>
-        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Control</th>
-                <th>Status</th>
+                <th scope="col">Control</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={2} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading controls…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+                <tr>
+                  <td colSpan={2} className="empty-row">No control implementations yet. Add one from the catalog, or accept a candidate that recommends controls.</td>
+                </tr>
+              )}
               {rows.map((c) => (
                 <tr
                   key={String(c.id)}
@@ -2907,8 +2957,8 @@ function Controls({ modelId }: { modelId: string }) {
         empty="Select a control to verify it against the parent threat."
         actions={
           selected ? (
-            <div className="stack" style={{ gap: 10 }}>
-              <label className="stack" style={{ gap: 4 }}>
+            <div className="stack-md">
+              <label className="field-tight">
                 <span className="kicker">Implementation status</span>
                 <select
                   aria-label="Control status"
@@ -2922,7 +2972,7 @@ function Controls({ modelId }: { modelId: string }) {
                   ))}
                 </select>
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Owner</span>
                 <input
                   aria-label="Control owner"
@@ -2932,35 +2982,35 @@ function Controls({ modelId }: { modelId: string }) {
                 />
               </label>
               {selectedCatalog ? (
-                <div className="stack" style={{ gap: 8 }}>
+                <div className="stack">
                   {String(selectedCatalog.objective ?? "").trim() ? (
-                    <div className="stack" style={{ gap: 4 }}>
+                    <div className="stack-sm">
                       <span className="kicker">Objective</span>
-                      <p className="kicker" style={{ margin: 0 }}>
+                      <p className="kicker">
                         {String(selectedCatalog.objective)}
                       </p>
                     </div>
                   ) : null}
                   {String(selectedCatalog.implementation_guidance ?? "").trim() ? (
-                    <div className="stack" style={{ gap: 4 }}>
+                    <div className="stack-sm">
                       <span className="kicker">Implementation guidance</span>
-                      <p className="kicker" style={{ margin: 0 }}>
+                      <p className="kicker">
                         {String(selectedCatalog.implementation_guidance)}
                       </p>
                     </div>
                   ) : null}
                   {String(selectedCatalog.verification_procedure ?? "").trim() ? (
-                    <div className="stack" style={{ gap: 4 }}>
+                    <div className="stack-sm">
                       <span className="kicker">Verification procedure</span>
-                      <p className="kicker" style={{ margin: 0 }}>
+                      <p className="kicker">
                         {String(selectedCatalog.verification_procedure)}
                       </p>
                     </div>
                   ) : null}
                   {String(selectedCatalog.evidence_requirements ?? "").trim() ? (
-                    <div className="stack" style={{ gap: 4 }}>
+                    <div className="stack-sm">
                       <span className="kicker">Evidence required</span>
-                      <p className="kicker" style={{ margin: 0 }}>
+                      <p className="kicker">
                         {String(selectedCatalog.evidence_requirements)}
                       </p>
                     </div>
@@ -2980,7 +3030,7 @@ function Controls({ modelId }: { modelId: string }) {
                   Linked threats: {(linkedThreats.data ?? []).map((row) => String(row.title ?? row.id)).join(", ")}
                 </p>
               ) : null}
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Link another threat</span>
                 <select
                   aria-label="Link another threat"
@@ -3003,7 +3053,7 @@ function Controls({ modelId }: { modelId: string }) {
               >
                 Link threat
               </button>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Verification result</span>
                 <select
                   aria-label="Verification result"
@@ -3017,7 +3067,7 @@ function Controls({ modelId }: { modelId: string }) {
                   ))}
                 </select>
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Verification notes</span>
                 <textarea
                   aria-label="Verification notes"
@@ -3039,9 +3089,9 @@ function Controls({ modelId }: { modelId: string }) {
                 Record verification
               </button>
               {verifications.data && verifications.data.length > 0 ? (
-                <div className="stack" style={{ gap: 4 }}>
+                <div className="stack-sm">
                   <span className="kicker">Verification history</span>
-                  <ol className="kicker" style={{ margin: 0, paddingLeft: 18 }}>
+                  <ol className="kicker numbered-list">
                     {verifications.data.map((row) => (
                       <li key={String(row.id)}>
                         {prettyStatus(String(row.result))}
@@ -3077,12 +3127,12 @@ function Reports({ modelId }: { modelId: string }) {
       const ext = String(data.format ?? format) === "html" ? "html" : "md";
       if (body) downloadText(`${kind}-report.${ext}`, body, ext === "html" ? "text/html" : "text/markdown");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const reopen = useMutation({
     mutationFn: (id: string) => client.storedReport(id),
     onSuccess: (data) => setOpened(data),
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const downloadPdf = useMutation({
     mutationFn: (id: string) => client.reportPdf(id),
@@ -3090,7 +3140,7 @@ function Reports({ modelId }: { modelId: string }) {
       downloadBlob(filename, blob);
       toast(`Downloaded ${filename}`);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const preview = opened;
   const previewFormat = String(preview?.format ?? format);
@@ -3108,7 +3158,7 @@ function Reports({ modelId }: { modelId: string }) {
   return (
     <div className="page">
       <div className="row">
-        <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Report kind" style={{ width: 200 }}>
+        <select value={kind} onChange={(e) => setKind(e.target.value)} aria-label="Report kind" className="field-lg">
           <option value="technical">Technical report</option>
           <option value="executive">Executive report</option>
         </select>
@@ -3116,7 +3166,7 @@ function Reports({ modelId }: { modelId: string }) {
           value={format}
           onChange={(e) => setFormat(e.target.value as "markdown" | "html")}
           aria-label="Report format"
-          style={{ width: 140 }}
+          className="field-sm"
         >
           <option value="markdown">Markdown</option>
           <option value="html">HTML</option>
@@ -3144,42 +3194,49 @@ function Reports({ modelId }: { modelId: string }) {
       {previewBody && previewFormat === "html" ? (
         <iframe className="report-frame" title="Generated report" sandbox="" srcDoc={previewBody} />
       ) : null}
+      {listed.isError && (
+        <QueryError message={(listed.error as Error).message} onRetry={() => void listed.refetch()} />
+      )}
       {previewBody && previewFormat !== "html" ? <div className="pre">{previewBody}</div> : null}
-      {(listed.data ?? []).length > 0 && (
-        <table className="table">
-          <thead>
+      <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th scope="col">Kind</th>
+            <th scope="col">Format</th>
+            <th scope="col">Created</th>
+            <th scope="col" />
+          </tr>
+        </thead>
+        <tbody>
+          {(listed.data ?? []).length === 0 && (
             <tr>
-              <th>Kind</th>
-              <th>Format</th>
-              <th>Created</th>
-              <th />
+              <td colSpan={4} className="empty-row">
+                Reports bind to the current model revision and latest analysis run. Render one above.
+              </td>
             </tr>
-          </thead>
-          <tbody>
-            {(listed.data ?? []).map((r) => (
-              <tr key={String(r.id)}>
-                <td>{String(r.kind ?? r.id)}</td>
-                <td>{String(r.format ?? "markdown")}</td>
-                <td className="mono">{String(r.created_at ?? "")}</td>
-                <td>
-                  <button
-                    className="btn"
-                    type="button"
-                    aria-label={`Open stored report ${String(r.id)}`}
-                    disabled={reopen.isPending}
-                    onClick={() => reopen.mutate(String(r.id))}
-                  >
-                    Open
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      {!previewBody && (listed.data ?? []).length === 0 && (
-        <div className="empty">Reports bind to the current model revision and latest analysis run.</div>
-      )}
+          )}
+          {(listed.data ?? []).map((r) => (
+            <tr key={String(r.id)}>
+              <td>{String(r.kind ?? r.id)}</td>
+              <td>{String(r.format ?? "markdown")}</td>
+              <td className="mono">{formatDate(r.created_at)}</td>
+              <td className="table-actions">
+                <button
+                  className="btn"
+                  type="button"
+                  aria-label={`Open stored report ${String(r.id)}`}
+                  disabled={reopen.isPending}
+                  onClick={() => reopen.mutate(String(r.id))}
+                >
+                  Open
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      </div>
     </div>
   );
 }
@@ -3286,7 +3343,7 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["comments", modelId] });
       toast("Comment posted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.deleteComment(id),
@@ -3294,11 +3351,11 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["activity", modelId] });
       toast("Comment deleted");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   return (
     <div className="page">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Activity
       </h2>
       <p className="kicker">
@@ -3307,8 +3364,7 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
         that already exists on the model.
       </p>
       <form
-        className="stack"
-        style={{ gap: 8, maxWidth: 640 }}
+        className="stack form-narrow"
         onSubmit={(e) => {
           e.preventDefault();
           post.mutate();
@@ -3324,8 +3380,8 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
             required
           />
         </label>
-        <div className="row" style={{ gap: 8, flexWrap: "wrap", alignItems: "end" }}>
-          <label className="field" style={{ minWidth: 140 }}>
+        <div className="row toolbar-end">
+          <label className="field field-sm">
             <span>Related</span>
             <select
               value={relatedType}
@@ -3346,7 +3402,7 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
             </select>
           </label>
           {relatedType ? (
-            <label className="field" style={{ minWidth: 180 }}>
+            <label className="field field-md">
               <span>Record</span>
               <select
                 value={relatedId}
@@ -3369,7 +3425,7 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
           type="submit"
           disabled={post.isPending || !body.trim() || (Boolean(relatedType) && !relatedId.trim())}
         >
-          Post comment
+          {post.isPending ? "Posting…" : "Post comment"}
         </button>
       </form>
       {activity.isError && (
@@ -3378,11 +3434,13 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
           onRetry={() => void activity.refetch()}
         />
       )}
-      {activity.isLoading && <div className="busy">Loading activity…</div>}
-      {!activity.isLoading && (activity.data ?? []).length === 0 && (
+      {activity.isLoading && (
+        <div className="busy" role="status" aria-busy="true">Loading activity…</div>
+      )}
+      {!activity.isLoading && !activity.isError && (activity.data ?? []).length === 0 && (
         <div className="empty">No comments or model activity yet.</div>
       )}
-      <div className="stack" style={{ gap: 10, marginTop: 12 }}>
+      <div className="stack-md section-block">
         {(activity.data ?? []).map((item) => {
           const kind = String(item.kind);
           const id = String(item.id);
@@ -3395,16 +3453,15 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
             <article
               key={`${kind}-${id}`}
               id={kind === "comment" ? `comment-${id}` : undefined}
-              className="admin-block"
+              className="admin-block note"
               data-selected={selectedId === id ? "true" : undefined}
-              style={{ padding: 12 }}
             >
-              <div className="row" style={{ justifyContent: "space-between" }}>
+              <div className="row row-between">
                 <div>
-                  <span className="chip">{kind}</span>{" "}
+                  <span className={statusChipClass(kind)}>{kind}</span>{" "}
                   <strong>{String(item.summary)}</strong>
                   <div className="kicker">
-                    {String(item.at)}
+                    {formatDateTime(item.at)}
                     {item.actor ? ` · ${String(item.actor)}` : ""}
                     {kind === "comment" && item.resource_type
                       ? ` · ${String(item.resource_type)} ${String(item.resource_id ?? "")}`
@@ -3412,12 +3469,17 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
                   </div>
                 </div>
                 {canDelete && (
-                  <button className="btn" type="button" onClick={() => remove.mutate(id)}>
-                    Delete
+                  <button
+                    className="btn btn-danger"
+                    type="button"
+                    disabled={remove.isPending}
+                    onClick={() => remove.mutate(id)}
+                  >
+                    {remove.isPending ? "Deleting…" : "Delete"}
                   </button>
                 )}
               </div>
-              {item.body ? <p style={{ margin: "8px 0 0" }}>{String(item.body)}</p> : null}
+              {item.body ? <p className="wrap-anywhere note-body">{String(item.body)}</p> : null}
             </article>
           );
         })}
@@ -3435,18 +3497,14 @@ function Audit({ modelId }: { modelId: string }) {
   });
   return (
     <div className="page">
-      <div className="row" style={{ marginBottom: 12, gap: 8 }}>
-        <input
-          className="search"
-          style={{ maxWidth: 280 }}
+      <div className="row toolbar">
+        <input className="search filter-input"
           value={action}
           onChange={(e) => setAction(e.target.value)}
           placeholder="Action"
           aria-label="Audit action filter"
         />
-        <input
-          className="search"
-          style={{ maxWidth: 280 }}
+        <input className="search filter-input"
           value={resourceType}
           onChange={(e) => setResourceType(e.target.value)}
           placeholder="Resource type"
@@ -3456,30 +3514,41 @@ function Audit({ modelId }: { modelId: string }) {
       {q.isError && (
         <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />
       )}
-      {q.isLoading && <div className="busy">Loading audit events…</div>}
-      {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
-        <div className="empty">No audit events for this threat model yet.</div>
-      )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Time</th>
-            <th>Action</th>
-            <th>Resource</th>
+            <th scope="col">Time</th>
+            <th scope="col">Action</th>
+            <th scope="col">Resource</th>
           </tr>
         </thead>
         <tbody>
+          {q.isLoading && (
+            <tr>
+              <td colSpan={3} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading audit events…</span>
+              </td>
+            </tr>
+          )}
+          {!q.isLoading && !q.isError && (q.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={3} className="empty-row">No audit events for this threat model yet.</td>
+            </tr>
+          )}
           {(q.data ?? []).map((e) => (
             <tr key={String(e.id)}>
-              <td className="mono">{String(e.created_at)}</td>
+              <td className="mono">{formatDateTime(e.created_at)}</td>
               <td>{String(e.action)}</td>
               <td>
-                {String(e.resource_type)} {String(e.resource_id ?? "")}
+                <span className="mono">{String(e.resource_type)}</span>{" "}
+                {String(e.resource_id ?? "")}
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
@@ -3607,31 +3676,37 @@ function Remediation({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
       toast("Remediation updated");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
-        {q.isLoading && <div className="busy">Loading remediation…</div>}
-        {!q.isLoading && rows.length === 0 && (
-          <div className="empty">
-            No remediation tasks yet. Accept a finding-backed threat, or open a task from Findings.
-          </div>
-        )}
+      <div className="page">
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Task</th>
-                <th>Assignee</th>
-                <th>Due</th>
-                <th>Status</th>
+                <th scope="col">Task</th>
+                <th scope="col">Assignee</th>
+                <th scope="col">Due</th>
+                <th scope="col">Status</th>
               </tr>
             </thead>
             <tbody>
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={4} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading remediation…</span>
+                  </td>
+                </tr>
+              )}
+              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+                <tr>
+                  <td colSpan={4} className="empty-row">No remediation tasks yet. Accept a finding-backed threat, or open a task from Findings.</td>
+                </tr>
+              )}
               {rows.map((t) => (
                 <tr
                   key={String(t.id)}
@@ -3657,8 +3732,8 @@ function Remediation({ modelId }: { modelId: string }) {
         empty="Select a remediation task to read its evidence and jump to the parent finding."
         actions={
           selected ? (
-            <div className="stack" style={{ gap: 10 }}>
-              <label className="stack" style={{ gap: 4 }}>
+            <div className="stack-md">
+              <label className="field-tight">
                 <span className="kicker">Status</span>
                 <select
                   aria-label="Remediation status"
@@ -3672,7 +3747,7 @@ function Remediation({ modelId }: { modelId: string }) {
                   ))}
                 </select>
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Assignee</span>
                 <input
                   className="search"
@@ -3682,7 +3757,7 @@ function Remediation({ modelId }: { modelId: string }) {
                   placeholder="Owner or team"
                 />
               </label>
-              <label className="stack" style={{ gap: 4 }}>
+              <label className="field-tight">
                 <span className="kicker">Due date</span>
                 <input
                   type="date"
@@ -3724,7 +3799,7 @@ function Revisions({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["revisions", modelId] });
       toast("Named snapshot created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const restore = useMutation({
     mutationFn: (id: string) => client.restoreSnapshot(id),
@@ -3732,7 +3807,7 @@ function Revisions({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
       toast("Snapshot restored");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const diff = useQuery({
     queryKey: ["diff", modelId, from, to],
@@ -3757,20 +3832,21 @@ function Revisions({ modelId }: { modelId: string }) {
     const open = onOpen ?? focusOnCanvas;
     const targetOf = (item: { id: string; open_id?: string }) => item.open_id || item.id;
     return (
-      <div className="stack" style={{ gap: 8 }}>
-        <h3 style={{ margin: 0, fontSize: 14 }}>{title}</h3>
+      <div className="stack">
+        <h3 className="section-title">{title}</h3>
         {empty ? (
-          <p className="kicker" style={{ margin: 0 }}>
+          <p className="kicker">
             No changes
           </p>
         ) : (
+          <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Change</th>
-                <th>Item</th>
-                <th>Detail</th>
-                <th></th>
+                <th scope="col">Change</th>
+                <th scope="col">Item</th>
+                <th scope="col">Detail</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
@@ -3779,7 +3855,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>Added</td>
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
-                  <td>
+                  <td className="table-actions">
                     <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
@@ -3791,7 +3867,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>Removed</td>
                   <td>{item.label}</td>
                   <td className="mono">{item.id}</td>
-                  <td>
+                  <td className="table-actions">
                     <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
@@ -3803,7 +3879,7 @@ function Revisions({ modelId }: { modelId: string }) {
                   <td>Changed</td>
                   <td>{item.label}</td>
                   <td>{item.fields.join(", ")}</td>
-                  <td>
+                  <td className="table-actions">
                     <button className="btn" type="button" onClick={() => open(targetOf(item))}>
                       Open
                     </button>
@@ -3812,6 +3888,7 @@ function Revisions({ modelId }: { modelId: string }) {
               ))}
             </tbody>
           </table>
+          </div>
         )}
       </div>
     );
@@ -3821,7 +3898,7 @@ function Revisions({ modelId }: { modelId: string }) {
     <div className="page">
       <div className="row">
         <button className="btn btn-primary" onClick={() => snapshot.mutate()} disabled={snapshot.isPending}>
-          Create snapshot
+          {snapshot.isPending ? "Creating…" : "Create snapshot"}
         </button>
         <select value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Diff from revision">
           <option value="">From revision</option>
@@ -3840,9 +3917,16 @@ function Revisions({ modelId }: { modelId: string }) {
           ))}
         </select>
       </div>
+      {revisions.isError && (
+        <QueryError message={(revisions.error as Error).message} onRetry={() => void revisions.refetch()} />
+      )}
+      {snapshots.isError && (
+        <QueryError message={(snapshots.error as Error).message} onRetry={() => void snapshots.refetch()} />
+      )}
+      {diff.isError && <QueryError message={(diff.error as Error).message} onRetry={() => void diff.refetch()} />}
       {diff.data && (
-        <div className="stack" style={{ gap: 16 }}>
-          <p className="kicker" style={{ margin: 0 }}>
+        <div className="stack-lg">
+          <p className="kicker">
             {diff.data.scope} compare r{diff.data.from_revision} → r{diff.data.to_revision}
             {" · "}
             elements +{diff.data.elements.added.length}/−{diff.data.elements.removed.length}/~{diff.data.elements.changed.length}
@@ -3850,7 +3934,7 @@ function Revisions({ modelId }: { modelId: string }) {
             threats +{(diff.data.threats ?? emptyDiff).added.length}/−{(diff.data.threats ?? emptyDiff).removed.length}/~
             {(diff.data.threats ?? emptyDiff).changed.length}
           </p>
-          <p className="kicker" style={{ margin: 0 }}>
+          <p className="kicker">
             {diff.data.note}
           </p>
           {section("Elements", diff.data.elements)}
@@ -3872,44 +3956,58 @@ function Revisions({ modelId }: { modelId: string }) {
           {section("Evidence", diff.data.evidence ?? emptyDiff, (id) => openDomain("evidence", id))}
         </div>
       )}
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Revision</th>
-            <th>Summary</th>
-            <th>Created</th>
+            <th scope="col">Revision</th>
+            <th scope="col">Summary</th>
+            <th scope="col">Created</th>
           </tr>
         </thead>
         <tbody>
+          {(revisions.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={3} className="empty-row">No revisions captured yet.</td>
+            </tr>
+          )}
           {(revisions.data ?? []).map((r) => (
             <tr key={String(r.id)}>
               <td className="mono">{String(r.revision_number)}</td>
               <td>{String(r.summary ?? "")}</td>
-              <td className="mono">{String(r.created_at)}</td>
+              <td className="mono">{formatDate(r.created_at)}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Snapshot</th>
-            <th></th>
+            <th scope="col">Snapshot</th>
+            <th scope="col"></th>
           </tr>
         </thead>
         <tbody>
+          {(snapshots.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={2} className="empty-row">No snapshots yet. Create one to restore this state later.</td>
+            </tr>
+          )}
           {(snapshots.data ?? []).map((s) => (
             <tr key={String(s.id)}>
               <td>{String(s.name)}</td>
-              <td>
+              <td className="table-actions">
                 <button className="btn" onClick={() => restore.mutate(String(s.id))}>
-                  Restore
+                  {restore.isPending ? "Restoring…" : "Restore"}
                 </button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
@@ -4018,7 +4116,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
       toast("Reference recorded");
       await qc.invalidateQueries({ queryKey: ["references", modelId] });
     },
-    onError: (error: Error) => toast(error.message),
+    onError: (error: Error) => toast(error.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.deleteReference(id),
@@ -4026,17 +4124,17 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
       toast("Reference removed");
       await qc.invalidateQueries({ queryKey: ["references", modelId] });
     },
-    onError: (error: Error) => toast(error.message),
+    onError: (error: Error) => toast(error.message, "error"),
   });
   const rows = references.data ?? [];
   return (
-    <div className="page" style={{ paddingTop: 0 }}>
-      <h2 className="display" style={{ fontSize: 22, marginTop: 8 }}>
+    <div className="page">
+      <h2 className="display panel-title">
         References
       </h2>
       <p className="kicker">Link an external page to a record that already exists on this model.</p>
-      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
-        <label className="field" style={{ minWidth: 140 }}>
+      <div className="row toolbar toolbar-end">
+        <label className="field field-sm">
           <span>Record</span>
           <select
             value={relatedType}
@@ -4055,7 +4153,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             <option value="remediation">Remediation</option>
           </select>
         </label>
-        <label className="field" style={{ minWidth: 180 }}>
+        <label className="field field-md">
           <span>Record</span>
           <select
             value={relatedId}
@@ -4070,7 +4168,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             ))}
           </select>
         </label>
-        <label className="field" style={{ flex: "1 1 160px", minWidth: 140 }}>
+        <label className="field field-flex">
           <span>Title</span>
           <input
             className="search"
@@ -4079,7 +4177,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             aria-label="Reference title"
           />
         </label>
-        <label className="field" style={{ flex: "2 1 220px", minWidth: 180 }}>
+        <label className="field field-flex-2">
           <span>URL</span>
           <input
             className="search"
@@ -4090,19 +4188,24 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
           />
         </label>
         <button
-          className="btn primary"
+          className="btn btn-primary"
           type="button"
           disabled={create.isPending || !title.trim() || !url.trim() || !relatedId.trim()}
           onClick={() => create.mutate()}
         >
-          Record reference
+          {create.isPending ? "Recording…" : "Record reference"}
         </button>
       </div>
-      {references.isLoading && <div className="busy">Loading…</div>}
-      {!references.isLoading && rows.length === 0 && (
+      {references.isError && (
+        <QueryError message={(references.error as Error).message} onRetry={() => void references.refetch()} />
+      )}
+      {references.isLoading && (
+        <div className="busy" role="status" aria-busy="true">Loading references…</div>
+      )}
+      {!references.isLoading && !references.isError && rows.length === 0 && (
         <div className="empty">No external references on this model yet.</div>
       )}
-      <ul>
+      <ul className="stack-sm">
         {rows.map((row) => {
           const rowId = String(row.id);
           return (
@@ -4114,8 +4217,13 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             <a href={String(row.url ?? "")}>{String(row.title ?? row.url)}</a>
             {" · "}
             {String(row.related_type)} {String(row.related_id)}
-            <button className="btn" type="button" onClick={() => remove.mutate(rowId)}>
-              Remove reference
+            <button
+              className="btn btn-danger"
+              type="button"
+              disabled={remove.isPending}
+              onClick={() => remove.mutate(rowId)}
+            >
+              {remove.isPending ? "Removing…" : "Remove reference"}
             </button>
           </li>
           );
@@ -4197,7 +4305,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       toast("Evidence recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const download = useMutation({
     mutationFn: (id: string) => client.downloadEvidenceContent(id),
@@ -4209,7 +4317,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       anchor.click();
       URL.revokeObjectURL(href);
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const removeEvidence = useMutation({
     mutationFn: (id: string) => client.deleteEvidence(id),
@@ -4218,7 +4326,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       setSelectedId("");
       toast("Evidence removed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const relatedOptions = useMemo(() => {
     if (relatedType === "threat") {
@@ -4285,15 +4393,15 @@ function EvidencePanel({ modelId }: { modelId: string }) {
   }, [evidence.data, filter]);
 
   return (
-    <div className="page" style={{ paddingTop: 12 }}>
-      <h2 className="display" style={{ fontSize: 22, marginTop: 0 }}>
+    <div className="page">
+      <h2 className="display panel-title">
         Evidence
       </h2>
       <p className="kicker">
         Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, or remediation. Do not invent evidence.
       </p>
-      <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap", alignItems: "end" }}>
-        <label className="field" style={{ minWidth: 140 }}>
+      <div className="row toolbar toolbar-end">
+        <label className="field field-sm">
           <span>Kind</span>
           <select
             value={kind}
@@ -4305,7 +4413,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
             <option value="file">File</option>
           </select>
         </label>
-        <label className="field" style={{ flex: "1 1 180px", minWidth: 160 }}>
+        <label className="field field-flex">
           <span>Title</span>
           <input
             className="search"
@@ -4316,7 +4424,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           />
         </label>
         {kind === "note" ? (
-          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+          <label className="field field-flex-2">
             <span>Note</span>
             <input
               className="search"
@@ -4328,7 +4436,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           </label>
         ) : null}
         {kind === "url" ? (
-          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+          <label className="field field-flex-2">
             <span>URL</span>
             <input
               className="search"
@@ -4340,7 +4448,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           </label>
         ) : null}
         {kind === "file" ? (
-          <label className="field" style={{ flex: "2 1 240px", minWidth: 200 }}>
+          <label className="field field-flex-2">
             <span>File (max 2 MiB)</span>
             <input
               type="file"
@@ -4349,7 +4457,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
             />
           </label>
         ) : null}
-        <label className="field" style={{ minWidth: 140 }}>
+        <label className="field field-sm">
           <span>Related</span>
           <select
             value={relatedType}
@@ -4370,7 +4478,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           </select>
         </label>
         {relatedType ? (
-          <label className="field" style={{ minWidth: 180 }}>
+          <label className="field field-md">
             <span>Record</span>
             <select
               value={relatedId}
@@ -4402,10 +4510,8 @@ function EvidencePanel({ modelId }: { modelId: string }) {
           Add evidence
         </button>
       </div>
-      <div className="row" style={{ marginBottom: 10 }}>
-        <input
-          className="search"
-          style={{ maxWidth: 280 }}
+      <div className="row toolbar">
+        <input className="search filter-input"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter evidence"
@@ -4415,24 +4521,23 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       {evidence.isError && (
         <QueryError message={(evidence.error as Error).message} onRetry={() => void evidence.refetch()} />
       )}
-      {evidence.isLoading && <div className="busy">Loading evidence…</div>}
       {!evidence.isLoading && !evidence.isError && (
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Title</th>
-                <th>Kind</th>
-                <th>Related</th>
-                <th>Content</th>
-                <th>Created</th>
-                <th />
+                <th scope="col">Title</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Related</th>
+                <th scope="col">Content</th>
+                <th scope="col">Created</th>
+                <th scope="col" />
               </tr>
             </thead>
             <tbody>
               {visible.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="muted">
+                  <td colSpan={6} className="empty-row">
                     No evidence yet. Add a note, URL, or file citation for this model.
                   </td>
                 </tr>
@@ -4479,8 +4584,8 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                           content || "—"
                         )}
                       </td>
-                      <td className="mono">{String(row.created_at ?? "").slice(0, 19)}</td>
-                      <td>
+                      <td className="mono">{formatDate(row.created_at)}</td>
+                      <td className="table-actions">
                         {kindLabel === "file" && row.storage_ref ? (
                           <button
                             className="btn"
@@ -4550,7 +4655,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
       toast("Asset recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const createData = useMutation({
     mutationFn: () =>
@@ -4564,7 +4669,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
       toast("Data object recorded");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const removeAsset = useMutation({
     mutationFn: (id: string) => client.deleteAsset(id),
@@ -4572,7 +4677,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
       toast("Asset removed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const removeData = useMutation({
     mutationFn: (id: string) => client.deleteDataObject(id),
@@ -4580,7 +4685,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
       toast("Data object removed");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const linkAsset = useMutation({
     mutationFn: ({ id, elementIds }: { id: string; elementIds: string[] }) =>
@@ -4589,7 +4694,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
       toast("Asset linked to architecture");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const linkData = useMutation({
     mutationFn: ({ id, elementIds }: { id: string; elementIds: string[] }) =>
@@ -4598,22 +4703,20 @@ function AssetsData({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
       toast("Data object linked to architecture");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
 
   return (
     <div className="workspace-body">
-      <div className="page" style={{ paddingTop: 12 }}>
-        <h2 className="display" style={{ fontSize: 22, marginTop: 0 }}>
+      <div className="page">
+        <h2 className="display panel-title">
           Assets
         </h2>
         <p className="kicker">
           Business assets in scope for this threat model — link them to canvas elements when known.
         </p>
-        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-          <input
-            className="search"
-            style={{ maxWidth: 220 }}
+        <div className="row toolbar">
+          <input className="search filter-input"
             value={assetName}
             onChange={(e) => setAssetName(e.target.value)}
             placeholder="Asset name"
@@ -4640,20 +4743,22 @@ function AssetsData({ modelId }: { modelId: string }) {
         {assets.isError && (
           <QueryError message={(assets.error as Error).message} onRetry={() => void assets.refetch()} />
         )}
-        {!assets.isLoading && (assets.data?.length ?? 0) === 0 && (
-          <div className="empty">No assets yet. Record what you are protecting.</div>
-        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Classification</th>
-                <th>Linked elements</th>
-                <th></th>
+                <th scope="col">Name</th>
+                <th scope="col">Classification</th>
+                <th scope="col">Linked elements</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
+              {(assets.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} className="empty-row">No assets yet. Record what you are protecting.</td>
+                </tr>
+              )}
               {(assets.data ?? []).map((row) => {
                 const assetId = String(row.id);
                 const linked = assetElementIds(row);
@@ -4670,9 +4775,9 @@ function AssetsData({ modelId }: { modelId: string }) {
                     <td>{String(row.name)}</td>
                     <td className="mono">{String(row.classification ?? "—")}</td>
                     <td>
-                      <div className="stack" style={{ gap: 6 }}>
+                      <div className="stack-sm">
                         <span className="mono">{linkedNames || "—"}</span>
-                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <div className="row-sm">
                           <select
                             aria-label={`Link element for ${String(row.name)}`}
                             value={pick}
@@ -4741,14 +4846,12 @@ function AssetsData({ modelId }: { modelId: string }) {
           </table>
         </div>
 
-        <h2 className="display" style={{ fontSize: 22, marginTop: 28 }}>
+        <h2 className="display panel-title-sub">
           Data objects
         </h2>
         <p className="kicker">Sensitive data types that may flow through the architecture — link them to components or stores.</p>
-        <div className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
-          <input
-            className="search"
-            style={{ maxWidth: 220 }}
+        <div className="row toolbar">
+          <input className="search filter-input"
             value={dataName}
             onChange={(e) => setDataName(e.target.value)}
             placeholder="Data object name"
@@ -4778,20 +4881,22 @@ function AssetsData({ modelId }: { modelId: string }) {
             onRetry={() => void dataObjects.refetch()}
           />
         )}
-        {!dataObjects.isLoading && (dataObjects.data?.length ?? 0) === 0 && (
-          <div className="empty">No data objects yet. Name the data categories at risk.</div>
-        )}
         <div className="table-wrap">
           <table className="table">
             <thead>
               <tr>
-                <th>Name</th>
-                <th>Sensitivity</th>
-                <th>Linked elements</th>
-                <th></th>
+                <th scope="col">Name</th>
+                <th scope="col">Sensitivity</th>
+                <th scope="col">Linked elements</th>
+                <th scope="col"></th>
               </tr>
             </thead>
             <tbody>
+              {(dataObjects.data ?? []).length === 0 && (
+                <tr>
+                  <td colSpan={4} className="empty-row">No data objects yet. Name the data categories at risk.</td>
+                </tr>
+              )}
               {(dataObjects.data ?? []).map((row) => {
                 const dataId = String(row.id);
                 const linked = assetElementIds(row);
@@ -4808,9 +4913,9 @@ function AssetsData({ modelId }: { modelId: string }) {
                     <td>{String(row.name)}</td>
                     <td className="mono">{String(row.sensitivity ?? "—")}</td>
                     <td>
-                      <div className="stack" style={{ gap: 6 }}>
+                      <div className="stack-sm">
                         <span className="mono">{linkedNames || "—"}</span>
-                        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                        <div className="row-sm">
                           <select
                             aria-label={`Link element for ${String(row.name)}`}
                             value={pick}
@@ -4918,7 +5023,7 @@ function Libraries({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["libraries"] });
       toast("Project library item created");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const addThreat = useMutation({
     mutationFn: (id: string) => {
@@ -4943,7 +5048,7 @@ function Libraries({ modelId }: { modelId: string }) {
       setTab("threats");
       toast("Threat added from library");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const addControl = useMutation({
     mutationFn: (controlId: string) => client.createControl(modelId, { control_id: controlId }),
@@ -4954,18 +5059,24 @@ function Libraries({ modelId }: { modelId: string }) {
       setTab("controls");
       toast("Control added to this model");
     },
-    onError: (err: Error) => toast(err.message),
+    onError: (err: Error) => toast(err.message, "error"),
   });
   const elementOptions = architecture.data?.elements ?? [];
   return (
     <div className="page">
-      <h2 className="display" style={{ fontSize: 22 }}>
+      <h2 className="display panel-title">
         Threat library
       </h2>
       <p className="kicker">
         Showing global, organization, and this project&apos;s library items. Add to the model creates a formal threat
         plus scenario, risk, finding, and remediation.
       </p>
+      {threats.isError && (
+        <QueryError message={(threats.error as Error).message} onRetry={() => void threats.refetch()} />
+      )}
+      {controls.isError && (
+        <QueryError message={(controls.error as Error).message} onRetry={() => void controls.refetch()} />
+      )}
       <form
         className="row"
         onSubmit={(e) => {
@@ -4978,16 +5089,14 @@ function Libraries({ modelId }: { modelId: string }) {
         }}
       >
         <input
-          className="search"
-          style={{ width: 160 }}
+          className="search field-sm"
           value={libraryId}
           onChange={(e) => setLibraryId(e.target.value)}
           aria-label="Project library id"
           placeholder="library id"
         />
         <input
-          className="search"
-          style={{ width: 180 }}
+          className="search field-md"
           value={libraryName}
           onChange={(e) => setLibraryName(e.target.value)}
           aria-label="Project library name"
@@ -5003,7 +5112,7 @@ function Libraries({ modelId }: { modelId: string }) {
           Add project library item
         </button>
       </form>
-      <label className="stack" style={{ gap: 4, maxWidth: 480 }}>
+      <label className="field-tight field-wide">
         <span className="kicker">Affected element ids when adding (comma-separated, optional)</span>
         <input
           className="search"
@@ -5021,28 +5130,34 @@ function Libraries({ modelId }: { modelId: string }) {
           ))}
         </datalist>
       </label>
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Name</th>
-            <th>Scope</th>
-            <th>Severity</th>
-            <th>STRIDE</th>
-            <th>Taxonomy</th>
-            <th />
+            <th scope="col">Name</th>
+            <th scope="col">Scope</th>
+            <th scope="col">Severity</th>
+            <th scope="col">STRIDE</th>
+            <th scope="col">Taxonomy</th>
+            <th scope="col" />
           </tr>
         </thead>
         <tbody>
+          {(threats.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={6} className="empty-row">No threat library items are visible to this project.</td>
+            </tr>
+          )}
           {(threats.data ?? []).map((t) => (
             <tr key={String(t.id ?? t.library_id)}>
               <td>{String(t.name)}</td>
               <td>{String(t.scope ?? "global")}</td>
               <td>{String(t.severity)}</td>
               <td>{String(t.stride)}</td>
-              <td className="mono" style={{ fontSize: 12 }}>
+              <td className="mono">
                 {formatTaxonomy(t)}
               </td>
-              <td>
+              <td className="table-actions">
                 <button
                   className="btn"
                   type="button"
@@ -5056,30 +5171,37 @@ function Libraries({ modelId }: { modelId: string }) {
           ))}
         </tbody>
       </table>
-      <h2 className="display" style={{ fontSize: 22 }}>
+      </div>
+      <h2 className="display panel-title">
         Control catalog
       </h2>
       <p className="kicker">Add a catalog control as an implementation on this threat model, then verify it under Controls.</p>
+      <div className="table-wrap">
       <table className="table">
         <thead>
           <tr>
-            <th>Control</th>
-            <th>Description</th>
-            <th>Evidence required</th>
-            <th>Taxonomy</th>
-            <th />
+            <th scope="col">Control</th>
+            <th scope="col">Description</th>
+            <th scope="col">Evidence required</th>
+            <th scope="col">Taxonomy</th>
+            <th scope="col" />
           </tr>
         </thead>
         <tbody>
+          {(controls.data ?? []).length === 0 && (
+            <tr>
+              <td colSpan={5} className="empty-row">No catalog controls available.</td>
+            </tr>
+          )}
           {(controls.data ?? []).map((c) => (
             <tr key={String(c.control_id)}>
               <td>{String(c.name ?? c.control_id)}</td>
               <td>{String(c.description ?? "")}</td>
               <td>{String(c.evidence_requirements ?? "")}</td>
-              <td className="mono" style={{ fontSize: 12 }}>
+              <td className="mono">
                 {formatTaxonomy(c)}
               </td>
-              <td>
+              <td className="table-actions">
                 <button
                   className="btn"
                   type="button"
@@ -5093,6 +5215,7 @@ function Libraries({ modelId }: { modelId: string }) {
           ))}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }
