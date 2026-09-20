@@ -11,7 +11,6 @@ Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and
 - Default storage: local filesystem; storage abstraction may support S3-compatible backends.
 - Frontend: React + TypeScript + Vite, React Router, TanStack Query, Zustand, Radix UI, XYFlow/React Flow.
 - API: REST `/api/v1` + SSE.
-- OpenAPI is generated from Rust/utoipa and is the API contract. The frontend may use a hand-maintained client kept in sync with OpenAPI until codegen is wired.
 - CLI and HTTP API must share application/domain services.
 - Threat Model is the canonical domain model; Canvas is only a view/projection.
 - Threat, Threat Scenario, Risk and Control are separate concepts.
