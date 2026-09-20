@@ -1666,6 +1666,9 @@ async fn get_import_draft(
     Auth(ctx): Auth,
     Path(id): Path<String>,
 ) -> AppResult<Json<serde_json::Value>> {
+    // `null` means the model has no staged import. That is an ordinary answer,
+    // not a 404: the workspace asks on every load and a 404 would log an error
+    // each time for a model that simply has nothing pending.
     Ok(Json(serde_json::to_value(
         application::get_import_draft(&state.pool, &ctx, &id).await?,
     )?))

@@ -7352,7 +7352,7 @@ pub async fn get_import_draft(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     model_id: &str,
-) -> AppResult<ImportDraftView> {
+) -> AppResult<Option<ImportDraftView>> {
     load_import_draft_view(pool, ctx, model_id).await
 }
 
@@ -8377,7 +8377,7 @@ async fn load_import_draft_view(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     model_id: &str,
-) -> AppResult<ImportDraftView> {
+) -> AppResult<Option<ImportDraftView>> {
     let _ = get_model(pool, ctx, model_id).await?;
     let row: Option<(String, String, String, String)> = sqlx::query_as(
         "SELECT id, source_format, payload_json, issues_json FROM import_drafts WHERE model_id=? AND organization_id=?",
@@ -8386,12 +8386,16 @@ async fn load_import_draft_view(
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?;
-    let (id, format, payload, issues_json) =
-        row.ok_or_else(|| AppError::NotFound("import draft".into()))?;
+    // A model with no pending import is a normal state, not a missing resource:
+    // every workspace load asks for the draft, so answering 404 here turned an
+    // ordinary "nothing staged" into a console error on each visit.
+    let Some((id, format, payload, issues_json)) = row else {
+        return Ok(None);
+    };
     let parsed = CanonicalModel::from_json(&payload)?;
     let issues: Vec<ValidationIssue> = serde_json::from_str(&issues_json).unwrap_or_default();
     let current = canonical_for_model(pool, ctx, model_id).await?;
-    Ok(ImportDraftView {
+    Ok(Some(ImportDraftView {
         id,
         model_id: model_id.to_string(),
         status: "draft".into(),
@@ -8404,7 +8408,7 @@ async fn load_import_draft_view(
             flows: parsed.flows.len(),
             boundaries: parsed.boundaries.len(),
         },
-    })
+    }))
 }
 
 pub async fn list_audit(

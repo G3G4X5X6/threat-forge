@@ -558,14 +558,9 @@ export const client = {
     api<Record<string, unknown>>("/retention-policy/purge", { method: "POST" }),
   importModel: (id: string, content: string) =>
     api<ImportDraft>(`/threat-models/${id}/import`, { method: "POST", body: JSON.stringify({ content }) }),
-  importDraft: async (id: string) => {
-    try {
-      return await api<ImportDraft>(`/threat-models/${id}/import-draft`);
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 404) return null;
-      throw err;
-    }
-  },
+  // A model with nothing staged answers with a null body, so this is a normal
+  // result rather than an error the caller has to catch.
+  importDraft: (id: string) => api<ImportDraft | null>(`/threat-models/${id}/import-draft`),
   commitImportDraft: (id: string) =>
     api<Architecture>(`/threat-models/${id}/import-draft/commit`, { method: "POST" }),
   discardImportDraft: (id: string) =>

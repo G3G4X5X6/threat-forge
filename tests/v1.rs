@@ -5343,7 +5343,13 @@ async fn import_creates_a_reviewable_draft_until_commit() {
             Some(&token),
         )
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+    // A model with nothing staged answers with a null body rather than a 404, so
+    // the workspace's per-load probe is not an error.
+    assert_eq!(status, StatusCode::OK, "{missing}");
+    assert!(
+        missing.is_null(),
+        "committed draft must report as absent: {missing}"
+    );
 
     let (status, unauth) = app
         .json(
