@@ -287,6 +287,45 @@ describe("shared control primitives", () => {
   });
 });
 
+describe("uniform form toolbars", () => {
+  it("gives every uniform field one width and lets its caption wrap inside it", () => {
+    expect(css).toMatch(/\.field-tight\.field-uniform\s*\{[^}]*grid-template-columns:\s*minmax\(\s*0/);
+    for (const token of ["sm", "md", "lg"]) {
+      expect(css, `data-width="${token}" has no field width`).toMatch(
+        new RegExp(`\\.field-uniform\\[data-width="${token}"\\]\\s*\\{[^}]*width:\\s*\\d+px`),
+      );
+    }
+  });
+
+  it("lets a uniform field's control fill the field instead of the browser default", () => {
+    const style = document.createElement("style");
+    style.textContent = css;
+    document.head.append(style);
+    document.body.innerHTML = `
+      <form class="row toolbar toolbar-end">
+        <label class="field-tight field-uniform" data-width="sm">
+          <span class="kicker">Severity</span>
+          <select aria-label="Severity"><option>high</option></select>
+        </label>
+        <label class="field-tight field-uniform" data-width="sm">
+          <span class="kicker">STRIDE</span>
+          <input aria-label="STRIDE" />
+        </label>
+        <button class="btn" type="submit">Record threat</button>
+      </form>
+    `;
+    const select = document.querySelector("select") as HTMLElement;
+    const input = document.querySelector("input") as HTMLElement;
+    expect(select).toBeInstanceOf(HTMLSelectElement);
+    // A bare native input and a select must agree, and neither may keep the
+    // browser's own width or the bare `select { min-width: 10em }` fallback.
+    expect(getComputedStyle(select).width).toBe(getComputedStyle(input).width);
+    expect(getComputedStyle(select).width).toBe("100%");
+    expect(getComputedStyle(select).height).toBe("var(--control-height)");
+    expect(parseFloat(getComputedStyle(input).minWidth)).toBe(0);
+  });
+});
+
 describe("stylesheet structure", () => {
   it("keeps every brace paired, so a partial edit cannot silently void later rules", () => {
     const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\([^)]*\)/g, "");

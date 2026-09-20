@@ -210,18 +210,18 @@ p.kicker, .kicker > p { margin: 0; }
   min-width: 0;
 }
 .field > span { color: var(--mute); font-size: var(--text-md); }
-.field input, .field textarea, .field select, .search, select {
+.field input, .field textarea, .field select, .field-uniform > input, .field-uniform > select, .search, select {
   border: 1px solid var(--rule-strong);
   background-color: var(--sheet);
   padding: 0 var(--control-pad-x);
   border-radius: 0;
   line-height: var(--leading-snug);
 }
-.field input, .field select, .search, select {
+.field input, .field select, .field-uniform > input, .field-uniform > select, .search, select {
   height: var(--control-height);
   min-height: var(--control-height);
 }
-.field input, .field select, .search {
+.field input, .field select, .field-uniform > input, .field-uniform > select, .search {
   width: 100%;
 }
 .field textarea {
@@ -598,6 +598,29 @@ select:disabled {
 .search.field-xl, .field-xl { width: auto; max-width: 100%; min-width: 280px; }
 .field-flex { flex: 1 1 160px; min-width: 140px; }
 .field-flex-2 { flex: 2 1 220px; min-width: 180px; }
+/* --- Uniform form toolbars --------------------------------------------
+   `.field-tight.field-uniform` is the labelled form field of a control row —
+   a filter above a list, or the "record a threat" form. Every field in one
+   such row shares one width, so the row reads as a single control strip
+   instead of a ragged line of browser-default boxes.
+
+   The width lives on the field, and the control fills it. Sizing the control
+   alone does not work: a native input keeps its own default width and a
+   `<select>` keeps `min-width: 10em`, so columns drift apart by control type.
+   A caption longer than its control wraps instead of widening the field.
+   Nested in a wrapping `.row`, `.toolbar` fields sit at their own width. */
+.field-tight.field-uniform {
+  grid-template-columns: minmax(0, 1fr);
+  align-self: start;
+}
+.field-tight.field-uniform > input,
+.field-tight.field-uniform > select {
+  width: 100%;
+  min-width: 0;
+}
+.field-tight.field-uniform[data-width="sm"] { width: 160px; max-width: 100%; }
+.field-tight.field-uniform[data-width="md"] { width: 220px; max-width: 100%; }
+.field-tight.field-uniform[data-width="lg"] { width: 320px; max-width: 100%; }
 /* A filter box above a list or table. */
 .filter-input { max-width: 340px; }
 /* A bordered code editor inside a form, e.g. the rule YAML draft. */

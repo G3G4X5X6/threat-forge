@@ -1622,7 +1622,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               addManualThreat.mutate();
             }}
           >
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="lg">
               <span className="kicker">Record a threat the rules did not find</span>
               <input
                 aria-label="New threat title"
@@ -1632,7 +1632,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 className="field-lg"
               />
             </label>
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="sm">
               <span className="kicker">Severity</span>
               <select
                 aria-label="New threat severity"
@@ -1646,7 +1646,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 ))}
               </select>
             </label>
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="sm">
               <span className="kicker">STRIDE</span>
               <input
                 aria-label="New threat stride"
@@ -1655,7 +1655,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="optional"
               />
             </label>
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="lg">
               <span className="kicker">Description</span>
               <input
                 aria-label="New threat description"
@@ -1685,7 +1685,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               addScenario.mutate();
             }}
           >
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="md">
               <span className="kicker">Threat</span>
               <select
                 aria-label="Scenario threat"
@@ -1700,7 +1700,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 ))}
               </select>
             </label>
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="lg">
               <span className="kicker">Title</span>
               <input
                 aria-label="New scenario title"
@@ -1709,7 +1709,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="How the threat happens"
               />
             </label>
-            <label className="field-tight">
+            <label className="field-tight field-uniform" data-width="sm">
               <span className="kicker">Actor</span>
               <input
                 aria-label="New scenario actor"
