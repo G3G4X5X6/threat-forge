@@ -462,6 +462,27 @@ select:disabled {
 }
 
 .admin-block h2 { margin: 0; font-size: var(--text-3xl); }
+/* Section strip — the same active-underline idiom as the workspace tab strip, so a
+   sectioned area (Administration, Findings Center) reads as one surface rather
+   than a second design. */
+.section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--rule);
+}
+.section-nav a {
+  padding: var(--space-3) var(--space-4);
+  color: var(--mute);
+  border-bottom: 2px solid transparent;
+  font-size: var(--text-sm);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.section-nav a:hover { color: var(--ink); }
+.section-nav a[aria-current="page"] {
+  color: var(--ink);
+  border-bottom-color: var(--patina);
+}
 .matrix {
   display: grid;
   grid-template-columns: repeat(5, 40px);
