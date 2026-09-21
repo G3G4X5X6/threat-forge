@@ -1,4 +1,4 @@
-# AGENTS.md — Threat Modeling Platform
+# AGENTS.md — Threat Forge
 
 ## Mission
 Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and Microservice threat modeling.
@@ -51,4 +51,4 @@ AI Agent, code-to-threat-model generation, real-time collaborative editing, auto
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.
 
-`THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md` is generated verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it: edit the source document, then run `python3 scripts/generate_spec.py`. CI runs `python3 scripts/generate_spec.py --check` and fails when it is stale.
+`THREAT-FORGE-ENGINEERING-SPEC.md` is generated verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it: edit the source document, then run `python3 scripts/generate_spec.py`. CI runs `python3 scripts/generate_spec.py --check` and fails when it is stale.

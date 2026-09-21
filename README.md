@@ -1,4 +1,4 @@
-# Threat Modeling Platform
+# Threat Forge
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
@@ -81,7 +81,7 @@ Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + 
 
 ## Repository layout
 - `docs/`: the engineering specification, one document per topic.
-- `THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
+- `THREAT-FORGE-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
 - `scripts/`: repository tooling.
 - `schemas/`: canonical JSON Schema and API/domain schemas.
 - `rules/`: YAML rule packs (built-in expression DSL) and tests.

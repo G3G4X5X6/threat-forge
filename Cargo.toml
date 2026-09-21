@@ -1,17 +1,17 @@
 [package]
-name = "threat-modeling"
+name = "threat-forge"
 version = "0.1.0"
 edition = "2021"
 description = "Security Engineering IDE for SDL, Web/API and cloud-native threat modeling"
 license = "Apache-2.0"
-default-run = "threat-modeling"
+default-run = "threat-forge"
 
 [[bin]]
-name = "threat-modeling"
+name = "threat-forge"
 path = "src/main.rs"
 
 [lib]
-name = "threat_modeling"
+name = "threat_forge"
 path = "src/lib.rs"
 
 [dependencies]

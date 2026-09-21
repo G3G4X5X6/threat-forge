@@ -2,15 +2,15 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 
-use threat_modeling::application;
-use threat_modeling::config::AppConfig;
-use threat_modeling::db;
-use threat_modeling::engines::rule::{builtin_rules, parse_rule};
-use threat_modeling::engines::{analyze_with_rules, validate};
-use threat_modeling::state::AppState;
+use threat_forge::application;
+use threat_forge::config::AppConfig;
+use threat_forge::db;
+use threat_forge::engines::rule::{builtin_rules, parse_rule};
+use threat_forge::engines::{analyze_with_rules, validate};
+use threat_forge::state::AppState;
 
 #[derive(Parser)]
-#[command(name = "threat-modeling", about = "Threat Modeling Platform")]
+#[command(name = "threat-forge", about = "Threat Forge")]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -108,7 +108,7 @@ async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "threat_modeling=info,tower_http=info".into()),
+                .unwrap_or_else(|_| "threat_forge=info,tower_http=info".into()),
         )
         .init();
 
@@ -130,7 +130,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let pool = db::connect(&config).await?;
             let state = AppState::new(pool, config.clone());
             application::spawn_workers(state.clone());
-            let app = threat_modeling::api::router(state);
+            let app = threat_forge::api::router(state);
             let listener = tokio::net::TcpListener::bind(&config.bind).await?;
             tracing::info!("listening on http://{}", config.bind);
             axum::serve(listener, app).await?;
@@ -146,14 +146,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             for issue in &issues {
                 println!("{} {}: {}", issue.level, issue.code, issue.message);
             }
-            if threat_modeling::engines::validation::has_errors(&issues) {
+            if threat_forge::engines::validation::has_errors(&issues) {
                 std::process::exit(2);
             }
         }
         Commands::Analyze { model } => {
             let text = std::fs::read_to_string(&model)?;
             let (issues, hits) = application::file_analyze(&text)?;
-            if threat_modeling::engines::validation::has_errors(&issues) {
+            if threat_forge::engines::validation::has_errors(&issues) {
                 for issue in issues {
                     eprintln!("{} {}: {}", issue.level, issue.code, issue.message);
                 }
@@ -171,7 +171,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Import { file } => {
             let text = std::fs::read_to_string(&file)?;
             let (issues, _) = application::file_analyze(&text)?;
-            if threat_modeling::engines::validation::has_errors(&issues) {
+            if threat_forge::engines::validation::has_errors(&issues) {
                 std::process::exit(2);
             }
             println!("canonical model parsed successfully");
@@ -204,10 +204,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Rule(RuleCmd::Simulate { model, rule }) => {
             let text = std::fs::read_to_string(model)?;
-            let parsed = threat_modeling::canonical::CanonicalModel::from_yaml(&text)
-                .or_else(|_| threat_modeling::canonical::CanonicalModel::from_json(&text))?;
+            let parsed = threat_forge::canonical::CanonicalModel::from_yaml(&text)
+                .or_else(|_| threat_forge::canonical::CanonicalModel::from_json(&text))?;
             let issues = validate(&parsed);
-            if threat_modeling::engines::validation::has_errors(&issues) {
+            if threat_forge::engines::validation::has_errors(&issues) {
                 std::process::exit(2);
             }
             let yaml = std::fs::read_to_string(rule)?;
@@ -237,7 +237,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Plugin { action } => {
             let config = AppConfig::load(None, None, false);
-            let plugins = threat_modeling::plugin::installed(&config.data_dir.join("plugins"));
+            let plugins = threat_forge::plugin::installed(&config.data_dir.join("plugins"));
             println!("plugin runtime is deny-by-default ({action}); WASM execution deferred");
             for plugin in plugins {
                 println!(
@@ -248,7 +248,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Attack(AttackCmd::Extract { stix, out }) => {
             let raw = std::fs::read_to_string(&stix)?;
-            match threat_modeling::engines::attack::extract_enterprise_stix(&raw) {
+            match threat_forge::engines::attack::extract_enterprise_stix(&raw) {
                 Ok(catalog) => {
                     if let Some(parent) = out.parent() {
                         if !parent.as_os_str().is_empty() {

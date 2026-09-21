@@ -3,7 +3,7 @@
 ## Primary
 Single binary:
 ```bash
-./threat-modeling server
+./threat-forge server
 ```
 
 The binary embeds the React static build and built-in resources.
@@ -29,7 +29,7 @@ SQLite + local filesystem. Attachment bytes live under `{THREAT_MODEL_HOME}/atta
 Binary and data are separate. Startup runs SQLx pending migrations safely.
 
 ## Backup
-Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-modeling backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
+Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-forge backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
 
 ## Docker
 `docker compose up --build` runs the single binary as a non-root user with `THREAT_MODEL_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.

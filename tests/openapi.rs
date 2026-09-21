@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use threat_modeling::api::ApiDoc;
+use threat_forge::api::ApiDoc;
 use utoipa::OpenApi;
 
 /// `(METHOD, /api/v1/path)` pairs the router registers.

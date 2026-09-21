@@ -5,11 +5,11 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use threat_modeling::api;
-use threat_modeling::application;
-use threat_modeling::config::AppConfig;
-use threat_modeling::db;
-use threat_modeling::state::AppState;
+use threat_forge::api;
+use threat_forge::application;
+use threat_forge::config::AppConfig;
+use threat_forge::db;
+use threat_forge::state::AppState;
 
 /// Base64 of 32 x 0x07 bytes: a valid `THREAT_MODEL_ENCRYPTION_KEY` for TOTP tests.
 const TEST_MFA_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
@@ -3259,8 +3259,8 @@ async fn candidates_inbox_lists_pending_org_rows() {
         "{after}"
     );
 
-    let ts = threat_modeling::ids::now();
-    let hash = threat_modeling::auth::hash_password("password123").unwrap();
+    let ts = threat_forge::ids::now();
+    let hash = threat_forge::auth::hash_password("password123").unwrap();
     sqlx::query(
         "INSERT INTO organizations (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
     )
@@ -10604,7 +10604,7 @@ async fn mfa_enrolment_issues_a_challenge_and_recovery_codes_are_single_use() {
     assert_eq!(status_body["enabled"], false, "{status_body}");
 
     // Confirming with a live code enables MFA and returns the recovery codes once.
-    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let code = threat_forge::mfa::code_at(&secret, mfa_unix_now()).unwrap();
     let (status, body) = app
         .json(
             "POST",
@@ -10642,7 +10642,7 @@ async fn mfa_enrolment_issues_a_challenge_and_recovery_codes_are_single_use() {
         )
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let code = threat_forge::mfa::code_at(&secret, mfa_unix_now()).unwrap();
     let (status, body) = app
         .json(
             "POST",
@@ -10722,7 +10722,7 @@ async fn mfa_enrolment_issues_a_challenge_and_recovery_codes_are_single_use() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     // ...and a valid code.
-    let code = threat_modeling::mfa::code_at(&secret, mfa_unix_now()).unwrap();
+    let code = threat_forge::mfa::code_at(&secret, mfa_unix_now()).unwrap();
     let (status, body) = app
         .json(
             "POST",

@@ -1,7 +1,7 @@
 //! Database integrity checks that do not need the HTTP surface.
 
 use tempfile::TempDir;
-use threat_modeling::db;
+use threat_forge::db;
 
 async fn fresh_pool() -> (TempDir, sqlx::SqlitePool) {
     let dir = tempfile::tempdir().unwrap();

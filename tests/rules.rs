@@ -8,9 +8,9 @@
 //! rename silently orphans stored review decisions. Adding or renaming a rule is therefore a
 //! deliberate edit to this file rather than an accident.
 
-use threat_modeling::canonical::CanonicalModel;
-use threat_modeling::db;
-use threat_modeling::engines::rule::{
+use threat_forge::canonical::CanonicalModel;
+use threat_forge::db;
+use threat_forge::engines::rule::{
     analyze_model, builtin_rules, pack_of, packs_for_profile, RuleDef,
 };
 

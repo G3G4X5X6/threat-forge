@@ -24,12 +24,12 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --create-home --uid 10001 --user-group threatforge \
     && install -d -o threatforge -g threatforge /data
-COPY --from=build /app/target/release/threat-modeling /usr/local/bin/threat-modeling
+COPY --from=build /app/target/release/threat-forge /usr/local/bin/threat-forge
 ENV THREAT_MODEL_HOME=/data \
     THREAT_MODEL_BIND=0.0.0.0:8080 \
-    RUST_LOG=threat_modeling=info,tower_http=info
+    RUST_LOG=threat_forge=info,tower_http=info
 USER threatforge
 VOLUME ["/data"]
 EXPOSE 8080
-ENTRYPOINT ["threat-modeling"]
+ENTRYPOINT ["threat-forge"]
 CMD ["server"]

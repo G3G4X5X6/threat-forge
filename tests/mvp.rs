@@ -5,11 +5,11 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use threat_modeling::api;
-use threat_modeling::application;
-use threat_modeling::config::AppConfig;
-use threat_modeling::db;
-use threat_modeling::state::AppState;
+use threat_forge::api;
+use threat_forge::application;
+use threat_forge::config::AppConfig;
+use threat_forge::db;
+use threat_forge::state::AppState;
 
 struct TestApp {
     _dir: TempDir,
@@ -442,7 +442,7 @@ async fn mvp_closed_loop_and_tenant_isolation() {
 async fn cli_file_analyze_example_has_findings() {
     let yaml = include_str!("../examples/example-threat-model.yaml");
     let (issues, hits) = application::file_analyze(yaml).unwrap();
-    assert!(!threat_modeling::engines::validation::has_errors(&issues));
+    assert!(!threat_forge::engines::validation::has_errors(&issues));
     assert!(hits
         .iter()
         .any(|h| h.rule_id == "api.missing-authentication"));
@@ -455,7 +455,7 @@ async fn cli_file_export_rewrites_wrappers_and_rejects_pdf() {
     let html = application::file_export(&markdown, "html").unwrap();
     assert!(html.contains("<pre>"), "{html}");
     let (issues, _) = application::file_analyze(&html).unwrap();
-    assert!(!threat_modeling::engines::validation::has_errors(&issues));
+    assert!(!threat_forge::engines::validation::has_errors(&issues));
     let err = application::file_export(yaml, "pdf").unwrap_err();
     assert!(err.to_string().to_lowercase().contains("deferred"), "{err}");
     let model = application::file_model(&markdown).unwrap();

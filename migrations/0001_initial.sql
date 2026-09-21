@@ -1,4 +1,4 @@
--- Threat Modeling Platform v1 / MVP schema.
+-- Threat Forge v1 / MVP schema.
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE organizations (

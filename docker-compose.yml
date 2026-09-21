@@ -11,7 +11,7 @@ services:
       # Left empty, the product runs normally but two-factor enrolment is refused.
       THREAT_MODEL_ENCRYPTION_KEY: ${THREAT_MODEL_ENCRYPTION_KEY:-}
     volumes:
-      # The database and attachments live here. `threat-modeling backup` covers the
+      # The database and attachments live here. `threat-forge backup` covers the
       # database only; attachments/ must be copied separately.
       - threat-forge-data:/data
     restart: unless-stopped

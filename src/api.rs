@@ -208,7 +208,7 @@ const SESSION_COOKIE: &str = "tm_session";
         upsert_report_template,
         verify_control,
     ),
-    tags((name = "threat-modeling", description = "Threat Modeling Platform API"))
+    tags((name = "threat-forge", description = "Threat Forge API"))
 )]
 pub struct ApiDoc;
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate the compressed engineering specification from its source documents.
 
-`THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md` is a verbatim concatenation of `AGENTS.md`,
+`THREAT-FORGE-ENGINEERING-SPEC.md` is a verbatim concatenation of `AGENTS.md`,
 `README.md` and every `docs/NN-*.md`, separated by `# SOURCE:` markers. It is not a summary and
 carries no content of its own, so it must never be hand-edited: edit the source document and
 regenerate.
@@ -17,10 +17,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUTPUT = ROOT / "THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md"
+OUTPUT = ROOT / "THREAT-FORGE-ENGINEERING-SPEC.md"
 
 HEADER = (
-    "# Threat Modeling Platform — Compressed Engineering Specification\n"
+    "# Threat Forge — Compressed Engineering Specification\n"
     "\n"
     "> Version: v1 baseline | Backend: Rust | Database: SQLite | Deployment: Single Binary\n"
     "\n"

@@ -1,7 +1,7 @@
 # Product Overview
 
 ## Positioning
-Threat Modeling Platform is a professional Security Engineering IDE inspired by the usability and structured modeling approach of IriusRisk, focused on SDL, Web/API and Cloud-Native/Microservice scenarios.
+Threat Forge is a professional Security Engineering IDE inspired by the usability and structured modeling approach of IriusRisk, focused on SDL, Web/API and Cloud-Native/Microservice scenarios.
 
 Primary user: security engineer. Secondary users: developers, architects and red teams.
 

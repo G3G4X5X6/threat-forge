@@ -1,4 +1,4 @@
-# Threat Modeling Platform — Compressed Engineering Specification
+# Threat Forge — Compressed Engineering Specification
 
 > Version: v1 baseline | Backend: Rust | Database: SQLite | Deployment: Single Binary
 
@@ -8,7 +8,7 @@
 
 # SOURCE: `AGENTS.md`
 
-# AGENTS.md — Threat Modeling Platform
+# AGENTS.md — Threat Forge
 
 ## Mission
 Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and Microservice threat modeling.
@@ -61,14 +61,14 @@ AI Agent, code-to-threat-model generation, real-time collaborative editing, auto
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.
 
-`THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md` is generated verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it: edit the source document, then run `python3 scripts/generate_spec.py`. CI runs `python3 scripts/generate_spec.py --check` and fails when it is stale.
+`THREAT-FORGE-ENGINEERING-SPEC.md` is generated verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it: edit the source document, then run `python3 scripts/generate_spec.py`. CI runs `python3 scripts/generate_spec.py --check` and fails when it is stale.
 
 
 ---
 
 # SOURCE: `README.md`
 
-# Threat Modeling Platform
+# Threat Forge
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
@@ -151,7 +151,7 @@ Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + 
 
 ## Repository layout
 - `docs/`: the engineering specification, one document per topic.
-- `THREAT-MODELING-PLATFORM-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
+- `THREAT-FORGE-ENGINEERING-SPEC.md`: **generated** verbatim from `AGENTS.md`, `README.md` and `docs/*.md`. Never hand-edit it — edit the source document and run `python3 scripts/generate_spec.py`. CI fails when it is stale.
 - `scripts/`: repository tooling.
 - `schemas/`: canonical JSON Schema and API/domain schemas.
 - `rules/`: YAML rule packs (built-in expression DSL) and tests.
@@ -170,7 +170,7 @@ Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + 
 # Product Overview
 
 ## Positioning
-Threat Modeling Platform is a professional Security Engineering IDE inspired by the usability and structured modeling approach of IriusRisk, focused on SDL, Web/API and Cloud-Native/Microservice scenarios.
+Threat Forge is a professional Security Engineering IDE inspired by the usability and structured modeling approach of IriusRisk, focused on SDL, Web/API and Cloud-Native/Microservice scenarios.
 
 Primary user: security engineer. Secondary users: developers, architects and red teams.
 
@@ -1084,7 +1084,7 @@ CI must fail on contract/schema/migration/rule regressions. CI runs `cargo test 
 ## Primary
 Single binary:
 ```bash
-./threat-modeling server
+./threat-forge server
 ```
 
 The binary embeds the React static build and built-in resources.
@@ -1110,7 +1110,7 @@ SQLite + local filesystem. Attachment bytes live under `{THREAT_MODEL_HOME}/atta
 Binary and data are separate. Startup runs SQLx pending migrations safely.
 
 ## Backup
-Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-modeling backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
+Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-forge backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
 
 ## Docker
 `docker compose up --build` runs the single binary as a non-root user with `THREAT_MODEL_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.
