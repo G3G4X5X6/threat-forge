@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::{SqliteConnection, SqlitePool};
 use utoipa::ToSchema;
 
 pub mod v1;
@@ -3662,6 +3662,18 @@ pub async fn review_candidate(
     let ts = now();
     match action {
         "accept" => {
+            // Acceptance creates a formal security conclusion and its whole downstream
+            // work chain. Preload read-only inputs, then commit the conclusion atomically.
+            let taxonomy_json = if candidate.taxonomy_json.trim() != "[]"
+                && !candidate.taxonomy_json.trim().is_empty()
+            {
+                candidate.taxonomy_json.clone()
+            } else {
+                library_taxonomy_json(pool, &ctx.organization_id, candidate.library_id.as_deref())
+                    .await?
+            };
+            let risk_def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+            let mut tx = pool.begin().await?;
             sqlx::query(
                 "UPDATE threat_candidates SET status='accepted', reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
             )
@@ -3670,9 +3682,10 @@ pub async fn review_candidate(
             .bind(&ts)
             .bind(id)
             .bind(&ctx.organization_id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
-            materialize_threat(pool, ctx, &candidate).await?;
+            materialize_threat(&mut tx, ctx, &candidate, taxonomy_json, risk_def).await?;
+            tx.commit().await?;
         }
         "reject" => {
             if body.reason.as_deref().unwrap_or("").trim().is_empty() {
@@ -3818,6 +3831,7 @@ pub async fn review_candidates_bulk(
         reason: body.reason.clone(),
         expires_at: body.expires_at.clone(),
     };
+    let mut candidates = Vec::with_capacity(ids.len());
     for id in &ids {
         let candidate = get_candidate(pool, ctx, id).await?;
         let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
@@ -3830,18 +3844,123 @@ pub async fn review_candidates_bulk(
         if action == "suppress" && preview.reason.as_deref().unwrap_or("").trim().is_empty() {
             return Err(AppError::Validation("suppression requires a reason".into()));
         }
+        candidates.push(candidate);
     }
-    let mut updated = Vec::new();
-    for id in &ids {
-        updated.push(review_candidate(pool, ctx, id, action, preview.clone()).await?);
+
+    // Bulk review is one analyst decision. Do not leave a batch half-reviewed if one
+    // materialized threat chain cannot be created.
+    let taxonomies = if action == "accept" {
+        let mut values = Vec::with_capacity(candidates.len());
+        for candidate in &candidates {
+            values.push(
+                if candidate.taxonomy_json.trim() != "[]"
+                    && !candidate.taxonomy_json.trim().is_empty()
+                {
+                    candidate.taxonomy_json.clone()
+                } else {
+                    library_taxonomy_json(
+                        pool,
+                        &ctx.organization_id,
+                        candidate.library_id.as_deref(),
+                    )
+                    .await?
+                },
+            );
+        }
+        values
+    } else {
+        Vec::new()
+    };
+    let risk_def = if action == "accept" {
+        Some(v1::default_risk_def(pool, &ctx.organization_id).await?)
+    } else {
+        None
+    };
+    let mut tx = pool.begin().await?;
+    let ts = now();
+    for (index, candidate) in candidates.iter().enumerate() {
+        match action {
+            "accept" => {
+                sqlx::query(
+                    "UPDATE threat_candidates SET status='accepted', reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                )
+                .bind(&ctx.user_id)
+                .bind(&ts)
+                .bind(&ts)
+                .bind(&candidate.id)
+                .bind(&ctx.organization_id)
+                .execute(&mut *tx)
+                .await?;
+                materialize_threat(
+                    &mut tx,
+                    ctx,
+                    candidate,
+                    taxonomies[index].clone(),
+                    risk_def
+                        .clone()
+                        .expect("acceptance preloads the risk model"),
+                )
+                .await?;
+            }
+            "reject" => {
+                sqlx::query(
+                    "UPDATE threat_candidates SET status='rejected', suppression_reason=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                )
+                .bind(&preview.reason)
+                .bind(&ctx.user_id)
+                .bind(&ts)
+                .bind(&ts)
+                .bind(&candidate.id)
+                .bind(&ctx.organization_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            "suppress" => {
+                sqlx::query(
+                    "UPDATE threat_candidates SET status='suppressed', suppression_reason=?, suppression_expires_at=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                )
+                .bind(&preview.reason)
+                .bind(&preview.expires_at)
+                .bind(&ctx.user_id)
+                .bind(&ts)
+                .bind(&ts)
+                .bind(&candidate.id)
+                .bind(&ctx.organization_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+            _ => unreachable!("action was validated before the transaction"),
+        }
+    }
+    tx.commit().await?;
+
+    for candidate in &candidates {
+        audit(
+            pool,
+            Some(&ctx.organization_id),
+            Some(&ctx.user_id),
+            "threat_candidate",
+            Some(&candidate.id),
+            action,
+            None,
+            json!({"reason": preview.reason}),
+        )
+        .await?;
+        let _ = record_model_revision(pool, ctx, &candidate.model_id, "candidate review").await?;
+    }
+    let mut updated = Vec::with_capacity(candidates.len());
+    for candidate in candidates {
+        updated.push(get_candidate(pool, ctx, &candidate.id).await?);
     }
     Ok(updated)
 }
 
 async fn materialize_threat(
-    pool: &SqlitePool,
+    connection: &mut SqliteConnection,
     ctx: &TenantCtx,
     candidate: &ThreatCandidate,
+    taxonomy_json: String,
+    risk_def: crate::engines::risk::RiskModelDef,
 ) -> AppResult<()> {
     let threat_id = new_id();
     let ts = now();
@@ -3850,13 +3969,6 @@ async fn materialize_threat(
         .parse::<Value>()
         .ok()
         .and_then(|v| v.get("stride").and_then(Value::as_str).map(str::to_string));
-    let taxonomy_json = if candidate.taxonomy_json.trim() != "[]"
-        && !candidate.taxonomy_json.trim().is_empty()
-    {
-        candidate.taxonomy_json.clone()
-    } else {
-        library_taxonomy_json(pool, &ctx.organization_id, candidate.library_id.as_deref()).await?
-    };
     sqlx::query(
         "INSERT INTO threats (id, organization_id, model_id, candidate_id, library_id, title, description, status, severity, stride, generated_by, confidence, affected_element_ids_json, evidence_ids_json, taxonomy_json, created_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, 'rule_engine', ?, ?, '[]', ?, ?, ?, ?)",
@@ -3876,7 +3988,7 @@ async fn materialize_threat(
     .bind(&ctx.user_id)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     let scenario_id = new_id();
@@ -3890,13 +4002,10 @@ async fn materialize_threat(
     .bind(format!("{} scenario", candidate.title))
     .bind("Generated from accepted candidate.")
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
-    let (l, i, s) = {
-        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-        risk_engine::from_severity_with(&def, &candidate.severity)
-    };
+    let (l, i, s) = risk_engine::from_severity_with(&risk_def, &candidate.severity);
     let risk_id = new_id();
     sqlx::query(
         "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
@@ -3916,7 +4025,7 @@ async fn materialize_threat(
     .bind(s)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     let finding_id = new_id();
@@ -3933,7 +4042,7 @@ async fn materialize_threat(
     .bind(&candidate.severity)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     sqlx::query(
@@ -3946,7 +4055,7 @@ async fn materialize_threat(
     .bind(format!("Remediate {}", candidate.title))
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     sqlx::query(
@@ -3961,7 +4070,7 @@ async fn materialize_threat(
     .bind(&threat_id)
     .bind(&ctx.user_id)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *connection)
     .await?;
 
     let recs: Vec<String> =
@@ -3984,9 +4093,15 @@ async fn materialize_threat(
             .bind(&rec)
             .bind(&ts)
             .bind(&ts)
-            .execute(pool)
+            .execute(&mut *connection)
             .await?;
-            link_control_threat_row(pool, &impl_id, &threat_id).await?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO threat_controls (threat_id, control_implementation_id) VALUES (?, ?)",
+            )
+            .bind(&threat_id)
+            .bind(&impl_id)
+            .execute(&mut *connection)
+            .await?;
         }
     }
     Ok(())
@@ -4208,6 +4323,10 @@ async fn instantiate_library_threat(
     let threat_id = new_id();
     let ts = now();
     let affected_json = serde_json::to_string(&affected)?;
+    // A library threat promises the same formal downstream chain as candidate acceptance.
+    // Commit the threat, scenario, risk, finding, remediation, and evidence together.
+    let risk_def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    let mut tx = pool.begin().await?;
     let evidence_body = json!({
         "text": format!("Instantiated from threat library `{library_id}`."),
         "library_id": library_id,
@@ -4230,7 +4349,7 @@ async fn instantiate_library_threat(
     .bind(&ctx.user_id)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     let scenario_id = new_id();
@@ -4248,13 +4367,10 @@ async fn instantiate_library_threat(
             .unwrap_or_else(|| "Generated from threat library.".into()),
     )
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
-    let (l, i, s) = {
-        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-        risk_engine::from_severity_with(&def, &severity)
-    };
+    let (l, i, s) = risk_engine::from_severity_with(&risk_def, &severity);
     let risk_id = new_id();
     sqlx::query(
         "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
@@ -4274,7 +4390,7 @@ async fn instantiate_library_threat(
     .bind(s)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     let finding_id = new_id();
@@ -4291,7 +4407,7 @@ async fn instantiate_library_threat(
     .bind(&severity)
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query(
@@ -4304,7 +4420,7 @@ async fn instantiate_library_threat(
     .bind(format!("Remediate {name}"))
     .bind(&ts)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
 
     sqlx::query(
@@ -4319,8 +4435,10 @@ async fn instantiate_library_threat(
     .bind(&threat_id)
     .bind(&ctx.user_id)
     .bind(&ts)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+
+    tx.commit().await?;
 
     audit(
         pool,

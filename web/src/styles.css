@@ -667,6 +667,12 @@ select:disabled {
   padding: var(--space-5);
   background: var(--sheet);
 }
+.review-outcome {
+  margin: var(--space-5) 0;
+  border-left: 3px solid var(--patina);
+}
+.review-outcome strong { font-size: var(--text-sm); }
+.review-outcome span { color: var(--mute); font-size: var(--text-sm); line-height: var(--leading-normal); }
 
 .workspace {
   display: flex;

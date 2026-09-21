@@ -953,7 +953,7 @@ function Candidates({ modelId }: { modelId: string }) {
         {pending.length > 0 && (
           <div className="row section-list">
             <button className="btn btn-primary" type="button" disabled={busy} onClick={() => bulkReview("accept")}>
-              Bulk accept
+              Accept selected
             </button>
             <button className="btn" type="button" disabled={busy} onClick={() => bulkReview("reject")}>
               Bulk reject
@@ -961,7 +961,9 @@ function Candidates({ modelId }: { modelId: string }) {
             <button className="btn" type="button" disabled={busy} onClick={() => bulkReview("suppress")}>
               Bulk suppress
             </button>
-            <span className="kicker">{picked.filter((id) => pending.some((row) => row.id === id)).length} selected</span>
+            <span className="kicker" aria-live="polite">
+              {picked.filter((id) => pending.some((row) => row.id === id)).length} selected
+            </span>
           </div>
         )}
         <div className="table-wrap">
@@ -1050,6 +1052,13 @@ function Candidates({ modelId }: { modelId: string }) {
             ) : null}
             {selected.status === "candidate" && (
               <>
+                <div className="note review-outcome" role="note">
+                  <strong>Review decision</strong>
+                  <span>
+                    Accepting creates a formal threat, scenario, risk, finding, remediation task, and supporting
+                    evidence. Reject and suppress keep this as a reviewed candidate; both require your reason.
+                  </span>
+                </div>
                 <label className="field">
                   <span>Severity</span>
                   <select
@@ -1088,7 +1097,7 @@ function Candidates({ modelId }: { modelId: string }) {
                 </label>
                 <div className="row">
                   <button className="btn btn-primary" onClick={() => review("accept")} disabled={busy}>
-                    Accept
+                    Accept and create work
                   </button>
                   <button className="btn" onClick={() => review("reject")} disabled={busy}>
                     Reject
