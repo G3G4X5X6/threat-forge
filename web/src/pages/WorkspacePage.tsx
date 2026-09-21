@@ -72,7 +72,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "controls", label: "Controls" },
   { id: "findings", label: "Findings" },
   { id: "remediation", label: "Remediation" },
-  { id: "assets", label: "Assets" },
+  { id: "assets", label: "Assets", breakBefore: true },
   { id: "runs", label: "Runs", overflow: true },
   { id: "revisions", label: "Revisions", overflow: true },
   { id: "evidence", label: "Evidence", overflow: true },
@@ -287,7 +287,6 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                   </Tabs.Trigger>,
                 ])}
               </Tabs.List>
-              <span className="tab-break" aria-hidden="true" />
               <DropdownMenu.Root>
                 <DropdownMenu.Trigger
                   className="workspace-more"

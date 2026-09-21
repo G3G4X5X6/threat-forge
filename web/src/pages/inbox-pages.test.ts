@@ -218,10 +218,13 @@ describe("Workspace SARIF import", () => {
 });
 
 describe("Workspace tab groups", () => {
-  it("keeps Assets on the tab strip instead of behind the More menu", () => {
-    // Inventory reads with the model records, so it is a pinned tab, not an overflow item.
-    expect(workspace).toContain('{ id: "assets", label: "Assets" },');
+  it("pins Assets with its own divider and puts More in that last group", () => {
+    // The strip reads: Canvas/Review | the record chain | Assets More.
+    expect(workspace).toContain('{ id: "assets", label: "Assets", breakBefore: true },');
     expect(workspace).not.toContain('{ id: "assets", label: "Assets", overflow: true }');
+    // Dividers are declared per tab through `breakBefore`, so the More control that
+    // follows Assets is not fenced off from it by a hand-placed rule.
+    expect(workspace.match(/className="tab-break"/g) ?? []).toHaveLength(1);
   });
 });
 
