@@ -33,17 +33,17 @@ describe("inboxWorkHint", () => {
   it("links candidate, finding, and remediation counts; leaves risks as text", () => {
     expect(inboxWorkHint({ open_candidates: 2, open_findings: 1, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "candidates",
-      href: "/findings#candidates",
+      href: "/findings/candidates",
       text: "2 candidates still need a human decision.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 3, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "findings",
-      href: "/findings#findings",
+      href: "/findings/findings",
       text: "3 findings are still open.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 2, open_risks: 4, open_remediation: 1 })).toEqual({
       kind: "controls",
-      href: "/findings#controls",
+      href: "/findings/controls",
       text: "2 controls still need verification.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 4, open_remediation: 1 })).toEqual({
@@ -52,7 +52,7 @@ describe("inboxWorkHint", () => {
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 5 })).toEqual({
       kind: "remediation",
-      href: "/findings#remediation",
+      href: "/findings/remediation",
       text: "5 remediation tasks are still open.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 0 })).toBeNull();

@@ -7,7 +7,31 @@ const dir = dirname(fileURLToPath(import.meta.url));
 const workspace = readFileSync(join(dir, "WorkspacePage.tsx"), "utf8");
 const api = readFileSync(join(dir, "../api.ts"), "utf8");
 
-const PAGES = ["WorkspacePage.tsx", "AdminPage.tsx", "ProjectsPage.tsx", "FindingsCenterPage.tsx"] as const;
+const PAGES: readonly string[] = [
+  "WorkspacePage.tsx",
+  "AdminPage.tsx",
+  "ProjectsPage.tsx",
+  "FindingsCenterPage.tsx",
+  // Administration is one file per section, so the markup contracts below follow the
+  // panels into `admin/` rather than losing coverage when they left AdminPage.
+  "admin/OrganizationSection.tsx",
+  "admin/UsersSection.tsx",
+  "admin/TeamsSection.tsx",
+  "admin/AccessSection.tsx",
+  "admin/CatalogsSection.tsx",
+  "admin/LibrariesSection.tsx",
+  "admin/RiskModelsSection.tsx",
+  "admin/RulesSection.tsx",
+  "admin/ReportsSection.tsx",
+  "admin/AttackSection.tsx",
+  "admin/RetentionSection.tsx",
+  "admin/AuditSection.tsx",
+  // The Findings Center is likewise one file per queue.
+  "findings/CandidatesSection.tsx",
+  "findings/ControlsSection.tsx",
+  "findings/FindingsSection.tsx",
+  "findings/RemediationSection.tsx",
+];
 const pageSources = PAGES.map((name) => [name, readFileSync(join(dir, name), "utf8")] as const);
 
 describe("page markup contracts", () => {
@@ -38,8 +62,13 @@ describe("page markup contracts", () => {
       const lines = source.split("\n");
       const starts: Array<{ line: number; name: string }> = [];
       lines.forEach((line, index) => {
-        if (/^function [A-Z]/.test(line)) {
-          starts.push({ line: index + 1, name: line.replace(/^function ([A-Za-z]+).*/, "$1") });
+        // A section file's only component is its default export, so the guard has to
+        // read both forms or a single-component file would go unchecked.
+        if (/^(export default )?function [A-Z]/.test(line)) {
+          starts.push({
+            line: index + 1,
+            name: line.replace(/^(export default )?function ([A-Za-z]+).*/, "$2"),
+          });
         }
       });
       starts.forEach((start, index) => {

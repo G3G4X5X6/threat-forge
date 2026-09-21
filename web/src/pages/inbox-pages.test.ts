@@ -4,38 +4,63 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const dir = dirname(fileURLToPath(import.meta.url));
-const findings = readFileSync(join(dir, "FindingsCenterPage.tsx"), "utf8");
-const projects = readFileSync(join(dir, "ProjectsPage.tsx"), "utf8");
-const workspace = readFileSync(join(dir, "WorkspacePage.tsx"), "utf8");
+const read = (name: string) => readFileSync(join(dir, name), "utf8");
+const findingsLayout = read("FindingsCenterPage.tsx");
+const findingSections = read("findings/sections.ts");
+const candidatesSection = read("findings/CandidatesSection.tsx");
+const controlsSection = read("findings/ControlsSection.tsx");
+const findingsSection = read("findings/FindingsSection.tsx");
+const remediationSection = read("findings/RemediationSection.tsx");
+const findingsPage = [
+  findingsLayout,
+  findingSections,
+  candidatesSection,
+  controlsSection,
+  findingsSection,
+  remediationSection,
+].join("\n");
+const projects = read("ProjectsPage.tsx");
+const workspace = read("WorkspacePage.tsx");
 
-describe("Findings Center candidates queue", () => {
-  it("lists pending candidates above findings and deep-links to Review", () => {
-    expect(findings).toContain('id="candidates"');
-    expect(findings).toContain('id="controls"');
-    expect(findings).toContain('id="findings"');
-    expect(findings).toContain('id="remediation"');
-    expect(findings).toContain("No candidates waiting for review.");
-    expect(findings).toContain("No controls waiting for verification.");
-    expect(findings).toContain(
-      "Organization queue for candidates awaiting review, controls still needing verification, findings, and open remediation.",
-    );
-    expect(findings).toContain("candidatesInbox");
-    expect(findings).toContain("controlsInbox");
-    expect(findings).toContain("candidateReviewHref");
-    expect(findings).toContain("controlWorkspaceHref");
-    expect(findings).toContain("remediationWorkspaceHref");
-    expect(findings).toContain("findingWorkspaceHref");
-    expect(findings).not.toMatch(/\b(accept|reject|suppress)\b/i);
-    const candidatesBlock = findings.slice(
-      findings.indexOf('id="candidates"'),
-      findings.indexOf('id="findings"'),
-    );
-    expect(candidatesBlock).toContain("Open");
-    expect(candidatesBlock).toContain("Assignee");
-    expect(candidatesBlock).toContain("row.assignee");
-    expect(candidatesBlock).toContain("Candidate assignee filter");
-    expect(findings.indexOf('id="candidates"')).toBeLessThan(findings.indexOf('id="controls"'));
-    expect(findings.indexOf('id="controls"')).toBeLessThan(findings.indexOf('id="findings"'));
+describe("Findings Center queues", () => {
+  it("gives each queue its own route and deep-links every row to the model", () => {
+    // One page per queue: the anchors these queues used to be are now routes.
+    expect(findingsLayout).toContain("useParams");
+    expect(findingsLayout).toContain("FINDING_SECTIONS.map");
+    expect(findingsLayout).toContain('aria-label="Findings sections"');
+    expect(findingsLayout).toMatch(/<Navigate to=\{`\/findings\/\$\{DEFAULT_FINDING_SECTION\}`\} replace \/>/);
+    expect(findingSections).toContain('id: "candidates"');
+    expect(findingSections).toContain('id: "controls"');
+    expect(findingSections).toContain('id: "findings"');
+    expect(findingSections).toContain('id: "remediation"');
+    // Every registered queue needs a body, or it renders blank.
+    for (const queue of ["candidates", "controls", "findings", "remediation"]) {
+      expect(findingsLayout, `${queue} has no body`).toContain(`${queue}: <`);
+    }
+    // Candidate review stays on the model; the center only points at it.
+    expect(findingsPage).toContain("candidatesInbox");
+    expect(findingsPage).toContain("controlsInbox");
+    expect(findingsPage).toContain("candidateReviewHref");
+    expect(findingsPage).toContain("controlWorkspaceHref");
+    expect(findingsPage).toContain("remediationWorkspaceHref");
+    expect(findingsPage).toContain("findingWorkspaceHref");
+    expect(findingsPage).not.toMatch(/\b(accept|reject|suppress)\b/i);
+  });
+
+  it("lists pending candidates above findings and keeps the assignee readable", () => {
+    expect(candidatesSection).toContain("No candidates waiting for review.");
+    expect(candidatesSection).toContain("Candidate assignee filter");
+    expect(candidatesSection).toContain("Assignee");
+    expect(candidatesSection).toContain("row.assignee");
+    expect(candidatesSection).toContain("Open");
+    expect(controlsSection).toContain("No controls waiting for verification.");
+    expect(findingsSection).toContain("Finding status filter");
+    expect(findingsSection).toContain("No findings match this filter.");
+    expect(remediationSection).toContain("No open remediation tasks.");
+    // The queue order lives in the registry, which the layout renders as-is.
+    expect(findingSections.indexOf('id: "candidates"')).toBeLessThan(findingSections.indexOf('id: "controls"'));
+    expect(findingSections.indexOf('id: "controls"')).toBeLessThan(findingSections.indexOf('id: "findings"'));
+    expect(findingSections.indexOf('id: "findings"')).toBeLessThan(findingSections.indexOf('id: "remediation"'));
   });
 });
 

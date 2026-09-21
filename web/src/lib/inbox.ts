@@ -45,21 +45,21 @@ export function inboxWorkHint(
   if (d.open_candidates > 0) {
     return {
       kind: "candidates",
-      href: "/findings#candidates",
+      href: "/findings/candidates",
       text: `${d.open_candidates} candidates still need a human decision.`,
     };
   }
   if (d.open_findings > 0) {
     return {
       kind: "findings",
-      href: "/findings#findings",
+      href: "/findings/findings",
       text: `${d.open_findings} findings are still open.`,
     };
   }
   if (d.open_controls > 0) {
     return {
       kind: "controls",
-      href: "/findings#controls",
+      href: "/findings/controls",
       text: `${d.open_controls} controls still need verification.`,
     };
   }
@@ -72,7 +72,7 @@ export function inboxWorkHint(
   if (d.open_remediation > 0) {
     return {
       kind: "remediation",
-      href: "/findings#remediation",
+      href: "/findings/remediation",
       text: `${d.open_remediation} remediation tasks are still open.`,
     };
   }

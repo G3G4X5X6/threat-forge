@@ -169,6 +169,15 @@ describe("workspace overflow tabs", () => {
   });
 });
 
+describe("section nav", () => {
+  it("marks the open section with the same active underline the workspace tabs use", () => {
+    expect(css).toMatch(/\.section-nav\s*\{[^}]*border-bottom:\s*1px solid var\(--rule\)/);
+    expect(css).toMatch(/\.section-nav a\[aria-current="page"\]\s*\{[^}]*border-bottom-color:\s*var\(--patina\)/);
+    // Links wrap instead of scrolling away, so every section stays reachable on narrow screens.
+    expect(css).toMatch(/\.section-nav\s*\{[^}]*flex-wrap:\s*wrap/);
+  });
+});
+
 describe("import draft review strip", () => {
   it("marks the pending import with an oxide inset so it is distinct from validation", () => {
     expect(css).toMatch(/\.import-draft\s*\{[^}]*box-shadow:\s*inset 4px 0 0 var\(--oxide\)/);

@@ -17,7 +17,7 @@
 - Export/import canonical JSON/YAML (HTTP import also accepts Markdown fenced or HTML `<pre>` wrappers as a reviewable draft until commit). PDF import is deferred.
 
 ## Administrator
-- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies (`/admin` Retention policy: configure days and run purge; critical audit actions/resources are never purged). Project and model membership grants are retained.
+- Manage organizations, teams, roles, permissions, libraries, rule packs, control packs and retention policies (`/admin/retention`: configure days and run purge; critical audit actions/resources are never purged). Project and model membership grants are retained.
 
 ## Rule author
 - Author YAML rules with the platform expression DSL.

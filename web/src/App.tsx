@@ -7,6 +7,8 @@ import FindingsCenterPage from "./pages/FindingsCenterPage";
 import LoginPage from "./pages/LoginPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import SetupPage from "./pages/SetupPage";
+import { DEFAULT_ADMIN_SECTION } from "./pages/admin/sections";
+import { DEFAULT_FINDING_SECTION } from "./pages/findings/sections";
 import WorkspacePage from "./pages/WorkspacePage";
 
 export default function App() {
@@ -49,9 +51,21 @@ export default function App() {
         <Route path="/projects" element={authed ? <ProjectsPage user={me.data!} /> : <Navigate to="/login" replace />} />
         <Route
           path="/findings"
+          element={
+            authed ? <Navigate to={`/findings/${DEFAULT_FINDING_SECTION}`} replace /> : <Navigate to="/login" replace />
+          }
+        />
+        <Route
+          path="/findings/:section"
           element={authed ? <FindingsCenterPage user={me.data!} /> : <Navigate to="/login" replace />}
         />
-        <Route path="/admin" element={authed ? <AdminPage user={me.data!} /> : <Navigate to="/login" replace />} />
+        <Route
+          path="/admin"
+          element={
+            authed ? <Navigate to={`/admin/${DEFAULT_ADMIN_SECTION}`} replace /> : <Navigate to="/login" replace />
+          }
+        />
+        <Route path="/admin/:section" element={authed ? <AdminPage user={me.data!} /> : <Navigate to="/login" replace />} />
         <Route
           path="/models/:modelId"
           element={authed ? <WorkspacePage user={me.data!} /> : <Navigate to="/login" replace />}
