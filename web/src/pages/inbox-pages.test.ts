@@ -217,6 +217,14 @@ describe("Workspace SARIF import", () => {
   });
 });
 
+describe("Workspace tab groups", () => {
+  it("keeps Assets on the tab strip instead of behind the More menu", () => {
+    // Inventory reads with the model records, so it is a pinned tab, not an overflow item.
+    expect(workspace).toContain('{ id: "assets", label: "Assets" },');
+    expect(workspace).not.toContain('{ id: "assets", label: "Assets", overflow: true }');
+  });
+});
+
 describe("Workspace ATT&CK matrix", () => {
   it("exports Navigator coverage from the overflow tab", () => {
     expect(workspace).toContain('id="attack-matrix"');
