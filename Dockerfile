@@ -25,8 +25,8 @@ RUN apt-get update \
     && useradd --create-home --uid 10001 --user-group threatforge \
     && install -d -o threatforge -g threatforge /data
 COPY --from=build /app/target/release/threat-forge /usr/local/bin/threat-forge
-ENV THREAT_MODEL_HOME=/data \
-    THREAT_MODEL_BIND=0.0.0.0:8080 \
+ENV THREAT_FORGE_HOME=/data \
+    THREAT_FORGE_BIND=0.0.0.0:8080 \
     RUST_LOG=threat_forge=info,tower_http=info
 USER threatforge
 VOLUME ["/data"]

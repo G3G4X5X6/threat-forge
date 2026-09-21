@@ -532,7 +532,7 @@ const MFA_ISSUER: &str = "Threat Forge";
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct MfaStatus {
-    /// False when no `THREAT_MODEL_ENCRYPTION_KEY` is configured, so enrolment would fail closed.
+    /// False when no `THREAT_FORGE_ENCRYPTION_KEY` is configured, so enrolment would fail closed.
     pub available: bool,
     pub enabled: bool,
     pub confirmed_at: Option<String>,
@@ -578,7 +578,7 @@ fn mfa_now() -> u64 {
 fn mfa_key(state: &AppState) -> AppResult<&str> {
     state.config.mfa_encryption_key.as_deref().ok_or_else(|| {
         AppError::Validation(
-            "MFA is unavailable: THREAT_MODEL_ENCRYPTION_KEY is not configured (base64 of 32 bytes)"
+            "MFA is unavailable: THREAT_FORGE_ENCRYPTION_KEY is not configured (base64 of 32 bytes)"
                 .into(),
         )
     })

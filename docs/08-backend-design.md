@@ -26,7 +26,7 @@ REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
 
 ## Error contract
 ```json
-{"error":{"code":"THREAT_MODEL_LOCKED","message":"Threat model architecture is locked","details":{},"request_id":"..."}}
+{"error":{"code":"THREAT_FORGE_LOCKED","message":"Threat model architecture is locked","details":{},"request_id":"..."}}
 ```
 
 ## API contract

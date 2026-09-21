@@ -1,6 +1,6 @@
 -- TOTP second factor for the local password login path.
 -- The shared secret is never stored in plaintext: `secret_enc` holds base64(nonce || AES-256-GCM
--- ciphertext) under the operator-provided THREAT_MODEL_ENCRYPTION_KEY.
+-- ciphertext) under the operator-provided THREAT_FORGE_ENCRYPTION_KEY.
 CREATE TABLE user_mfa (
     user_id TEXT PRIMARY KEY,
     organization_id TEXT NOT NULL,

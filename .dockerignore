@@ -14,7 +14,7 @@ web/dist
 web/dist-ssr
 
 # Local runtime state and data
-.threat-model-home
+.threat-forge-home
 .worktrees
 .superpowers
 docs/superpowers

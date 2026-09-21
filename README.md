@@ -19,10 +19,10 @@ The MVP binary covers the closed loop:
 9. Optional TOTP second factor with single-use recovery codes
 
 ## Two-factor authentication
-Set `THREAT_MODEL_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
+Set `THREAT_FORGE_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
 
 ```bash
-export THREAT_MODEL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export THREAT_FORGE_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 ```
 
 Without it the product runs normally, but enrolment is refused rather than storing a plaintext
@@ -31,11 +31,11 @@ recovery code once a factor is confirmed.
 
 ## Docker
 ```bash
-openssl rand -base64 32   # put this in THREAT_MODEL_ENCRYPTION_KEY
+openssl rand -base64 32   # put this in THREAT_FORGE_ENCRYPTION_KEY
 docker compose up --build # http://127.0.0.1:8080
 ```
 
-The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_MODEL_HOME` on a
+The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_FORGE_HOME` on a
 named volume. No external database or middleware is required.
 
 To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
@@ -58,7 +58,7 @@ cd web && npm install && npm run build
 cargo run --release -- server
 ```
 
-Data directory defaults to `./.threat-model-home` or `$THREAT_MODEL_HOME`.
+Data directory defaults to `./.threat-forge-home` or `$THREAT_FORGE_HOME`.
 
 Headless CI:
 

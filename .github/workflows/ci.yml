@@ -123,7 +123,7 @@ jobs:
         run: docker build --tag threat-forge:ci .
 
       # The image's own defaults are what a deployment gets, so exercise those: the binary must
-      # migrate and serve from `THREAT_MODEL_HOME=/data` without any extra volume wiring.
+      # migrate and serve from `THREAT_FORGE_HOME=/data` without any extra volume wiring.
       - name: Migrate inside the image
         run: docker run --rm threat-forge:ci migrate
 

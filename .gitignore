@@ -21,7 +21,7 @@ data/*
 *.db
 *.db-shm
 *.db-wal
-.threat-model-home/
+.threat-forge-home/
 
 # Env and IDE
 .env

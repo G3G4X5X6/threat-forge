@@ -127,11 +127,11 @@ fn encryption_key(key_b64: &str) -> AppResult<[u8; 32]> {
         .decode(key_b64.trim().as_bytes())
         .map_err(|_| {
             AppError::Validation(
-                "THREAT_MODEL_ENCRYPTION_KEY must be base64-encoded 32 bytes".into(),
+                "THREAT_FORGE_ENCRYPTION_KEY must be base64-encoded 32 bytes".into(),
             )
         })?;
     raw.as_slice().try_into().map_err(|_| {
-        AppError::Validation("THREAT_MODEL_ENCRYPTION_KEY must decode to exactly 32 bytes".into())
+        AppError::Validation("THREAT_FORGE_ENCRYPTION_KEY must decode to exactly 32 bytes".into())
     })
 }
 

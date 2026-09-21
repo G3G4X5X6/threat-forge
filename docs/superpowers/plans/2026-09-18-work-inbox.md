@@ -197,8 +197,8 @@ async fn candidates_inbox_lists_pending_org_rows() {
         "{after}"
     );
 
-    let ts = threat_modeling::ids::now();
-    let hash = threat_modeling::auth::hash_password("password123").unwrap();
+    let ts = threat_forge::ids::now();
+    let hash = threat_forge::auth::hash_password("password123").unwrap();
     sqlx::query(
         "INSERT INTO organizations (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
     )

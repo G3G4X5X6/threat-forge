@@ -627,7 +627,7 @@ pub async fn create_token(
     ctx: &TenantCtx,
     req: CreateToken,
 ) -> AppResult<CreatedToken> {
-    let raw = format!("tm_{}", generate_session_token());
+    let raw = format!("tf_{}", generate_session_token());
     let id = new_id();
     let ts = now();
     let scopes = serde_json::to_string(&req.scopes.unwrap_or_else(|| vec!["*".into()]))?;

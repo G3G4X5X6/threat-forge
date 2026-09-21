@@ -28,7 +28,7 @@ use crate::domain::{AuthUser, TenantCtx};
 use crate::error::{AppError, AppResult};
 use crate::state::AppState;
 
-const SESSION_COOKIE: &str = "tm_session";
+const SESSION_COOKIE: &str = "tf_session";
 
 #[derive(OpenApi)]
 #[openapi(
@@ -599,7 +599,7 @@ fn session_cookie(token: &str, dev: bool) -> HeaderValue {
     if !dev {
         cookie.push_str("; Secure");
     }
-    HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static("tm_session="))
+    HeaderValue::from_str(&cookie).unwrap_or_else(|_| HeaderValue::from_static("tf_session="))
 }
 
 #[utoipa::path(get, path = "/api/v1/health")]

@@ -11,7 +11,7 @@ use threat_forge::config::AppConfig;
 use threat_forge::db;
 use threat_forge::state::AppState;
 
-/// Base64 of 32 x 0x07 bytes: a valid `THREAT_MODEL_ENCRYPTION_KEY` for TOTP tests.
+/// Base64 of 32 x 0x07 bytes: a valid `THREAT_FORGE_ENCRYPTION_KEY` for TOTP tests.
 const TEST_MFA_KEY: &str = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
 
 struct TestApp {
@@ -10795,7 +10795,7 @@ async fn mfa_enrolment_fails_closed_without_an_encryption_key() {
         body["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("THREAT_MODEL_ENCRYPTION_KEY"),
+            .contains("THREAT_FORGE_ENCRYPTION_KEY"),
         "{body}"
     );
 

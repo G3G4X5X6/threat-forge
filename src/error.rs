@@ -47,7 +47,7 @@ impl AppError {
             Self::NotFound(_) => "NOT_FOUND",
             Self::Conflict(_) => "CONFLICT",
             Self::Validation(_) => "VALIDATION_ERROR",
-            Self::Locked => "THREAT_MODEL_LOCKED",
+            Self::Locked => "THREAT_FORGE_LOCKED",
             Self::SetupRequired => "SETUP_REQUIRED",
             Self::SetupComplete => "SETUP_COMPLETE",
             Self::RateLimited => "RATE_LIMITED",

@@ -89,10 +89,10 @@ The MVP binary covers the closed loop:
 9. Optional TOTP second factor with single-use recovery codes
 
 ## Two-factor authentication
-Set `THREAT_MODEL_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
+Set `THREAT_FORGE_ENCRYPTION_KEY` to base64-encoded 32 random bytes to enable TOTP enrolment:
 
 ```bash
-export THREAT_MODEL_ENCRYPTION_KEY="$(openssl rand -base64 32)"
+export THREAT_FORGE_ENCRYPTION_KEY="$(openssl rand -base64 32)"
 ```
 
 Without it the product runs normally, but enrolment is refused rather than storing a plaintext
@@ -101,11 +101,11 @@ recovery code once a factor is confirmed.
 
 ## Docker
 ```bash
-openssl rand -base64 32   # put this in THREAT_MODEL_ENCRYPTION_KEY
+openssl rand -base64 32   # put this in THREAT_FORGE_ENCRYPTION_KEY
 docker compose up --build # http://127.0.0.1:8080
 ```
 
-The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_MODEL_HOME` on a
+The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_FORGE_HOME` on a
 named volume. No external database or middleware is required.
 
 To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
@@ -128,7 +128,7 @@ cd web && npm install && npm run build
 cargo run --release -- server
 ```
 
-Data directory defaults to `./.threat-model-home` or `$THREAT_MODEL_HOME`.
+Data directory defaults to `./.threat-forge-home` or `$THREAT_FORGE_HOME`.
 
 Headless CI:
 
@@ -204,7 +204,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Multi-tenant Organizations, Teams, Users, fixed+custom Roles and permission-based RBAC.
 - Project-level permission overrides.
 - Email/password authentication with OIDC reserved.
-- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_MODEL_ENCRYPTION_KEY` is configured.
+- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_FORGE_ENCRYPTION_KEY` is configured.
 - Scoped API tokens.
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.
@@ -574,7 +574,7 @@ Server state: TanStack Query. UI state: Zustand. Avoid duplicating canonical ser
 Security-engineer-first, dense tables, keyboard navigation, filter/search everywhere, explainability panels and evidence-first detail views. Account menu supports change password, two-factor authentication, local email verification, and sign-out-all; the login page includes password reset (local one-time token).
 
 ## Two-factor authentication
-The login page has a second step: when `POST /auth/login` answers with `mfa_required` instead of a token, it asks for the 6-digit authenticator code or an unused recovery code and posts it to `POST /auth/mfa/verify`. A challenge is never treated as a session, so nothing is stored until verification succeeds. The account menu opens a Two-factor authentication panel driven by `GET /auth/mfa`: when the server has no `THREAT_MODEL_ENCRYPTION_KEY` it explains that enrolment is unavailable rather than offering a button that would fail; otherwise it either offers Enable (showing the base32 secret and provisioning URI once, then confirming with a code and displaying the recovery codes once) or, when enabled, shows the remaining recovery-code count and asks for the account password plus a code to disable.
+The login page has a second step: when `POST /auth/login` answers with `mfa_required` instead of a token, it asks for the 6-digit authenticator code or an unused recovery code and posts it to `POST /auth/mfa/verify`. A challenge is never treated as a session, so nothing is stored until verification succeeds. The account menu opens a Two-factor authentication panel driven by `GET /auth/mfa`: when the server has no `THREAT_FORGE_ENCRYPTION_KEY` it explains that enrolment is unavailable rather than offering a button that would fail; otherwise it either offers Enable (showing the base32 secret and provisioning URI once, then confirming with a code and displaying the recovery codes once) or, when enabled, shows the remaining recovery-code count and asks for the account password plus a code to disable.
 
 
 ---
@@ -609,7 +609,7 @@ REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
 
 ## Error contract
 ```json
-{"error":{"code":"THREAT_MODEL_LOCKED","message":"Threat model architecture is locked","details":{},"request_id":"..."}}
+{"error":{"code":"THREAT_FORGE_LOCKED","message":"Threat model architecture is locked","details":{},"request_id":"..."}}
 ```
 
 ## API contract
@@ -987,7 +987,7 @@ Markdown and HTML are generated in-process. HTML includes an inline architecture
 ## Authentication
 Email/password in v1, Argon2id, email verification, password reset, rate limits, temporary lock, session management and logout-all. OIDC is reserved.
 
-TOTP second factor (RFC 6238) is available on the password path. `POST /auth/login` answers with `{mfa_required, challenge, expires_at}` instead of a session when the account has a confirmed factor; `POST /auth/mfa/verify` answers the challenge with a 6-digit code or a single-use recovery code. A challenge expires after 5 minutes and is burned after 5 wrong codes. Codes are accepted within ±1 time step (30s) so clock drift does not lock a user out. The shared secret is stored only as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_MODEL_ENCRYPTION_KEY`; when that key is absent enrolment is refused (`available: false`) instead of storing a plaintext secret. Recovery codes are stored as SHA-256 hashes and are single-use. Enrolment, confirmation, success/failure of verification, and disable all write audit events.
+TOTP second factor (RFC 6238) is available on the password path. `POST /auth/login` answers with `{mfa_required, challenge, expires_at}` instead of a session when the account has a confirmed factor; `POST /auth/mfa/verify` answers the challenge with a 6-digit code or a single-use recovery code. A challenge expires after 5 minutes and is burned after 5 wrong codes. Codes are accepted within ±1 time step (30s) so clock drift does not lock a user out. The shared secret is stored only as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_FORGE_ENCRYPTION_KEY`; when that key is absent enrolment is refused (`available: false`) instead of storing a plaintext secret. Recovery codes are stored as SHA-256 hashes and are single-use. Enrolment, confirmation, success/failure of verification, and disable all write audit events.
 
 v1 local delivery: `POST /auth/password-reset/request` and `POST /auth/email-verification/request` return one-time plaintext tokens in the API response (tokens are stored only as SHA-256 hashes). SMTP outbox is reserved. Setup owners are marked verified; invited users start unverified. `POST /auth/change-password` keeps the current session and revokes others; password-reset confirm and logout-all revoke every session for the user.
 
@@ -1004,7 +1004,7 @@ Validate JSON/YAML, Markdown/HTML/PDF parsing, archive/file paths, URLs and MIME
 CSRF strategy, CSP (`Content-Security-Policy` with `default-src 'self'` and `frame-ancestors 'none'`), `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, secure cookies where used, strict CORS, request size limits and rate limiting.
 
 ## Plugins
-Capability deny-by-default; external manifests load from `{THREAT_MODEL_HOME}/plugins/*/manifest.json` with denied capabilities stripped. WASM sandbox execution is deferred.
+Capability deny-by-default; external manifests load from `{THREAT_FORGE_HOME}/plugins/*/manifest.json` with denied capabilities stripped. WASM sandbox execution is deferred.
 
 ## Secrets
 Never store plaintext credentials/API keys/private keys. Store references to external secret providers when needed.
@@ -1090,21 +1090,21 @@ Single binary:
 The binary embeds the React static build and built-in resources.
 
 ## Data directory
-`THREAT_MODEL_HOME` with:
-config/, data/threat-model.db, attachments/, reports/, plugins/, cache/, logs/, backups/.
+`THREAT_FORGE_HOME` with:
+config/, data/threat-forge.db, attachments/, reports/, plugins/, cache/, logs/, backups/.
 
 ## Configuration precedence
 Defaults → config file → environment variables → CLI arguments.
 
 ## Environment variables
-- `THREAT_MODEL_HOME` — data directory (default `./.threat-model-home`).
-- `THREAT_MODEL_BIND` — listen address (default `127.0.0.1:8080`).
-- `THREAT_MODEL_ENCRYPTION_KEY` — base64 of 32 random bytes. Encrypts TOTP shared secrets at rest. When unset, two-factor enrolment is refused (`GET /auth/mfa` reports `available: false`) and the rest of the product is unaffected. Generate with `openssl rand -base64 32`.
+- `THREAT_FORGE_HOME` — data directory (default `./.threat-forge-home`).
+- `THREAT_FORGE_BIND` — listen address (default `127.0.0.1:8080`).
+- `THREAT_FORGE_ENCRYPTION_KEY` — base64 of 32 random bytes. Encrypts TOTP shared secrets at rest. When unset, two-factor enrolment is refused (`GET /auth/mfa` reports `available: false`) and the rest of the product is unaffected. Generate with `openssl rand -base64 32`.
 
 Secrets are read from the environment only and are never written to the database or a config file.
 
 ## Default storage
-SQLite + local filesystem. Attachment bytes live under `{THREAT_MODEL_HOME}/attachments/` keyed `{organization_id}/{model_id}/{evidence_id}_{filename}`; the database stores only metadata (`storage_objects`, `evidence.storage_ref`). `StorageBackend` in `src/storage.rs` is the seam a second backend would implement.
+SQLite + local filesystem. Attachment bytes live under `{THREAT_FORGE_HOME}/attachments/` keyed `{organization_id}/{model_id}/{evidence_id}_{filename}`; the database stores only metadata (`storage_objects`, `evidence.storage_ref`). `StorageBackend` in `src/storage.rs` is the seam a second backend would implement.
 
 ## Upgrade
 Binary and data are separate. Startup runs SQLx pending migrations safely.
@@ -1113,7 +1113,7 @@ Binary and data are separate. Startup runs SQLx pending migrations safely.
 Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-forge backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
 
 ## Docker
-`docker compose up --build` runs the single binary as a non-root user with `THREAT_MODEL_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.
+`docker compose up --build` runs the single binary as a non-root user with `THREAT_FORGE_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.
 
 ### Verifying the image
 The image is verified by running the deployed artefact, not by inspecting the Dockerfile. `scripts/verify-image.sh` builds it and then requires that it migrate, answer `GET /api/v1/health`, serve the embedded UI, and report a non-root uid; CI runs the same steps in the `image` job, so a local run and the pipeline agree on what "the image works" means. It needs Docker and network access to pull the base images.
@@ -1227,10 +1227,10 @@ Security conclusions need repeatability, evidence and auditability. AI is deferr
 Rules generate candidates, not unreviewed formal threats, to reduce false positives and preserve human accountability.
 
 ## ADR-007: TOTP secrets are encrypted at rest, and enrolment fails closed
-A TOTP shared secret must be recoverable to compute codes, so it cannot be a reference to an external secret store the way a webhook credential can. It is therefore stored as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_MODEL_ENCRYPTION_KEY`, which is read from the environment only. When the key is absent, enrolment is refused and `GET /auth/mfa` reports `available: false` — the platform will not fall back to storing a plaintext secret. Recovery codes are hashed with SHA-256, matching session-token handling, and are single-use.
+A TOTP shared secret must be recoverable to compute codes, so it cannot be a reference to an external secret store the way a webhook credential can. It is therefore stored as `base64(nonce || AES-256-GCM ciphertext)` under `THREAT_FORGE_ENCRYPTION_KEY`, which is read from the environment only. When the key is absent, enrolment is refused and `GET /auth/mfa` reports `available: false` — the platform will not fall back to storing a plaintext secret. Recovery codes are hashed with SHA-256, matching session-token handling, and are single-use.
 
 ## ADR-008: Filesystem is the only storage backend; StorageBackend stays a seam
-Attachment bytes are written to `{THREAT_MODEL_HOME}/attachments/`. An S3-compatible backend was scoped and deliberately dropped: it would have added a network dependency to the single-binary story for the one feature that needs blob storage (file evidence, capped at 2 MiB), and the environment could not resolve the official AWS SDK. `StorageBackend` in `src/storage.rs` remains the single narrow interface (put/get) a future backend would implement, so the decision is reversible without touching callers. Backups consequently cover the database only; `attachments/` must be copied separately.
+Attachment bytes are written to `{THREAT_FORGE_HOME}/attachments/`. An S3-compatible backend was scoped and deliberately dropped: it would have added a network dependency to the single-binary story for the one feature that needs blob storage (file evidence, capped at 2 MiB), and the environment could not resolve the official AWS SDK. `StorageBackend` in `src/storage.rs` remains the single narrow interface (put/get) a future backend would implement, so the decision is reversible without touching callers. Backups consequently cover the database only; `attachments/` must be copied separately.
 
 ## ADR-009: OIDC is deferred until a maintained JWT library is available
 OIDC was specified (per-organization providers, `user_identities` linking, PKCE, JWKS, RS256/ES256 only). It is deferred because the planned `jsonwebtoken` crate is unavailable in the build environment, and the alternative — hand-writing JWT parsing and `alg`/`exp`/`nonce`/`aud`/`iss` validation on top of `ring` — puts a classic authentication-bypass surface into a security product. Local password authentication plus TOTP remains the supported path until a maintained library can be added.

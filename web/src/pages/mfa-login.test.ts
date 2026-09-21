@@ -30,7 +30,7 @@ describe("MFA sign-in and account settings", () => {
   });
 
   it("explains that enrolment fails closed without an encryption key", () => {
-    expect(shell).toContain("THREAT_MODEL_ENCRYPTION_KEY");
+    expect(shell).toContain("THREAT_FORGE_ENCRYPTION_KEY");
     expect(shell).toContain("available");
   });
 });

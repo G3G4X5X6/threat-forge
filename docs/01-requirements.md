@@ -4,7 +4,7 @@
 - Multi-tenant Organizations, Teams, Users, fixed+custom Roles and permission-based RBAC.
 - Project-level permission overrides.
 - Email/password authentication with OIDC reserved.
-- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_MODEL_ENCRYPTION_KEY` is configured.
+- TOTP second factor (RFC 6238) with single-use recovery codes, per-account enable/disable, and encrypted secret storage. Enrolment is refused when no `THREAT_FORGE_ENCRYPTION_KEY` is configured.
 - Scoped API tokens.
 - Projects and multiple Threat Models per Project.
 - Threat Model templates and Profiles.

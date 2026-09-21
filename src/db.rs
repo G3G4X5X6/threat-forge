@@ -10,7 +10,7 @@ pub async fn connect(config: &AppConfig) -> AppResult<SqlitePool> {
     config
         .ensure_dirs()
         .map_err(|e| AppError::Internal(e.to_string()))?;
-    let db_path = config.data_dir.join("data").join("threat-model.db");
+    let db_path = config.data_dir.join("data").join("threat-forge.db");
     open_path(&db_path).await
 }
 

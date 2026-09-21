@@ -19,15 +19,15 @@ struct Cli {
 #[derive(Subcommand)]
 enum Commands {
     Server {
-        #[arg(long, env = "THREAT_MODEL_BIND")]
+        #[arg(long, env = "THREAT_FORGE_BIND")]
         bind: Option<String>,
-        #[arg(long, env = "THREAT_MODEL_HOME")]
+        #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
         #[arg(long)]
         dev: bool,
     },
     Migrate {
-        #[arg(long, env = "THREAT_MODEL_HOME")]
+        #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
     },
     Validate {
@@ -62,13 +62,13 @@ enum Commands {
     Backup {
         #[arg(long)]
         out: PathBuf,
-        #[arg(long, env = "THREAT_MODEL_HOME")]
+        #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
     },
     Restore {
         #[arg(long)]
         file: PathBuf,
-        #[arg(long, env = "THREAT_MODEL_HOME")]
+        #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
     },
     Plugin {
@@ -220,7 +220,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Backup { out, data_dir } => {
             let config = AppConfig::load(None, data_dir, false);
-            let src = config.data_dir.join("data").join("threat-model.db");
+            let src = config.data_dir.join("data").join("threat-forge.db");
             db::sqlite_backup(&src, &out).await?;
             println!(
                 "backup written to {} (checksum {}.sha256)",
@@ -231,7 +231,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Restore { file, data_dir } => {
             let config = AppConfig::load(None, data_dir, false);
             config.ensure_dirs()?;
-            let dest = config.data_dir.join("data").join("threat-model.db");
+            let dest = config.data_dir.join("data").join("threat-forge.db");
             db::sqlite_restore_verified(&file, &dest).await?;
             println!("restored to {}", dest.display());
         }

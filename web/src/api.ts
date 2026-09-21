@@ -79,12 +79,12 @@ export class ApiError extends Error {
 }
 
 function token(): string | null {
-  return localStorage.getItem("tm_token");
+  return localStorage.getItem("tf_token");
 }
 
 export function setToken(value: string | null) {
-  if (value) localStorage.setItem("tm_token", value);
-  else localStorage.removeItem("tm_token");
+  if (value) localStorage.setItem("tf_token", value);
+  else localStorage.removeItem("tf_token");
 }
 
 export function hasToken() {

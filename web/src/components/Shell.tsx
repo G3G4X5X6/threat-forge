@@ -286,7 +286,7 @@ export default function Shell({
             {mfaStatus.isError && <p className="error">{(mfaStatus.error as Error).message}</p>}
             {mfaStatus.data && !mfaStatus.data.available && (
               <p className="kicker">
-                Unavailable: the server has no THREAT_MODEL_ENCRYPTION_KEY, so a TOTP secret cannot
+                Unavailable: the server has no THREAT_FORGE_ENCRYPTION_KEY, so a TOTP secret cannot
                 be stored encrypted. Set it and restart to enable this.
               </p>
             )}
