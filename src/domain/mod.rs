@@ -397,8 +397,28 @@ pub struct Risk {
     pub override_reason: Option<String>,
     pub overridden_by: Option<String>,
     pub overridden_at: Option<String>,
+    /// `up` when the override raised the score, `down` when it lowered it. A downgrade is the
+    /// one override that needs a justification, so the direction is recorded rather than inferred.
+    pub override_direction: Option<String>,
     pub created_at: String,
     pub updated_at: String,
+}
+
+/// A risk plus the level its `final_score` reads as under the active risk model.
+///
+/// The level is computed on read instead of stored, so re-pointing an organization at another
+/// risk model re-labels every existing risk instead of leaving stale bands behind.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RiskView {
+    #[serde(flatten)]
+    pub risk: Risk,
+    pub level: String,
+}
+
+impl RiskView {
+    pub fn new(risk: Risk, level: String) -> Self {
+        Self { risk, level }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -411,6 +431,9 @@ pub struct RiskTreatment {
     pub notes: Option<String>,
     pub created_by: String,
     pub created_at: String,
+    /// When an accepted risk must be reviewed again. `None` means the acceptance never expires.
+    #[serde(default)]
+    pub accept_expires_at: Option<String>,
 }
 
 /// One risk's position in the treatment chain: what it claims to do about the risk, and whether

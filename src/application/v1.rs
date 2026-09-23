@@ -12,7 +12,7 @@ use crate::domain::{
     TeamMemberView, TenantCtx, User,
 };
 use crate::engines::attack::{embedded_slim_json, load_embedded_slim, SlimAttackCatalog};
-use crate::engines::risk::RiskModelDef;
+use crate::engines::risk::{self, RiskModelDef};
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now};
 
@@ -3223,8 +3223,17 @@ pub async fn create_risk_model(
     ctx.require(Permission::Admin)?;
     let id = new_id();
     let ts = now();
-    let definition = serde_json::to_string(&req.definition)?;
-    let _ = RiskModelDef::parse(&definition);
+    let mut definition = serde_json::to_value(&req.definition)?;
+    // A definition without bands gets a ladder scaled to its own axes, so a 3x3 matrix can
+    // reach `critical` instead of capping out at the fixed 5x5 thresholds.
+    let mut parsed = RiskModelDef::parse(&serde_json::to_string(&definition)?);
+    if parsed.bands.is_empty() {
+        parsed.bands = risk::bands_for_axes(&parsed.likelihood, &parsed.impact);
+        if let Value::Object(map) = &mut definition {
+            map.insert("bands".into(), serde_json::to_value(&parsed.bands)?);
+        }
+    }
+    let definition = serde_json::to_string(&definition)?;
     let is_default = req.is_default.unwrap_or(false);
     if is_default {
         sqlx::query("UPDATE risk_models SET is_default=0 WHERE organization_id=?")

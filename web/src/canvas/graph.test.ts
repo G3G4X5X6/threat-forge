@@ -340,19 +340,33 @@ describe("canvas architecture projection", () => {
         },
       ],
       scenarios: [{ id: "s1", title: "Internet attacker", threat_id: "t1" }],
-      risks: [{ id: "r1", title: "Account takeover", status: "open", final_score: 16, threat_id: "t1" }],
+      risks: [{ id: "r1", title: "Account takeover", status: "open", level: "high", final_score: 16, threat_id: "t1" }],
       controls: [{ id: "k1", control_id: "authn-required", status: "proposed", threat_id: "t1" }],
     });
     expect(linked.map((row) => row.kind)).toEqual(["candidate", "threat", "scenario", "risk", "control"]);
     expect(linked.find((row) => row.kind === "risk")?.title).toBe("Account takeover");
+    expect(linked.find((row) => row.kind === "risk")?.severity).toBe("high");
   });
 
-  it("paints a risk heatmap from the highest final score on affected elements", () => {
+  it("paints a risk heatmap from the risk rows' own bands", () => {
     const heat = riskHeatByElement(
       [{ id: "t1", affected_element_ids_json: '["api"]' }],
-      [{ threat_id: "t1", final_score: 16, status: "open" }],
+      [
+        { threat_id: "t1", level: "low", status: "open" },
+        { threat_id: "t1", level: "high", status: "open" },
+      ],
     );
-    expect(heat.get("api")).toEqual({ count: 1, severity: "high" });
+    // The worst band on the element wins, and the count still counts every open risk.
+    expect(heat.get("api")).toEqual({ count: 2, severity: "high" });
+  });
+
+  it("paints a critical heatmap for a configured matrix whose top band is reachable", () => {
+    // A 3x3 model's own ladder labels its 9 critical; the canvas must not re-measure the score.
+    const heat = riskHeatByElement(
+      [{ id: "t1", affected_element_ids_json: '["api"]' }],
+      [{ threat_id: "t1", level: "critical", status: "open" }],
+    );
+    expect(heat.get("api")).toEqual({ count: 1, severity: "critical" });
   });
 
   it("stamps API and microservice nodes with rule-ready defaults", () => {
@@ -1778,7 +1792,7 @@ describe("accepted threat work chain", () => {
       },
     ],
     scenarios: [{ id: "s1", title: "Missing auth scenario", threat_id: "t1", actor: "unspecified attacker" }],
-    risks: [{ id: "r1", title: "Missing auth", threat_id: "t1", status: "open", final_score: 16 }],
+    risks: [{ id: "r1", title: "Missing auth", threat_id: "t1", status: "open", level: "high", final_score: 16 }],
     controls: [{ id: "k1", control_id: "authn-required", threat_id: "t1", status: "not_implemented" }],
     findings: [{ id: "f1", title: "Missing auth", threat_id: "t1", status: "open", severity: "high" }],
     remediations: [{ id: "m1", title: "Remediate Missing auth", finding_id: "f1", status: "open" }],
@@ -1810,7 +1824,7 @@ describe("accepted threat work chain", () => {
     const chain = workChainForThreat("t1", catalog);
     expect(chain.map((row) => row.kind)).toEqual(["scenario", "risk", "control", "finding", "remediation"]);
     expect(chain.find((row) => row.kind === "risk")?.title).toBe("Missing auth");
-    expect(chain.find((row) => row.kind === "risk")?.severity).toBe("16");
+    expect(chain.find((row) => row.kind === "risk")?.severity).toBe("high");
     expect(chain.find((row) => row.kind === "finding")?.tab).toBe("findings");
     expect(chain.find((row) => row.kind === "remediation")?.tab).toBe("remediation");
   });

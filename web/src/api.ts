@@ -39,6 +39,22 @@ export type RiskTreatmentCoverage = {
   unsupported_mitigation: boolean;
 };
 
+/**
+ * A risk row. `level` is the band its `final_score` reads as under the active risk model, which
+ * the server computes so a configured matrix (a 3x3, or one with custom bands) is labeled
+ * correctly instead of being measured against a hardcoded 5x5 ladder.
+ */
+export type RiskRow = {
+  id: string;
+  title: string;
+  status: string;
+  final_score: number;
+  level: string;
+  threat_id: string | null;
+  scenario_id?: string | null;
+  [key: string]: unknown;
+};
+
 export type TreatmentCoverage = {
   risks: RiskTreatmentCoverage[];
   summary: {
@@ -347,7 +363,7 @@ export const client = {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
-  risks: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/risks`),
+  risks: (id: string) => api<RiskRow[]>(`/threat-models/${id}/risks`),
   // Derived through the parent threat: a treatment records a strategy, and controls link to a
   // threat, so nothing joins them directly.
   treatmentCoverage: (id: string) =>

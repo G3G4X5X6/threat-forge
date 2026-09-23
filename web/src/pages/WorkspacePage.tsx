@@ -13,7 +13,6 @@ import {
   evidenceForRelated,
   issueOpenTarget,
   parseAffectedIds,
-  riskBand,
   scenarioTitleForRisk,
   workChainForThreat,
   type LinkedRecord,
@@ -1298,8 +1297,10 @@ function WorkInspector({
   const title = String(selected.title ?? selected.control_id ?? selected.id);
   const status = String(selected.status ?? "");
   const score = Number(selected.final_score);
+  // The band is computed by the server against the active risk model; only a non-risk row
+  // falls back to whatever severity it carries.
   const severity =
-    kind === "risk" && Number.isFinite(score) ? riskBand(score) : String(selected.severity ?? "");
+    kind === "risk" ? String(selected.level ?? "") : String(selected.severity ?? "");
   const scoreLabel = kind === "risk" && Number.isFinite(score) ? String(score) : "";
   const stride = String(selected.stride ?? "");
   const actor = String(selected.actor ?? "");
@@ -2333,7 +2334,8 @@ function RecordTable({
             return (
             <tr key={String(row.id)}>
               <td>{String(row.title ?? row.control_id ?? row.id)}</td>
-              <td>{String(row.severity ?? row.final_score ?? "")}</td>
+              {/* A risk's band comes from the server against the active risk model. */}
+              <td>{String(row.level ?? row.severity ?? row.final_score ?? "")}</td>
               <td>{prettyStatus(String(row.status ?? ""))}</td>
               <td className="table-actions">
                 {focusIds.length > 0 ? (
@@ -2585,7 +2587,9 @@ function Risks({ modelId }: { modelId: string }) {
                     })()}
                   </td>
                   <td>{String(r.calculated_score)}</td>
-                  <td>{String(r.final_score)}</td>
+                  <td>
+                    {`${String(r.final_score)}${r.level ? ` (${String(r.level)})` : ""}`}
+                  </td>
                   <td>{prettyStatus(String(r.status))}</td>
                   <td>
                     {(() => {

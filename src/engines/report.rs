@@ -959,6 +959,7 @@ boundaries:
             override_reason: None,
             overridden_by: None,
             overridden_at: None,
+            override_direction: None,
             created_at: "now".into(),
             updated_at: "now".into(),
         }

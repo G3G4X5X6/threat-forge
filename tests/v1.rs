@@ -4484,22 +4484,137 @@ async fn org_default_risk_model_drives_override_and_analysis_version() {
     assert_eq!(status, StatusCode::OK, "{overridden}");
     assert_eq!(overridden["final_score"], 9, "{overridden}");
     assert_eq!(overridden["override_score"], 9, "{overridden}");
+    // The band comes from the model's own ladder, so a compact matrix still reads critical.
+    assert_eq!(overridden["level"], "critical", "{overridden}");
 
-    // Values above axis max clamp to 3×3.
-    let (status, clamped) = app
+    // A value outside the active axes is rejected instead of being silently clamped to the top.
+    let (status, outside) = app
         .json(
             "POST",
             &format!("/api/v1/risks/{risk_id}/override"),
             Some(json!({
                 "likelihood": 9,
                 "impact": 9,
-                "reason": "Clamp check against org default matrix"
+                "reason": "Axis check against org default matrix"
             })),
             Some(&token),
         )
         .await;
-    assert_eq!(status, StatusCode::OK, "{clamped}");
-    assert_eq!(clamped["final_score"], 9, "{clamped}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{outside}");
+}
+
+#[tokio::test]
+async fn risk_acceptance_needs_a_reason_and_the_override_authority() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Acceptance Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Acceptance model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let accept_id = cands.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{accept_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let risk_id = risks.as_array().unwrap()[0]["id"].as_str().unwrap();
+    assert_eq!(risks.as_array().unwrap()[0]["level"], "high", "{risks}");
+
+    // Accepting is a risk decision, so it needs a justification on either path that records it.
+    let (status, bare) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "accept"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bare}");
+    let (status, bare_status) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risks/{risk_id}/status"),
+            Some(json!({"status": "accepted"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bare_status}");
+
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Accepted for the pilot; reviewed quarterly",
+                "accept_expires_at": "2026-12-31"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+
+    let (_, treatments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/risks/{risk_id}/treatments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(
+        treatments.as_array().unwrap().last().unwrap()["accept_expires_at"],
+        "2026-12-31",
+        "{treatments}"
+    );
 }
 
 #[tokio::test]

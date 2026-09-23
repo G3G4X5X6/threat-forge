@@ -12,7 +12,7 @@ use crate::domain::{
     AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
     ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
     Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RiskTreatmentCoverage,
-    RuleException, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
+    RiskView, RuleException, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
     TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, report as report_engine, risk as risk_engine};
@@ -181,6 +181,9 @@ pub struct RiskOverride {
 pub struct RiskTreat {
     pub strategy: String,
     pub notes: Option<String>,
+    /// Review date for an `accept` strategy. Omitted means the acceptance never expires.
+    #[serde(default)]
+    pub accept_expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -199,6 +202,9 @@ pub struct PatchRiskStatus {
     pub status: String,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Review date when the status is `accepted`. Omitted means the acceptance never expires.
+    #[serde(default)]
+    pub accept_expires_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -4848,15 +4854,38 @@ pub async fn list_risks(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     model_id: &str,
-) -> AppResult<Vec<Risk>> {
+) -> AppResult<Vec<RiskView>> {
     let _ = get_model(pool, ctx, model_id).await?;
-    Ok(sqlx::query_as::<_, Risk>(
+    let risks = sqlx::query_as::<_, Risk>(
         "SELECT * FROM risks WHERE model_id=? AND organization_id=? ORDER BY final_score DESC",
     )
     .bind(model_id)
     .bind(&ctx.organization_id)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    Ok(risk_views(risks, &def))
+}
+
+/// Attaches each risk's band from the active model. The level is never stored, so changing the
+/// organization's default risk model re-labels every risk rather than leaving stale bands.
+fn risk_views(risks: Vec<Risk>, def: &risk_engine::RiskModelDef) -> Vec<RiskView> {
+    risks
+        .into_iter()
+        .map(|risk| {
+            let level = risk_engine::risk_level(def, risk.final_score);
+            RiskView::new(risk, level)
+        })
+        .collect()
+}
+
+async fn risk_view(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<RiskView> {
+    let risk = get_risk(pool, ctx, id).await?;
+    let level = {
+        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+        risk_engine::risk_level(&def, risk.final_score)
+    };
+    Ok(RiskView::new(risk, level))
 }
 
 pub async fn create_risk(
@@ -4864,7 +4893,7 @@ pub async fn create_risk(
     ctx: &TenantCtx,
     model_id: &str,
     body: CreateRisk,
-) -> AppResult<Risk> {
+) -> AppResult<RiskView> {
     let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
     let title = body.title.trim();
     if title.is_empty() {
@@ -4961,7 +4990,7 @@ pub async fn create_risk(
         }),
     )
     .await?;
-    get_risk(pool, ctx, &id).await
+    risk_view(pool, ctx, &id).await
 }
 
 fn nonempty(value: Option<&str>) -> Option<String> {
@@ -4976,17 +5005,35 @@ pub async fn override_risk(
     ctx: &TenantCtx,
     id: &str,
     body: RiskOverride,
-) -> AppResult<Risk> {
-    if body.reason.trim().is_empty() {
-        return Err(AppError::Validation("override reason is required".into()));
-    }
+) -> AppResult<RiskView> {
     let current = get_risk(pool, ctx, id).await?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::RiskOverride).await?;
-    let ts = now();
     let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    // The axes have to belong to the active matrix, matching `create_risk`. Without this a
+    // 99 on a 5x5 was clamped to 5 and stored as if the analyst had said so.
+    if !def.likelihood.contains(&body.likelihood) {
+        return Err(AppError::Validation(
+            "likelihood is outside the active risk model".into(),
+        ));
+    }
+    if !def.impact.contains(&body.impact) {
+        return Err(AppError::Validation(
+            "impact is outside the active risk model".into(),
+        ));
+    }
     let score = risk_engine::score_with(&def, body.likelihood, body.impact);
+    // Talking a risk down is the override that needs a justification on the record. An
+    // escalation is recorded with the same shape so the two directions stay comparable.
+    let downgrade = score < current.calculated_score;
+    if downgrade && body.reason.trim().is_empty() {
+        return Err(AppError::Validation(
+            "a risk downgrade requires an override reason".into(),
+        ));
+    }
+    let ts = now();
+    let direction = if downgrade { "down" } else { "up" };
     sqlx::query(
-        "UPDATE risks SET override_likelihood=?, override_impact=?, override_score=?, final_likelihood=?, final_impact=?, final_score=?, override_reason=?, overridden_by=?, overridden_at=?, updated_at=?
+        "UPDATE risks SET override_likelihood=?, override_impact=?, override_score=?, final_likelihood=?, final_impact=?, final_score=?, override_reason=?, overridden_by=?, overridden_at=?, override_direction=?, updated_at=?
          WHERE id=? AND organization_id=?",
     )
     .bind(body.likelihood)
@@ -4995,9 +5042,10 @@ pub async fn override_risk(
     .bind(body.likelihood)
     .bind(body.impact)
     .bind(score)
-    .bind(body.reason.trim())
+    .bind(nonempty(Some(&body.reason)))
     .bind(&ctx.user_id)
     .bind(&ts)
+    .bind(direction)
     .bind(&ts)
     .bind(id)
     .bind(&ctx.organization_id)
@@ -5011,10 +5059,10 @@ pub async fn override_risk(
         Some(id),
         "override",
         None,
-        json!({"reason": body.reason}),
+        json!({"reason": body.reason, "direction": direction}),
     )
     .await?;
-    get_risk(pool, ctx, id).await
+    risk_view(pool, ctx, id).await
 }
 
 async fn get_risk(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Risk> {
@@ -5031,7 +5079,7 @@ pub async fn treat_risk(
     ctx: &TenantCtx,
     id: &str,
     body: RiskTreat,
-) -> AppResult<Risk> {
+) -> AppResult<RiskView> {
     let strategy = body.strategy.trim().to_ascii_lowercase();
     let status = match strategy.as_str() {
         "accept" => "accepted",
@@ -5044,20 +5092,35 @@ pub async fn treat_risk(
         }
     };
     let current = get_risk(pool, ctx, id).await?;
-    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    // Accepting a risk is the one strategy that needs an authority and a justification, so it
+    // matches the override permission rather than the plain write a treatment otherwise needs.
+    let permission = if strategy == "accept" {
+        Permission::RiskOverride
+    } else {
+        Permission::ModelWrite
+    };
+    let _ = get_model_for(pool, ctx, &current.model_id, permission).await?;
+    let notes = nonempty(body.notes.as_deref());
+    let expires_at = nonempty(body.accept_expires_at.as_deref());
+    if strategy == "accept" && notes.is_none() {
+        return Err(AppError::Validation(
+            "accepting a risk requires a reason".into(),
+        ));
+    }
     let ts = now();
     sqlx::query(
-        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
     .bind(&strategy)
     .bind(status)
-    .bind(&body.notes)
+    .bind(&notes)
     .bind(&ctx.user_id)
     .bind(&ts)
+    .bind(&expires_at)
     .execute(pool)
     .await?;
     sqlx::query("UPDATE risks SET status=?, updated_at=? WHERE id=? AND organization_id=?")
@@ -5067,7 +5130,18 @@ pub async fn treat_risk(
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
-    get_risk(pool, ctx, id).await
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(id),
+        "treat",
+        None,
+        json!({"strategy": strategy, "accept_expires_at": expires_at}),
+    )
+    .await?;
+    risk_view(pool, ctx, id).await
 }
 
 const RISK_STATUSES: &[&str] = &[
@@ -5087,7 +5161,7 @@ pub async fn patch_risk_status(
     ctx: &TenantCtx,
     id: &str,
     body: PatchRiskStatus,
-) -> AppResult<Risk> {
+) -> AppResult<RiskView> {
     let status = body.status.trim().to_ascii_lowercase();
     if !RISK_STATUSES.contains(&status.as_str()) {
         return Err(AppError::Validation(
@@ -5096,7 +5170,20 @@ pub async fn patch_risk_status(
         ));
     }
     let current = get_risk(pool, ctx, id).await?;
-    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    // `accepted` is a risk decision however it is recorded, so it needs the acceptance
+    // authority and a reason here too; the plain status path cannot be the soft way in.
+    let permission = if status == "accepted" {
+        Permission::RiskOverride
+    } else {
+        Permission::ModelWrite
+    };
+    let _ = get_model_for(pool, ctx, &current.model_id, permission).await?;
+    let notes = nonempty(body.notes.as_deref());
+    if status == "accepted" && notes.is_none() {
+        return Err(AppError::Validation(
+            "accepting a risk requires a reason".into(),
+        ));
+    }
     let last_strategy: Option<(String,)> = sqlx::query_as(
         "SELECT strategy FROM risk_treatments
          WHERE risk_id=? AND organization_id=?
@@ -5112,17 +5199,18 @@ pub async fn patch_risk_status(
         .unwrap_or_else(|| "lifecycle".into());
     let ts = now();
     sqlx::query(
-        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
     .bind(&strategy)
     .bind(&status)
-    .bind(body.notes.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(&notes)
     .bind(&ctx.user_id)
     .bind(&ts)
+    .bind(nonempty(body.accept_expires_at.as_deref()))
     .execute(pool)
     .await?;
     sqlx::query("UPDATE risks SET status=?, updated_at=? WHERE id=? AND organization_id=?")
@@ -5140,10 +5228,10 @@ pub async fn patch_risk_status(
         Some(id),
         "status",
         None,
-        json!({"status": status, "notes": body.notes}),
+        json!({"status": status, "notes": notes}),
     )
     .await?;
-    get_risk(pool, ctx, id).await
+    risk_view(pool, ctx, id).await
 }
 
 pub async fn list_risk_treatments(
@@ -6910,7 +6998,9 @@ pub async fn generate_report(
     let format = report_engine::ReportFormat::parse(req.format.as_deref())?;
     let canonical = canonical_for_model(&state.pool, ctx, model_id).await?;
     let threats = list_threats(&state.pool, ctx, model_id).await?;
-    let risks = list_risks(&state.pool, ctx, model_id).await?;
+    // The report renders the risk rows themselves; the API's band label travels only on reads.
+    let risk_views = list_risks(&state.pool, ctx, model_id).await?;
+    let risks: Vec<Risk> = risk_views.into_iter().map(|view| view.risk).collect();
     let controls = list_controls(&state.pool, ctx, model_id).await?;
     let findings = list_findings(&state.pool, ctx, model_id).await?;
     let evidence = list_evidence(&state.pool, ctx, model_id).await?;
@@ -9103,6 +9193,7 @@ impl FileReportRows {
                     override_reason: row.override_reason.clone(),
                     overridden_by: None,
                     overridden_at: None,
+                    override_direction: None,
                     created_at: empty.clone(),
                     updated_at: empty.clone(),
                 })

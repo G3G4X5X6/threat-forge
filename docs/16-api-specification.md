@@ -9,6 +9,11 @@ Auth (email/password plus a TOTP second factor: `POST /auth/login` returns `{mfa
 ## Patterns
 GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.
 
+## Risk rows
+Every risk payload (the model's risk list, a created/overridden/treated risk) carries `level`: the band its `final_score` reads as under the active risk model, computed on read. Clients render the band from this field rather than deriving it from the score, so a configured matrix is labeled by its own ladder.
+
+`POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact` and `reason`; both axes must exist on the active risk model, `override_direction` records `up` or `down`, and a downgrade (below `calculated_score`) is rejected without a reason. `POST /risks/{id}/treat` with `strategy=accept` and `PATCH /risks/{id}/status` with `accepted` both require `risk.override` plus a non-blank `notes`, and accept an optional `accept_expires_at` review date.
+
 ## SSE
 Examples:
 - `/api/v1/jobs/{id}/events`

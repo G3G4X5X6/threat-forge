@@ -819,7 +819,7 @@ export function workChainForThreat(threatId: string, catalog: WorkCatalog): Link
       id: String(row.id),
       title: String(row.title ?? row.id),
       status: String(row.status ?? ""),
-      severity: String(row.final_score ?? ""),
+      severity: String(row.level ?? ""),
       tab: "risks" as const,
     })),
     ...controlHits.map((row) => ({
@@ -1056,7 +1056,7 @@ export function linkedRecordsFor(subjectId: string, catalog: DomainCatalog): Lin
       id: String(row.id),
       title: String(row.title ?? row.id),
       status: String(row.status ?? ""),
-      severity: String(row.final_score ?? ""),
+      severity: String(row.level ?? ""),
       tab: "risks" as const,
     })),
     ...controlHits.map((row) => ({
@@ -1069,23 +1069,19 @@ export function linkedRecordsFor(subjectId: string, catalog: DomainCatalog): Lin
   ];
 }
 
-export function riskBand(score: number): string {
-  if (score >= 20) return "critical";
-  if (score >= 12) return "high";
-  if (score >= 6) return "medium";
-  return "low";
-}
-
 export function riskHeatByElement(
   threats: Array<{ id: string; affected_element_ids_json?: unknown }>,
-  risks: Array<{ threat_id?: unknown; final_score?: unknown; status?: unknown }>,
+  risks: Array<{ threat_id?: unknown; level?: unknown; status?: unknown }>,
 ): Map<string, OverlayMark> {
   const heat = new Map<string, OverlayMark>();
   for (const threat of threats) {
     const related = risks.filter((risk) => String(risk.threat_id ?? "") === threat.id && risk.status !== "closed");
     if (related.length === 0) continue;
-    const score = Math.max(...related.map((risk) => Number(risk.final_score ?? 0)));
-    const severity = riskBand(score);
+    // The band travels on the risk row, so a configured matrix is read correctly instead of
+    // being re-measured against a fixed score ladder here.
+    const severity = related
+      .map((risk) => String(risk.level ?? ""))
+      .reduce((worst, level) => ((SEVERITY_RANK[level] ?? 0) > (SEVERITY_RANK[worst] ?? -1) ? level : worst), "");
     for (const id of parseAffectedIds(String(threat.affected_element_ids_json ?? "[]"))) {
       const prev = heat.get(id);
       const nextRank = SEVERITY_RANK[severity] ?? 0;
