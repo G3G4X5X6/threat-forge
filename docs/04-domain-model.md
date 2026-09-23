@@ -32,8 +32,18 @@ Contains source metadata: library item, rule, generated_by, confidence, severity
 
 `taxonomy_items` ATT&CK rows carry `item_kind`, `parent_key`, `short_name`, `tactics_json`, and `revoked`. The singleton `attack_catalog` row records Enterprise spec version, source (`embedded` or `upload`), and counts. `threat_candidates.taxonomy_json` stores Analyze mappings before human review.
 
-## ThreatScenario
-A Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
+## SecurityRequirement
+The testable statement a threat is owed: `Threat -> Security Requirement -> Control -> Verification`. A control is an implementation choice and a remediation task is a work item; neither says what must be true, which is the link the modeling flow was missing.
+
+Fields: `code` (`SR-###`, unique per model), `title`, `statement`, `rationale`, `status` (`draft`, `approved`, `implemented`, `verified`, `waived`), `priority` (`low`, `medium`, `high`, `critical`), `threat_id`, `control_implementation_id`, `element_ids_json` (the design the requirement constrains), `verification_method` (`code_review`, `unit_test`, `security_test`, `sast`, `dast`, `pen_test`, `manual`), `verification_procedure`, `verified_by`, `verified_at`.
+
+`POST /threat-models/{id}/security-requirements` (`model.write`) takes the next `SR-###` in the model's series inside the insert's transaction, so two requirements created at once cannot share a code. Threat, control and element links must be on that model. `PATCH`/`DELETE /security-requirements/{id}` update and remove; status, priority and verification method are validated against their vocabularies, and an unknown value is refused rather than stored.
+
+`POST /security-requirements/{id}/verify` (`requirement.verify`) records `pass`/`partial`/`fail` with an optional method and procedure: `pass` sets `verified` and requires evidence linked to the requirement (`related_type='requirement'`), the same rule a control verification already applies, so a verification claim always has something behind it. `partial` records `implemented` and `fail` returns the requirement to `draft`; the actor and timestamp land in `verified_by`/`verified_at`.
+
+Accepting a threat candidate writes a draft requirement beside the control implementation the rule recommends, so the threat has something testable to answer. `GET /threat-models/{id}/requirements-coverage` derives the chain from the rows that exist -- the requirement's own links plus the control's verifications and evidence -- and marks a requirement `unsatisfied` when no control is linked or none of them has passed verification. The export and revision snapshots carry the collection under `security.requirements`, and restoring one writes it back with links to records that are in the file; an older snapshot without the collection leaves stored requirements alone.
+
+## ThreatScenarioA Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk
 Stores calculated likelihood/impact/score and optional input/final overrides, each with reason, actor and timestamp. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status. A treatment does not name a control: the mitigating controls of a risk are derived through the threat it came from (`control_implementations.threat_id` plus any `threat_controls` link), which is the relationship the platform already models (see Risk Engine, Treatment coverage).

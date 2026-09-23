@@ -69,6 +69,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "scenarios", label: "Scenarios" },
   { id: "risks", label: "Risks" },
   { id: "controls", label: "Controls" },
+  { id: "requirements", label: "Requirements" },
   { id: "findings", label: "Findings" },
   { id: "remediation", label: "Remediation" },
   { id: "assets", label: "Assets", breakBefore: true },
@@ -479,6 +480,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="assets">
             <AssetsData modelId={modelId} />
+          </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="requirements">
+            <SecurityRequirements modelId={modelId} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="evidence">
             <EvidencePanel modelId={modelId} />
@@ -4662,6 +4666,196 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                   );
                 })
               )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/// Security requirements: the testable statements the model owes a threat, with the control that
+/// answers each one and how it was verified.
+function SecurityRequirements({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [title, setTitle] = useState("");
+  const [statement, setStatement] = useState("");
+  const [priority, setPriority] = useState("medium");
+  const requirements = useQuery({
+    queryKey: ["security-requirements", modelId],
+    queryFn: () => client.securityRequirements(modelId),
+  });
+  const coverage = useQuery({
+    queryKey: ["requirements-coverage", modelId],
+    queryFn: () => client.requirementCoverage(modelId),
+  });
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["security-requirements", modelId] });
+    void qc.invalidateQueries({ queryKey: ["requirements-coverage", modelId] });
+  };
+  const create = useMutation({
+    mutationFn: () =>
+      client.createSecurityRequirement(modelId, { title, statement, priority }),
+    onSuccess: () => {
+      setTitle("");
+      setStatement("");
+      refresh();
+      toast("Requirement added");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const patch = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      client.patchSecurityRequirement(id, body),
+    onSuccess: refresh,
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const verify = useMutation({
+    mutationFn: ({ id, result }: { id: string; result: string }) =>
+      client.verifySecurityRequirement(id, { result }),
+    onSuccess: () => {
+      refresh();
+      toast("Requirement updated");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => client.deleteSecurityRequirement(id),
+    onSuccess: refresh,
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const coverageByCode = new Map(
+    (coverage.data?.requirements ?? []).map((row) => [row.code, row]),
+  );
+  const rows = requirements.data ?? [];
+  return (
+    <div className="page">
+      <h2 className="panel-title">Security requirements</h2>
+      <p className="panel-title-sub">
+        Threat → requirement → control → verification. Accepting a candidate drafts one; the
+        statement is what a developer builds to and a reviewer tests.
+      </p>
+      {coverage.data && (
+        <p className="kicker">
+          {coverage.data.summary.requirements} requirements, {coverage.data.summary.verified} verified,{" "}
+          {coverage.data.summary.unsatisfied} without a verified control
+          {coverage.data.summary.without_threat > 0
+            ? `, ${coverage.data.summary.without_threat} answering no threat`
+            : ""}
+        </p>
+      )}
+      {requirements.isError && (
+        <QueryError
+          message={(requirements.error as Error).message}
+          onRetry={() => void requirements.refetch()}
+        />
+      )}
+      <form
+        className="row toolbar"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!title.trim() || !statement.trim()) {
+            toast("A requirement needs a title and a statement", "error");
+            return;
+          }
+          create.mutate();
+        }}
+      >
+        <label className="field field-tight">
+          <span>Title</span>
+          <input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </label>
+        <label className="field field-tight">
+          <span>Statement</span>
+          <input value={statement} onChange={(e) => setStatement(e.target.value)} />
+        </label>
+        <label className="field-tight field-uniform" data-width="sm">
+          <span>Priority</span>
+          <select value={priority} onChange={(e) => setPriority(e.target.value)}>
+            {["low", "medium", "high", "critical"].map((value) => (
+              <option key={value} value={value}>
+                {value}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className="btn btn-primary" type="submit" disabled={create.isPending}>
+          Add requirement
+        </button>
+      </form>
+      {rows.length === 0 ? (
+        <p className="empty">
+          No security requirements yet. Accept a candidate, or record one the model owes.
+        </p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead>
+              <tr>
+                <th scope="col">Code</th>
+                <th scope="col">Statement</th>
+                <th scope="col">Status</th>
+                <th scope="col">Chain</th>
+                <th scope="col">Verification</th>
+                <th scope="col"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => {
+                const chain = coverageByCode.get(row.code);
+                return (
+                  <tr key={row.id}>
+                    <td>{row.code}</td>
+                    <td>
+                      <strong>{row.title}</strong>
+                      <p className="kicker">{row.statement}</p>
+                    </td>
+                    <td>
+                      <select
+                        aria-label={`Status of ${row.code}`}
+                        value={row.status}
+                        onChange={(e) => patch.mutate({ id: row.id, body: { status: e.target.value } })}
+                      >
+                        {["draft", "approved", "implemented", "verified", "waived"].map((value) => (
+                          <option key={value} value={value}>
+                            {prettyStatus(value)}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td>
+                      {chain?.has_control ? (
+                        <span className={`chip ${chain.verified_controls > 0 ? "chip-ok" : "chip-warning"}`}>
+                          {chain.verified_controls > 0 ? "control verified" : "control pending"}
+                        </span>
+                      ) : (
+                        <span className="chip chip-high">no control</span>
+                      )}
+                    </td>
+                    <td>
+                      {row.verification_method ? prettyStatus(row.verification_method) : "—"}
+                      {row.verified_at && <p className="kicker">{formatDateTime(row.verified_at)}</p>}
+                    </td>
+                    <td className="table-actions">
+                      <button
+                        className="btn"
+                        disabled={verify.isPending}
+                        onClick={() => verify.mutate({ id: row.id, result: "pass" })}
+                      >
+                        Mark verified
+                      </button>
+                      <button
+                        className="btn btn-danger"
+                        disabled={remove.isPending}
+                        onClick={() => remove.mutate(row.id)}
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -8,6 +8,7 @@ export type WorkspaceTab =
   | "scenarios"
   | "risks"
   | "controls"
+  | "requirements"
   | "findings"
   | "remediation"
   | "runs"

@@ -2,7 +2,7 @@
 
 ## RBAC
 Fixed built-in roles plus custom roles. Fine-grained permissions such as:
-project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
+project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, requirement.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
 
 `rule.publish` gates `POST /rule-versions/{id}/publish` (draft → published). Draft rule versions are created with `POST /rule-versions` (admin). Published versions are treated as immutable.
 

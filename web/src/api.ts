@@ -71,6 +71,46 @@ export type GateDecision = {
   blockers: GateBlocker[];
 };
 
+/** A testable security requirement, cited by its per-model `SR-###` code. */
+export type SecurityRequirementRow = {
+  id: string;
+  code: string;
+  title: string;
+  statement: string;
+  rationale: string | null;
+  status: string;
+  priority: string;
+  threat_id: string | null;
+  control_implementation_id: string | null;
+  element_ids_json: string;
+  verification_method: string | null;
+  verification_procedure: string | null;
+  verified_by: string | null;
+  verified_at: string | null;
+};
+
+/** The `Threat -> Requirement -> Control -> Verification` chain, derived on read. */
+export type RequirementCoverage = {
+  requirements: Array<{
+    requirement_id: string;
+    code: string;
+    title: string;
+    status: string;
+    has_control: boolean;
+    control_status: string | null;
+    verified_controls: number;
+    evidence_count: number;
+    unsatisfied: boolean;
+  }>;
+  summary: {
+    requirements: number;
+    unsatisfied: number;
+    verified: number;
+    without_control: number;
+    without_threat: number;
+  };
+};
+
 export type TreatmentCoverage = {
   risks: RiskTreatmentCoverage[];
   summary: {
@@ -381,6 +421,41 @@ export const client = {
     }),
   risks: (id: string) => api<RiskRow[]>(`/threat-models/${id}/risks`),
   releaseGate: (id: string) => api<GateDecision>(`/threat-models/${id}/release-gate`),
+  securityRequirements: (id: string) =>
+    api<SecurityRequirementRow[]>(`/threat-models/${id}/security-requirements`),
+  createSecurityRequirement: (
+    modelId: string,
+    body: {
+      title: string;
+      statement: string;
+      rationale?: string;
+      priority?: string;
+      threat_id?: string;
+      control_implementation_id?: string;
+      element_ids?: string[];
+    },
+  ) =>
+    api<SecurityRequirementRow>(`/threat-models/${modelId}/security-requirements`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchSecurityRequirement: (id: string, body: Record<string, unknown>) =>
+    api<SecurityRequirementRow>(`/security-requirements/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
+  deleteSecurityRequirement: (id: string) =>
+    api<void>(`/security-requirements/${id}`, { method: "DELETE" }),
+  verifySecurityRequirement: (
+    id: string,
+    body: { result: string; method?: string; procedure?: string; notes?: string },
+  ) =>
+    api<SecurityRequirementRow>(`/security-requirements/${id}/verify`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  requirementCoverage: (id: string) =>
+    api<RequirementCoverage>(`/threat-models/${id}/requirements-coverage`),
   // Derived through the parent threat: a treatment records a strategy, and controls link to a
   // threat, so nothing joins them directly.
   treatmentCoverage: (id: string) =>
