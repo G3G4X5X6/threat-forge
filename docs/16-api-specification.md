@@ -14,6 +14,9 @@ Every risk payload (the model's risk list, a created/overridden/treated risk) ca
 
 `POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact` and `reason`; both axes must exist on the active risk model, `override_direction` records `up` or `down`, and a downgrade (below `calculated_score`) is rejected without a reason. `POST /risks/{id}/treat` with `strategy=accept` and `PATCH /risks/{id}/status` with `accepted` both require `risk.override` plus a non-blank `notes`, and accept an optional `accept_expires_at` review date.
 
+## Release gate
+`GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
+
 ## SSE
 Examples:
 - `/api/v1/jobs/{id}/events`

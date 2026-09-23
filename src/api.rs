@@ -99,6 +99,7 @@ const SESSION_COOKIE: &str = "tf_session";
         delete_remediation,
         create_threat,
         treatment_coverage,
+        release_gate,
         list_team_members,
         remove_team_member,
         openapi,
@@ -302,6 +303,7 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/treatment-coverage",
             get(treatment_coverage),
         )
+        .route("/threat-models/{id}/release-gate", get(release_gate))
         .route(
             "/threat-models/{id}/controls",
             get(list_controls).post(create_control),
@@ -1145,6 +1147,49 @@ async fn treatment_coverage(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::treatment_coverage(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+/// `may this release ship?` with no query uses the platform defaults; the query lets a caller
+/// ask a stricter or laxer question without a request body on a GET.
+#[derive(Deserialize, utoipa::IntoParams)]
+struct ReleaseGateQuery {
+    fail_on_level: Option<String>,
+    fail_on_risk_score: Option<i64>,
+    fail_on_finding_severity: Option<String>,
+    require_controls_verified: Option<bool>,
+    fail_on_expired_acceptance: Option<bool>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/threat-models/{id}/release-gate",
+    params(ReleaseGateQuery)
+)]
+async fn release_gate(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Query(q): Query<ReleaseGateQuery>,
+) -> AppResult<Json<serde_json::Value>> {
+    let mut policy = crate::engines::gate::GatePolicy::default();
+    if let Some(level) = q.fail_on_level {
+        policy.fail_on_level = level;
+    }
+    if let Some(score) = q.fail_on_risk_score {
+        policy.fail_on_risk_score = score;
+    }
+    if let Some(severity) = q.fail_on_finding_severity {
+        policy.fail_on_finding_severity = severity;
+    }
+    if let Some(required) = q.require_controls_verified {
+        policy.require_controls_verified = required;
+    }
+    if let Some(expires) = q.fail_on_expired_acceptance {
+        policy.fail_on_expired_acceptance = expires;
+    }
+    Ok(Json(serde_json::to_value(
+        application::release_gate(&state.pool, &ctx, &id, Some(policy)).await?,
     )?))
 }
 

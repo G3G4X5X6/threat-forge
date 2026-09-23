@@ -15,7 +15,7 @@ use crate::domain::{
     RiskView, RuleException, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
     TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
 };
-use crate::engines::{self, report as report_engine, risk as risk_engine};
+use crate::engines::{self, gate as gate_engine, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now, slugify};
 use crate::state::AppState;
@@ -4888,6 +4888,93 @@ async fn risk_view(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Ri
     Ok(RiskView::new(risk, level))
 }
 
+/// The one policy evaluation the gate endpoint and the publish transition share. Loading is
+/// separate from the decision so the engine stays pure and testable (`engines::gate::evaluate`).
+async fn gate_decision(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    policy: &gate_engine::GatePolicy,
+) -> AppResult<gate_engine::GateDecision> {
+    policy.validate().map_err(AppError::Validation)?;
+    let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    type Row = (String, String, String, i64, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT r.id, r.title, r.status, r.final_score,
+                (SELECT t.accept_expires_at FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                    AND t.accept_expires_at IS NOT NULL
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS accept_expires_at
+         FROM risks r
+         WHERE r.organization_id = ? AND r.model_id = ?",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .fetch_all(pool)
+    .await?;
+    let risks: Vec<gate_engine::GateRisk> = rows
+        .into_iter()
+        .map(
+            |(id, title, status, final_score, accept_expires_at)| gate_engine::GateRisk {
+                level: risk_engine::risk_level(&def, final_score),
+                id,
+                title,
+                status,
+                final_score,
+                accept_expires_at,
+            },
+        )
+        .collect();
+    let findings: Vec<gate_engine::GateFinding> = sqlx::query_as::<_, Finding>(
+        "SELECT * FROM findings WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|finding| gate_engine::GateFinding {
+        id: finding.id,
+        title: finding.title,
+        status: finding.status,
+        severity: finding.severity,
+    })
+    .collect();
+    let controls: Vec<gate_engine::GateControl> = sqlx::query_as::<_, ControlImplementation>(
+        "SELECT * FROM control_implementations WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|control| gate_engine::GateControl {
+        id: control.id,
+        control_id: control.control_id,
+        status: control.status,
+    })
+    .collect();
+    Ok(gate_engine::evaluate(
+        policy,
+        &risks,
+        &findings,
+        &controls,
+        &now()[..10],
+    ))
+}
+
+/// `may this release ship?` as a structured answer rather than report prose.
+pub async fn release_gate(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    policy: Option<gate_engine::GatePolicy>,
+) -> AppResult<gate_engine::GateDecision> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    let policy = policy.unwrap_or_default();
+    gate_decision(pool, ctx, model_id, &policy).await
+}
+
 pub async fn create_risk(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -7035,6 +7122,14 @@ pub async fn generate_report(
     let exceptions = report_exceptions(&state.pool, ctx, model_id).await?;
     let references = report_references(&state.pool, ctx, model_id).await?;
     let comments = report_comments(&state.pool, ctx, model_id).await?;
+    // The report renders the same default-policy decision the release gate answers with.
+    let gate = gate_decision(
+        &state.pool,
+        ctx,
+        model_id,
+        &gate_engine::GatePolicy::default(),
+    )
+    .await?;
     let body = match kind {
         "executive" => report_engine::render_executive(
             &canonical,
@@ -7049,6 +7144,7 @@ pub async fn generate_report(
             rule_pack_version,
             format,
             override_body.as_deref(),
+            Some(&gate),
         )?,
         "technical" => report_engine::render_technical(
             &canonical,
@@ -9346,6 +9442,57 @@ impl FileReportRows {
     }
 }
 
+/// The release gate for a file-based model: the same default policy the report prints and the
+/// publish transition enforces, answered without a database. Band information lives on the risk
+/// model, which a file does not carry, so scores are read against the default 5x5 ladder.
+pub fn file_gate(
+    text: &str,
+    policy: &gate_engine::GatePolicy,
+) -> AppResult<gate_engine::GateDecision> {
+    policy.validate().map_err(AppError::Validation)?;
+    let model = file_model(text)?;
+    let rows = FileReportRows::from_model(&model);
+    let def = risk_engine::RiskModelDef::default();
+    let risks: Vec<gate_engine::GateRisk> = rows
+        .risks
+        .iter()
+        .map(|risk| gate_engine::GateRisk {
+            id: risk.id.clone(),
+            title: risk.title.clone(),
+            status: risk.status.clone(),
+            final_score: risk.final_score,
+            level: risk_engine::risk_level(&def, risk.final_score),
+            accept_expires_at: None,
+        })
+        .collect();
+    let findings: Vec<gate_engine::GateFinding> = rows
+        .findings
+        .iter()
+        .map(|finding| gate_engine::GateFinding {
+            id: finding.id.clone(),
+            title: finding.title.clone(),
+            status: finding.status.clone(),
+            severity: finding.severity.clone(),
+        })
+        .collect();
+    let controls: Vec<gate_engine::GateControl> = rows
+        .controls
+        .iter()
+        .map(|control| gate_engine::GateControl {
+            id: control.id.clone(),
+            control_id: control.control_id.clone(),
+            status: control.status.clone(),
+        })
+        .collect();
+    Ok(gate_engine::evaluate(
+        policy,
+        &risks,
+        &findings,
+        &controls,
+        &now()[..10],
+    ))
+}
+
 pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
     let model = file_model(text)?;
     let rows = FileReportRows::from_model(&model);
@@ -9362,6 +9509,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             None,
             "n/a",
             report_engine::ReportFormat::Markdown,
+            None,
             None,
         ),
         "technical" => report_engine::render_technical(

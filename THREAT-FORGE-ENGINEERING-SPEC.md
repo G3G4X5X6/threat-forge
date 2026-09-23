@@ -918,6 +918,9 @@ Every risk payload (the model's risk list, a created/overridden/treated risk) ca
 
 `POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact` and `reason`; both axes must exist on the active risk model, `override_direction` records `up` or `down`, and a downgrade (below `calculated_score`) is rejected without a reason. `POST /risks/{id}/treat` with `strategy=accept` and `PATCH /risks/{id}/status` with `accepted` both require `risk.override` plus a non-blank `notes`, and accept an optional `accept_expires_at` review date.
 
+## Release gate
+`GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
+
 ## SSE
 Examples:
 - `/api/v1/jobs/{id}/events`
@@ -1156,6 +1159,7 @@ Commands:
 - `analyze`
 - `validate`
 - `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
+- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the default 5x5 ladder)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
@@ -1166,6 +1170,8 @@ Commands:
 ## CI mode
 Headless commands read canonical JSON/YAML (or Markdown fenced / HTML `<pre>` wrappers) and return stable exit codes:
 0 pass, 1 findings, 2 validation error, 3 runtime error.
+
+`gate` uses the same codes as a policy check: `0` allowed, `1` blocked, `2` validation error, `3` runtime error. So a pipeline can gate a release with `threat-forge gate --model model.yaml` before it builds the image.
 
 CLI uses the same application services as HTTP. Coverage, Navigator, SARIF finding import and export, and report PDF rendering stay on HTTP because the CLI has no tenant session and no stored report to render.
 
@@ -1255,3 +1261,43 @@ Attachment bytes are written to `{THREAT_FORGE_HOME}/attachments/`. An S3-compat
 
 ## ADR-009: OIDC is deferred until a maintained JWT library is available
 OIDC was specified (per-organization providers, `user_identities` linking, PKCE, JWKS, RS256/ES256 only). It is deferred because the planned `jsonwebtoken` crate is unavailable in the build environment, and the alternative — hand-writing JWT parsing and `alg`/`exp`/`nonce`/`aud`/`iss` validation on top of `ring` — puts a classic authentication-bypass surface into a security product. Local password authentication plus TOTP remains the supported path until a maintained library can be added.
+
+
+---
+
+# SOURCE: `docs/27-release-gate.md`
+
+# Release Gate
+
+## Why
+The platform already judged whether a model was in a releasable state, but only as report prose: the executive report counted open high risks (`final_score >= 12`) and open high findings inline and rendered a sentence. Nothing could act on that judgement, no endpoint answered "may this release ship?", and a second caller would have had to re-implement the same threshold. `src/engines/gate.rs` owns the judgement now, so the report, the publish transition and the CLI cannot disagree.
+
+## Policy
+`GatePolicy` carries:
+
+- `fail_on_level` (default `high`): the lowest risk band that blocks, so a configured matrix is judged by its own ladder.
+- `fail_on_risk_score` (default `12`): a numeric score that blocks, kept so a row without a band is still judged.
+- `fail_on_finding_severity` (default `high`): the lowest finding severity that blocks.
+- `require_controls_verified` (default off): every control implementation must be `verified` or `not_applicable`.
+- `fail_on_expired_acceptance` (default on): an `accepted` risk whose `accept_expires_at` has passed is open work again.
+
+A policy naming a severity the platform does not have is rejected rather than silently passing everything. Bands are `info`, `low`, `medium`, `high`, `critical`.
+
+## Decision
+`evaluate(policy, risks, findings, controls, today)` is pure: the caller supplies the records and the date, so the engine has no database. It returns `GateDecision { allowed, posture, open_high_risks, open_high_findings, policy, blockers }`. Every blocker is reported, not just the first, and each carries a stable `code` plus the offending record id so an interface can offer to open it:
+
+- `open_high_risk` — the risk is not one of `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, and its band or score reaches the threshold.
+- `open_high_finding` — the finding is `open`/`in_progress` at or above the severity threshold.
+- `unverified_control` — only when `require_controls_verified` is set.
+- `expired_acceptance` — the risk is `accepted` and its review date is before today.
+
+`posture` is the same sentence the executive report printed, and `open_high_risks`/`open_high_findings` are the counts behind it, so a report renders the gate's answer instead of re-counting.
+
+## Surfaces
+- `GET /threat-models/{id}/release-gate` (`model.read`) answers with the decision. Optional query parameters override the policy fields (`fail_on_level`, `fail_on_risk_score`, `fail_on_finding_severity`, `require_controls_verified`, `fail_on_expired_acceptance`).
+- `POST /threat-models/{id}/transition` to `published` runs referential validation first, then the gate with the default policy, and refuses the transition with every blocker named. Referential integrity alone was never a release judgement: a model with an open critical risk used to publish cleanly.
+- `threat-forge gate --model <file>` answers for a canonical model file, with `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json`, and exits `1` when blocked (the existing CI convention: `0` pass, `1` blocked, `2` validation error, `3` runtime error). A file does not carry a risk model, so file mode reads scores against the default 5x5 ladder.
+- The executive report renders the decision the caller passes in; without one it evaluates the default policy over the rows at hand.
+
+## Testing
+`src/engines/gate.rs` unit-tests each blocker, the settled-status exceptions, a compact matrix whose own band is `critical`, the configurable thresholds, expiry (including `fail_on_expired_acceptance: false` and a stray date on an open risk), and the policy validator. `tests/v1.rs` covers the endpoint on a clean and a blocked model, a policy query parameter, the rejected unknown severity, and the publish transition refusing a model with an accepted candidate's risk.

@@ -1,6 +1,7 @@
 pub mod attack;
 pub mod diagram;
 pub mod expr;
+pub mod gate;
 pub mod import;
 pub mod pdf;
 pub mod report;

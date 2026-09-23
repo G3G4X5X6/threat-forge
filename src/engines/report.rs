@@ -161,6 +161,36 @@ pub fn render_technical(
     .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+/// The gate's view of a report's risk rows when the caller did not hand one over. The level is
+/// resolved against the default 5x5 ladder, which is the numeric threshold this rule used before
+/// the gate owned it; a caller with an active model passes its own decision instead.
+fn gate_risks(risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
+    let def = crate::engines::risk::RiskModelDef::default();
+    risks
+        .iter()
+        .map(|risk| crate::engines::gate::GateRisk {
+            id: risk.id.clone(),
+            title: risk.title.clone(),
+            status: risk.status.clone(),
+            final_score: risk.final_score,
+            level: crate::engines::risk::risk_level(&def, risk.final_score),
+            accept_expires_at: None,
+        })
+        .collect()
+}
+
+fn gate_findings(findings: &[Finding]) -> Vec<crate::engines::gate::GateFinding> {
+    findings
+        .iter()
+        .map(|finding| crate::engines::gate::GateFinding {
+            id: finding.id.clone(),
+            title: finding.title.clone(),
+            status: finding.status.clone(),
+            severity: finding.severity.clone(),
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_executive(
     model: &CanonicalModel,
@@ -175,24 +205,23 @@ pub fn render_executive(
     rule_pack_version: &str,
     format: ReportFormat,
     template_override: Option<&str>,
+    // The caller's gate decision, so the report's posture sentence and the release gate cannot
+    // disagree. `None` falls back to the default policy over the rows at hand.
+    gate: Option<&crate::engines::gate::GateDecision>,
 ) -> AppResult<String> {
-    let open_high = risks
-        .iter()
-        .filter(|r| r.final_score >= 12 && r.status == "open")
-        .count();
-    let open_high_findings = findings
-        .iter()
-        .filter(|finding| {
-            matches!(finding.severity.as_str(), "high" | "critical")
-                && matches!(finding.status.as_str(), "open" | "in_progress")
-        })
-        .count();
-    let posture = match (open_high > 0, open_high_findings > 0) {
-        (true, true) => "Elevated — high risks and findings remain open",
-        (true, false) => "Elevated — high risks remain open",
-        (false, true) => "Elevated — high findings remain open",
-        (false, false) => "Acceptable pending remaining treatments",
+    let decision = match gate {
+        Some(decision) => decision.clone(),
+        None => crate::engines::gate::evaluate(
+            &crate::engines::gate::GatePolicy::default(),
+            &gate_risks(risks),
+            &gate_findings(findings),
+            &[],
+            "",
+        ),
     };
+    let open_high = decision.open_high_risks;
+    let open_high_findings = decision.open_high_findings;
+    let posture = decision.posture.as_str();
     let verified = controls
         .iter()
         .filter(|c| c.status == "verified" || c.status == "implemented")
@@ -1185,6 +1214,7 @@ boundaries:
             "web@1.0.0+api@1.0.0",
             ReportFormat::Markdown,
             None,
+            None,
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -1492,6 +1522,7 @@ boundaries:
             "core@1.0.0",
             ReportFormat::Html,
             None,
+            None,
         )
         .unwrap();
         assert!(body.contains("<svg"), "{body}");
@@ -1598,6 +1629,7 @@ boundaries:
             "n/a",
             ReportFormat::Markdown,
             None,
+            None,
         )
         .unwrap();
         let section = executive.split("## Remediation").nth(1).unwrap_or("");
@@ -1632,6 +1664,7 @@ boundaries:
             "n/a",
             ReportFormat::Markdown,
             None,
+            None,
         )
         .unwrap();
         assert!(
@@ -1658,6 +1691,7 @@ boundaries:
             "n/a",
             ReportFormat::Markdown,
             None,
+            None,
         )
         .unwrap();
         assert!(
@@ -1677,6 +1711,7 @@ boundaries:
             None,
             "n/a",
             ReportFormat::Markdown,
+            None,
             None,
         )
         .unwrap();

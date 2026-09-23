@@ -236,6 +236,18 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   });
 
   const locked = Boolean(model.data?.architecture_locked);
+  const modelStatus = String(model.data?.status ?? "draft");
+  // Only a release is gated, so the question is only asked when the next step is publishing.
+  const releaseGate = useQuery({
+    queryKey: ["release-gate", modelId, modelStatus],
+    queryFn: () => client.releaseGate(modelId),
+    enabled: Boolean(model.data) && modelStatus === "approved",
+    retry: false,
+  });
+  const gateBlock = releaseGate.data && !releaseGate.data.allowed
+    ? `Release gate blocked — ${releaseGate.data.blockers.map((b) => b.detail).join("; ")}`
+    : null;
+  const publishBlockMessage = publishBlock ?? gateBlock;
   const analyzeRun = analyze.mutate;
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
@@ -325,11 +337,17 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                 <button
                   className="btn"
                   onClick={() => transition.mutate(step.next)}
-                  disabled={transition.isPending || Boolean(publishBlock)}
-                  title={publishBlock ?? undefined}
+                  disabled={transition.isPending || Boolean(publishBlockMessage)}
+                  title={publishBlockMessage ?? undefined}
                 >
                   {step.label}
                 </button>
+              )}
+              {releaseGate.data && !releaseGate.data.allowed && (
+                <span className="chip chip-high" role="status">
+                  {releaseGate.data.blockers.length} release blocker
+                  {releaseGate.data.blockers.length === 1 ? "" : "s"}
+                </span>
               )}
               <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>
                 {locked ? "Unlock" : "Lock"}

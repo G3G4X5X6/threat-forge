@@ -9536,6 +9536,139 @@ async fn publish_refuses_validation_errors_and_allows_warnings() {
 }
 
 #[tokio::test]
+async fn release_gate_answers_with_blockers_and_stops_publish() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Gate Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Gate model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+
+    // A model with no risks and no findings passes the default policy.
+    let (status, clean) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{clean}");
+    assert_eq!(clean["allowed"], true, "{clean}");
+    assert_eq!(clean["blockers"].as_array().unwrap().len(), 0, "{clean}");
+
+    // Accepting a candidate records a formal risk, which the gate must then block on.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let accept_id = cands.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{accept_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, blocked) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_eq!(blocked["allowed"], false, "{blocked}");
+    let codes: Vec<&str> = blocked["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|blocker| blocker["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"open_high_risk"), "{blocked}");
+
+    // A stricter question gets a stricter answer without touching stored data.
+    let (status, relaxed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate?fail_on_level=critical"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{relaxed}");
+    let (status, nonsense) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate?fail_on_level=super-high"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{nonsense}");
+
+    // Publishing is where the gate actually stops a release.
+    for next in ["in_review", "approved"] {
+        let (status, step) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/transition"),
+                Some(json!({"status": next})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{step}");
+    }
+    let (status, refused) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap_or("");
+    assert!(message.contains("release gate"), "{refused}");
+    assert!(message.contains("open_high_risk"), "{refused}");
+}
+
+#[tokio::test]
 async fn revision_compare_includes_review_records() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

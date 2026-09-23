@@ -57,6 +57,24 @@ enum Commands {
         #[arg(long, default_value = "technical")]
         kind: String,
     },
+    /// `may this release ship?` for a canonical model file. Exit code 1 means blocked.
+    Gate {
+        #[arg(long)]
+        model: PathBuf,
+        /// Lowest band that blocks: info, low, medium, high, or critical.
+        #[arg(long)]
+        fail_on_level: Option<String>,
+        /// Numeric final score that blocks, for a score without a band.
+        #[arg(long)]
+        fail_on_score: Option<i64>,
+        /// Lowest finding severity that blocks.
+        #[arg(long)]
+        fail_on_severity: Option<String>,
+        #[arg(long)]
+        require_controls_verified: bool,
+        #[arg(long)]
+        json: bool,
+    },
     #[command(subcommand)]
     Rule(RuleCmd),
     Backup {
@@ -192,6 +210,53 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             let text = std::fs::read_to_string(&model)?;
             let body = application::file_report(&text, &kind)?;
             println!("{body}");
+        }
+        Commands::Gate {
+            model,
+            fail_on_level,
+            fail_on_score,
+            fail_on_severity,
+            require_controls_verified,
+            json,
+        } => {
+            let text = std::fs::read_to_string(&model)?;
+            let mut policy = threat_forge::engines::gate::GatePolicy::default();
+            if let Some(level) = fail_on_level {
+                policy.fail_on_level = level;
+            }
+            if let Some(score) = fail_on_score {
+                policy.fail_on_risk_score = score;
+            }
+            if let Some(severity) = fail_on_severity {
+                policy.fail_on_finding_severity = severity;
+            }
+            policy.require_controls_verified = require_controls_verified;
+            let decision = match application::file_gate(&text, &policy) {
+                Ok(decision) => decision,
+                Err(err) => {
+                    eprintln!("{err}");
+                    std::process::exit(2);
+                }
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&decision)?);
+            } else {
+                println!("{}", decision.posture);
+                for blocker in &decision.blockers {
+                    println!(
+                        "{} {}: {}",
+                        blocker.code, blocker.subject_id, blocker.detail
+                    );
+                }
+                if decision.allowed {
+                    println!("release gate: allowed");
+                } else {
+                    println!("release gate: blocked");
+                }
+            }
+            if !decision.allowed {
+                std::process::exit(1);
+            }
         }
         Commands::Rule(RuleCmd::Test { path }) => {
             let rules = if let Some(path) = path {

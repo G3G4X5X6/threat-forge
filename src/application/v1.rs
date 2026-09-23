@@ -906,6 +906,27 @@ pub async fn transition_model(
                 codes.join(", ")
             )));
         }
+        // Referential integrity is not the only thing a release has to satisfy: open high
+        // risks and findings block publishing too, through the same decision the release-gate
+        // endpoint answers with.
+        let decision = super::release_gate(
+            pool,
+            ctx,
+            model_id,
+            Some(crate::engines::gate::GatePolicy::default()),
+        )
+        .await?;
+        if !decision.allowed {
+            let reasons: Vec<String> = decision
+                .blockers
+                .iter()
+                .map(|blocker| format!("{} ({})", blocker.code, blocker.subject_id))
+                .collect();
+            return Err(AppError::Validation(format!(
+                "cannot publish while the release gate blocks it: {}",
+                reasons.join(", ")
+            )));
+        }
     }
     sqlx::query("UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?")
         .bind(next)

@@ -55,6 +55,22 @@ export type RiskRow = {
   [key: string]: unknown;
 };
 
+/** One reason the release gate refuses a model, with a stable code and the offending record. */
+export type GateBlocker = {
+  code: string;
+  subject_id: string;
+  detail: string;
+};
+
+/** The answer to "may this release ship?" for one model. */
+export type GateDecision = {
+  allowed: boolean;
+  posture: string;
+  open_high_risks: number;
+  open_high_findings: number;
+  blockers: GateBlocker[];
+};
+
 export type TreatmentCoverage = {
   risks: RiskTreatmentCoverage[];
   summary: {
@@ -364,6 +380,7 @@ export const client = {
       body: JSON.stringify(body),
     }),
   risks: (id: string) => api<RiskRow[]>(`/threat-models/${id}/risks`),
+  releaseGate: (id: string) => api<GateDecision>(`/threat-models/${id}/release-gate`),
   // Derived through the parent threat: a treatment records a strategy, and controls link to a
   // threat, so nothing joins them directly.
   treatmentCoverage: (id: string) =>

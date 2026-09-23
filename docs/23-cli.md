@@ -8,6 +8,7 @@ Commands:
 - `analyze`
 - `validate`
 - `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
+- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the default 5x5 ladder)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
@@ -18,5 +19,7 @@ Commands:
 ## CI mode
 Headless commands read canonical JSON/YAML (or Markdown fenced / HTML `<pre>` wrappers) and return stable exit codes:
 0 pass, 1 findings, 2 validation error, 3 runtime error.
+
+`gate` uses the same codes as a policy check: `0` allowed, `1` blocked, `2` validation error, `3` runtime error. So a pipeline can gate a release with `threat-forge gate --model model.yaml` before it builds the image.
 
 CLI uses the same application services as HTTP. Coverage, Navigator, SARIF finding import and export, and report PDF rendering stay on HTTP because the CLI has no tenant session and no stored report to render.
