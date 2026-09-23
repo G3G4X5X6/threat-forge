@@ -12,8 +12,8 @@ use crate::domain::{
     AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
     ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
     Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RiskTreatmentCoverage,
-    RiskView, RuleException, TenantCtx, Threat, ThreatCandidate, ThreatModel, ThreatScenario,
-    TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
+    RiskView, RuleException, SecurityRequirement, TenantCtx, Threat, ThreatCandidate, ThreatModel,
+    ThreatScenario, TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, gate as gate_engine, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -2575,6 +2575,13 @@ async fn attach_security_export(
     .bind(organization_id)
     .fetch_all(pool)
     .await?;
+    let requirements = sqlx::query_as::<_, SecurityRequirement>(
+        "SELECT * FROM security_requirements WHERE model_id=? AND organization_id=? ORDER BY code",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_all(pool)
+    .await?;
     let portable_evidence: Vec<_> = evidence
         .iter()
         .filter(|row| row.kind != "file" && row.storage_ref.as_deref().unwrap_or("").is_empty())
@@ -2796,6 +2803,25 @@ async fn attach_security_export(
                     body: row.body,
                     related_type: row.related_type,
                     related_id: row.related_id,
+                })
+                .collect(),
+        ),
+        requirements: Some(
+            requirements
+                .into_iter()
+                .map(|row| crate::canonical::ExportedRequirement {
+                    element_ids: serde_json::from_str(&row.element_ids_json).unwrap_or_default(),
+                    id: row.id,
+                    code: row.code,
+                    title: row.title,
+                    statement: row.statement,
+                    rationale: row.rationale,
+                    status: row.status,
+                    priority: row.priority,
+                    threat_id: row.threat_id,
+                    control_implementation_id: row.control_implementation_id,
+                    verification_method: row.verification_method,
+                    verification_procedure: row.verification_procedure,
                 })
                 .collect(),
         ),
@@ -6618,9 +6644,12 @@ async fn ensure_related_on_model(
              JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
              WHERE r.id=? AND r.organization_id=? AND f.model_id=?"
         }
+        "requirement" => {
+            "SELECT id FROM security_requirements WHERE id=? AND organization_id=? AND model_id=?"
+        }
         _ => {
             return Err(AppError::Validation(
-                "related_type must be threat, scenario, risk, control, finding, candidate, or remediation"
+                "related_type must be threat, scenario, risk, control, finding, candidate, remediation, or requirement"
                     .into(),
             ));
         }
@@ -6657,9 +6686,10 @@ fn normalize_evidence_relation(
                     | "finding"
                     | "candidate"
                     | "remediation"
+                    | "requirement"
             ) {
                 return Err(AppError::Validation(
-                    "related_type must be threat, scenario, risk, control, finding, candidate, or remediation"
+                    "related_type must be threat, scenario, risk, control, finding, candidate, remediation, or requirement"
                         .into(),
                 ));
             }

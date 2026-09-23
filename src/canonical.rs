@@ -129,6 +129,10 @@ pub struct SecurityExport {
     pub verifications: Option<Vec<ExportedVerification>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comments: Option<Vec<ExportedComment>>,
+    /// The `Threat -> Requirement -> Control` statements. Optional so a snapshot written before
+    /// the collection existed does not erase requirements added later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<Vec<ExportedRequirement>>,
 }
 
 impl SecurityExport {
@@ -146,7 +150,41 @@ impl SecurityExport {
             && self.treatments.as_ref().is_none_or(Vec::is_empty)
             && self.verifications.as_ref().is_none_or(Vec::is_empty)
             && self.comments.as_ref().is_none_or(Vec::is_empty)
+            && self.requirements.as_ref().is_none_or(Vec::is_empty)
     }
+}
+
+/// A security requirement as it travels in an export or a revision snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedRequirement {
+    pub id: String,
+    pub code: String,
+    pub title: String,
+    pub statement: String,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default = "default_requirement_status")]
+    pub status: String,
+    #[serde(default = "default_requirement_priority")]
+    pub priority: String,
+    #[serde(default)]
+    pub threat_id: Option<String>,
+    #[serde(default)]
+    pub control_implementation_id: Option<String>,
+    #[serde(default)]
+    pub element_ids: Vec<String>,
+    #[serde(default)]
+    pub verification_method: Option<String>,
+    #[serde(default)]
+    pub verification_procedure: Option<String>,
+}
+
+fn default_requirement_status() -> String {
+    "draft".into()
+}
+
+fn default_requirement_priority() -> String {
+    "medium".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

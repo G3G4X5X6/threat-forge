@@ -422,6 +422,88 @@ impl RiskView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct SecurityRequirement {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    /// Stable per-model citation, e.g. `SR-001`.
+    pub code: String,
+    pub title: String,
+    /// The testable statement: what the system must do, in the reviewer's terms.
+    pub statement: String,
+    pub rationale: Option<String>,
+    /// `draft`, `approved`, `implemented`, `verified`, or `waived`.
+    pub status: String,
+    /// `low`, `medium`, `high`, or `critical`.
+    pub priority: String,
+    pub threat_id: Option<String>,
+    pub control_implementation_id: Option<String>,
+    pub element_ids_json: String,
+    pub verification_method: Option<String>,
+    pub verification_procedure: Option<String>,
+    pub verified_by: Option<String>,
+    pub verified_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Verification methods a requirement can name, so a report can say how it was checked.
+pub const REQUIREMENT_VERIFICATION_METHODS: [&str; 7] = [
+    "code_review",
+    "unit_test",
+    "security_test",
+    "sast",
+    "dast",
+    "pen_test",
+    "manual",
+];
+
+pub const REQUIREMENT_STATUSES: [&str; 5] =
+    ["draft", "approved", "implemented", "verified", "waived"];
+
+pub const REQUIREMENT_PRIORITIES: [&str; 4] = ["low", "medium", "high", "critical"];
+
+/// One requirement's position in the `Threat -> Requirement -> Control -> Verification` chain.
+///
+/// Derived like treatment coverage: the links are the rows that already exist (the requirement's
+/// own threat and control links, the control's verifications and evidence), so the projection
+/// cannot disagree with them.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RequirementCoverage {
+    pub requirements: Vec<RequirementCoverageRow>,
+    pub summary: RequirementCoverageSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RequirementCoverageRow {
+    pub requirement_id: String,
+    pub code: String,
+    pub title: String,
+    pub status: String,
+    pub threat_id: Option<String>,
+    pub control_implementation_id: Option<String>,
+    pub has_control: bool,
+    pub control_status: Option<String>,
+    pub verified_controls: i64,
+    pub evidence_count: i64,
+    /// No control is linked, or the linked control is not verified while the requirement claims
+    /// to be: the statement has nothing behind it yet.
+    pub unsatisfied: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RequirementCoverageSummary {
+    pub requirements: i64,
+    pub unsatisfied: i64,
+    pub verified: i64,
+    /// Requirements with no control implementation linked at all.
+    pub without_control: i64,
+    /// Requirements answering no threat, so nothing in the model motivated them.
+    pub without_threat: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
 pub struct RiskTreatment {
     pub id: String,
     pub organization_id: String,
@@ -914,6 +996,7 @@ pub enum Permission {
     ThreatReview,
     RiskOverride,
     ControlVerify,
+    RequirementVerify,
     RulePublish,
     ReportGenerate,
     AnalysisRun,
@@ -932,6 +1015,7 @@ impl Permission {
             Self::ThreatReview => "threat.review",
             Self::RiskOverride => "risk.override",
             Self::ControlVerify => "control.verify",
+            Self::RequirementVerify => "requirement.verify",
             Self::RulePublish => "rule.publish",
             Self::ReportGenerate => "report.generate",
             Self::AnalysisRun => "analysis.run",
@@ -950,6 +1034,7 @@ impl Permission {
             ("threat.review", "Review threat candidates"),
             ("risk.override", "Override calculated risk"),
             ("control.verify", "Verify control implementations"),
+            ("requirement.verify", "Verify security requirements"),
             ("rule.publish", "Publish immutable rule versions"),
             ("report.generate", "Generate reports"),
             ("analysis.run", "Run analysis"),

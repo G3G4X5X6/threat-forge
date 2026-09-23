@@ -49,6 +49,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         "threat.review",
         "risk.override",
         "control.verify",
+        "requirement.verify",
         "rule.publish",
         "report.generate",
         "analysis.run",
@@ -62,6 +63,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         "report.generate",
         "threat.review",
         "control.verify",
+        "requirement.verify",
     ];
     let viewer = ["project.read", "model.read", "audit.read"];
 
