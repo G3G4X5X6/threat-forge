@@ -9536,6 +9536,209 @@ async fn publish_refuses_validation_errors_and_allows_warnings() {
 }
 
 #[tokio::test]
+async fn security_requirements_carry_the_threat_to_control_chain() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Requirement Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Requirement model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+
+    // Nothing has been accepted yet, so the model has no requirements.
+    let (status, empty) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/security-requirements"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(empty.as_array().unwrap().len(), 0, "{empty}");
+
+    // Accepting a candidate records the threat, its control, and a draft requirement that says
+    // what must be true.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, cands) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let accept_id = cands.as_array().unwrap()[0]["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{accept_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, rows) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/security-requirements"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let draft = &rows.as_array().unwrap()[0];
+    assert_eq!(draft["code"], "SR-001", "{rows}");
+    assert_eq!(draft["status"], "draft", "{rows}");
+    assert!(draft["threat_id"].is_string(), "{rows}");
+    assert!(draft["control_implementation_id"].is_string(), "{rows}");
+    assert!(
+        !draft["statement"].as_str().unwrap_or("").is_empty(),
+        "{rows}"
+    );
+    let requirement_id = draft["id"].as_str().unwrap();
+
+    // A pass without evidence behind it is refused, exactly like a control verification.
+    let (status, bare) = app
+        .json(
+            "POST",
+            &format!("/api/v1/security-requirements/{requirement_id}/verify"),
+            Some(json!({"result": "pass", "method": "security_test"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bare}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "A-user token against B-user record",
+                "body": "403 returned",
+                "related_type": "requirement",
+                "related_id": requirement_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/security-requirements/{requirement_id}/verify"),
+            Some(json!({
+                "result": "pass",
+                "method": "security_test",
+                "procedure": "A用户Token + B用户ID → 403"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "verified", "{verified}");
+    assert_eq!(
+        verified["verification_method"], "security_test",
+        "{verified}"
+    );
+
+    // Coverage reports the chain, and the draft that just became verified is no longer the
+    // unbacked case.
+    let (status, coverage) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/requirements-coverage"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{coverage}");
+    assert_eq!(coverage["summary"]["requirements"], 1, "{coverage}");
+    let row = &coverage["requirements"].as_array().unwrap()[0];
+    assert_eq!(row["code"], "SR-001", "{coverage}");
+    assert_eq!(row["has_control"], true, "{coverage}");
+    assert!(row["evidence_count"].as_i64().unwrap() >= 1, "{coverage}");
+
+    // An unknown verification method is rejected rather than quietly stored.
+    let (status, bad_method) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/security-requirements/{requirement_id}"),
+            Some(json!({"verification_method": "vibes"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_method}");
+
+    // A manual requirement gets the next code in the series.
+    let (status, manual) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/security-requirements"),
+            Some(json!({
+                "title": "Server-side ownership check",
+                "statement": "The service must re-check ownership of every object id from the authenticated subject."
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{manual}");
+    assert_eq!(manual["code"], "SR-002", "{manual}");
+    assert_eq!(manual["status"], "draft", "{manual}");
+
+    // Deleting is allowed, and the row is gone.
+    let (status, _) = app
+        .json(
+            "DELETE",
+            &format!(
+                "/api/v1/security-requirements/{}",
+                manual["id"].as_str().unwrap()
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/security-requirements"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(after.as_array().unwrap().len(), 1, "{after}");
+}
+
+#[tokio::test]
 async fn release_gate_answers_with_blockers_and_stops_publish() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

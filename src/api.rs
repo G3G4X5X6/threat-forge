@@ -100,6 +100,12 @@ const SESSION_COOKIE: &str = "tf_session";
         create_threat,
         treatment_coverage,
         release_gate,
+        list_security_requirements,
+        create_security_requirement,
+        patch_security_requirement,
+        delete_security_requirement,
+        verify_security_requirement,
+        requirement_coverage,
         list_team_members,
         remove_team_member,
         openapi,
@@ -304,6 +310,22 @@ pub fn router(state: AppState) -> Router {
             get(treatment_coverage),
         )
         .route("/threat-models/{id}/release-gate", get(release_gate))
+        .route(
+            "/threat-models/{id}/security-requirements",
+            get(list_security_requirements).post(create_security_requirement),
+        )
+        .route(
+            "/security-requirements/{id}",
+            axum::routing::patch(patch_security_requirement).delete(delete_security_requirement),
+        )
+        .route(
+            "/security-requirements/{id}/verify",
+            post(verify_security_requirement),
+        )
+        .route(
+            "/threat-models/{id}/requirements-coverage",
+            get(requirement_coverage),
+        )
         .route(
             "/threat-models/{id}/controls",
             get(list_controls).post(create_control),
@@ -1190,6 +1212,77 @@ async fn release_gate(
     }
     Ok(Json(serde_json::to_value(
         application::release_gate(&state.pool, &ctx, &id, Some(policy)).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/security-requirements")]
+async fn list_security_requirements(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::list_security_requirements(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/security-requirements")]
+async fn create_security_requirement(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::CreateSecurityRequirement>,
+) -> AppResult<(StatusCode, Json<serde_json::Value>)> {
+    Ok((
+        StatusCode::CREATED,
+        Json(serde_json::to_value(
+            application::create_security_requirement(&state.pool, &ctx, &id, body).await?,
+        )?),
+    ))
+}
+
+#[utoipa::path(patch, path = "/api/v1/security-requirements/{id}")]
+async fn patch_security_requirement(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::PatchSecurityRequirement>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::patch_security_requirement(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(delete, path = "/api/v1/security-requirements/{id}")]
+async fn delete_security_requirement(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::delete_security_requirement(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(post, path = "/api/v1/security-requirements/{id}/verify")]
+async fn verify_security_requirement(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::VerifySecurityRequirement>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::verify_security_requirement(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/requirements-coverage")]
+async fn requirement_coverage(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::requirement_coverage(&state.pool, &ctx, &id).await?,
     )?))
 }
 

@@ -11,8 +11,9 @@ use crate::domain::{
     AnalysisPolicy, AnalysisResult, AnalysisRun, Architecture, ArchitectureElement, Asset,
     AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
     ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
-    Permission, Project, RemediationTask, Report, Risk, RiskTreatment, RiskTreatmentCoverage,
-    RiskView, RuleException, SecurityRequirement, TenantCtx, Threat, ThreatCandidate, ThreatModel,
+    Permission, Project, RemediationTask, Report, RequirementCoverage, RequirementCoverageRow,
+    RequirementCoverageSummary, Risk, RiskTreatment, RiskTreatmentCoverage, RiskView,
+    RuleException, SecurityRequirement, TenantCtx, Threat, ThreatCandidate, ThreatModel,
     ThreatScenario, TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, gate as gate_engine, report as report_engine, risk as risk_engine};
@@ -233,6 +234,166 @@ pub struct LinkControlThreat {
 pub struct VerifyControl {
     pub result: String,
     pub notes: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateSecurityRequirement {
+    pub title: String,
+    pub statement: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub threat_id: Option<String>,
+    #[serde(default)]
+    pub control_implementation_id: Option<String>,
+    #[serde(default)]
+    pub element_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchSecurityRequirement {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub statement: Option<String>,
+    #[serde(default)]
+    pub rationale: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub priority: Option<String>,
+    #[serde(default)]
+    pub threat_id: Option<String>,
+    #[serde(default)]
+    pub control_implementation_id: Option<String>,
+    #[serde(default)]
+    pub element_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub verification_method: Option<String>,
+    #[serde(default)]
+    pub verification_procedure: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct VerifySecurityRequirement {
+    /// `pass`, `partial`, or `fail`.
+    pub result: String,
+    #[serde(default)]
+    pub notes: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub procedure: Option<String>,
+}
+
+/// Every mutable field of a requirement, already validated. Built from a `PATCH` body plus the
+/// stored row so an omitted field keeps its value.
+struct RequirementFields {
+    title: String,
+    statement: String,
+    rationale: Option<String>,
+    status: String,
+    priority: String,
+    threat_id: Option<String>,
+    control_implementation_id: Option<String>,
+    element_ids_json: String,
+    verification_method: Option<String>,
+    verification_procedure: Option<String>,
+}
+
+/// Shape the `PATCH` request carries, reusing the stored row when a field is omitted.
+fn requirement_patch(
+    body: PatchSecurityRequirement,
+    current: &SecurityRequirement,
+) -> AppResult<RequirementFields> {
+    let status = body
+        .status
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| current.status.clone());
+    if !crate::domain::REQUIREMENT_STATUSES.contains(&status.as_str()) {
+        return Err(AppError::Validation(
+            "requirement status must be draft, approved, implemented, verified, or waived".into(),
+        ));
+    }
+    let priority = body
+        .priority
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| current.priority.clone());
+    if !crate::domain::REQUIREMENT_PRIORITIES.contains(&priority.as_str()) {
+        return Err(AppError::Validation(
+            "requirement priority must be low, medium, high, or critical".into(),
+        ));
+    }
+    let method = body
+        .verification_method
+        .map(|value| value.trim().to_ascii_lowercase())
+        .or_else(|| current.verification_method.clone());
+    if let Some(method) = method.as_deref() {
+        if !method.is_empty() && !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method)
+        {
+            return Err(AppError::Validation(format!(
+                "verification method must be one of {}",
+                crate::domain::REQUIREMENT_VERIFICATION_METHODS.join(", ")
+            )));
+        }
+    }
+    let title = body
+        .title
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.title.clone());
+    if title.is_empty() {
+        return Err(AppError::Validation("requirement title is required".into()));
+    }
+    let statement = body
+        .statement
+        .map(|value| value.trim().to_string())
+        .unwrap_or_else(|| current.statement.clone());
+    if statement.is_empty() {
+        return Err(AppError::Validation(
+            "requirement statement is required".into(),
+        ));
+    }
+    let element_ids_json = match body.element_ids {
+        Some(ids) => serde_json::to_string(&dedupe_ids(ids))?,
+        None => current.element_ids_json.clone(),
+    };
+    Ok(RequirementFields {
+        title,
+        statement,
+        rationale: nonempty(body.rationale.as_deref()).or_else(|| current.rationale.clone()),
+        status,
+        priority,
+        threat_id: body
+            .threat_id
+            .as_deref()
+            .and_then(|value| nonempty(Some(value)))
+            .or_else(|| current.threat_id.clone()),
+        control_implementation_id: body
+            .control_implementation_id
+            .as_deref()
+            .and_then(|value| nonempty(Some(value)))
+            .or_else(|| current.control_implementation_id.clone()),
+        element_ids_json,
+        verification_method: method,
+        verification_procedure: nonempty(body.verification_procedure.as_deref())
+            .or_else(|| current.verification_procedure.clone()),
+    })
+}
+
+fn dedupe_ids(ids: Vec<String>) -> Vec<String> {
+    let mut unique = Vec::new();
+    for id in ids {
+        let trimmed = id.trim();
+        if trimmed.is_empty() || unique.iter().any(|item: &String| item == trimmed) {
+            continue;
+        }
+        unique.push(trimmed.to_string());
+    }
+    unique
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -4134,6 +4295,47 @@ async fn materialize_threat(
             .bind(&impl_id)
             .execute(&mut *connection)
             .await?;
+            // Accepting a candidate used to leave only an implementation choice behind. A draft
+            // requirement carries what must be true, so the threat has something testable to
+            // answer and a reviewer has something to verify.
+            let exists: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM security_requirements
+                 WHERE organization_id=? AND model_id=? AND threat_id=? AND control_implementation_id=?",
+            )
+            .bind(&ctx.organization_id)
+            .bind(&candidate.model_id)
+            .bind(&threat_id)
+            .bind(&impl_id)
+            .fetch_optional(&mut *connection)
+            .await?;
+            if exists.is_none() {
+                let statement = rec
+                    .trim()
+                    .trim_start_matches("Apply control `")
+                    .trim_end_matches('`')
+                    .trim()
+                    .to_string();
+                let code = next_requirement_code(connection, &candidate.model_id).await?;
+                sqlx::query(
+                    "INSERT INTO security_requirements (id, organization_id, model_id, code, title, statement, rationale, status, priority, threat_id, control_implementation_id, element_ids_json, created_by, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', 'medium', ?, ?, ?, ?, ?, ?)",
+                )
+                .bind(new_id())
+                .bind(&ctx.organization_id)
+                .bind(&candidate.model_id)
+                .bind(&code)
+                .bind(format!("{} — {}", candidate.title, control_id))
+                .bind(&statement)
+                .bind(format!("Accepted candidate from rule {}", candidate.rule_id))
+                .bind(&threat_id)
+                .bind(&impl_id)
+                .bind(&candidate.affected_element_ids_json)
+                .bind(&ctx.user_id)
+                .bind(&ts)
+                .bind(&ts)
+                .execute(&mut *connection)
+                .await?;
+            }
         }
     }
     Ok(())
@@ -4999,6 +5201,461 @@ pub async fn release_gate(
     let _ = get_model(pool, ctx, model_id).await?;
     let policy = policy.unwrap_or_default();
     gate_decision(pool, ctx, model_id, &policy).await
+}
+
+// --- Security requirements -------------------------------------------------------------
+//
+// The link between a threat and the control that answers it. The statement is the artefact a
+// developer builds to and a reviewer tests; the threat and control links keep the chain
+// `Threat -> Requirement -> Control -> Verification` traceable in the export and the coverage
+// projection.
+
+pub async fn list_security_requirements(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Vec<SecurityRequirement>> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    Ok(sqlx::query_as::<_, SecurityRequirement>(
+        "SELECT * FROM security_requirements WHERE model_id=? AND organization_id=? ORDER BY code",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
+}
+
+async fn get_security_requirement(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<SecurityRequirement> {
+    sqlx::query_as::<_, SecurityRequirement>(
+        "SELECT * FROM security_requirements WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("security requirement".into()))
+}
+
+/// Continuation of the model's `SR-###` series. Taken inside the insert's transaction so two
+/// requirements created at once cannot share a code.
+async fn next_requirement_code(conn: &mut SqliteConnection, model_id: &str) -> AppResult<String> {
+    let highest: Option<String> = sqlx::query_scalar(
+        "SELECT code FROM security_requirements WHERE model_id=? ORDER BY code DESC LIMIT 1",
+    )
+    .bind(model_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let next = highest
+        .as_deref()
+        .and_then(|code| code.strip_prefix("SR-"))
+        .and_then(|digits| digits.parse::<i64>().ok())
+        .unwrap_or(0)
+        + 1;
+    Ok(format!("SR-{next:03}"))
+}
+
+/// Validates the threat / control / element links a requirement may name against this model.
+async fn check_requirement_links(
+    conn: &mut SqliteConnection,
+    organization_id: &str,
+    model_id: &str,
+    threat_id: Option<&str>,
+    control_implementation_id: Option<&str>,
+    element_ids_json: &str,
+) -> AppResult<()> {
+    if let Some(threat_id) = threat_id {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM threats WHERE id=? AND organization_id=? AND model_id=?",
+        )
+        .bind(threat_id)
+        .bind(organization_id)
+        .bind(model_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if found.is_none() {
+            return Err(AppError::Validation(
+                "threat is not on this threat model".into(),
+            ));
+        }
+    }
+    if let Some(control_id) = control_implementation_id {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM control_implementations WHERE id=? AND organization_id=? AND model_id=?",
+        )
+        .bind(control_id)
+        .bind(organization_id)
+        .bind(model_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if found.is_none() {
+            return Err(AppError::Validation(
+                "control implementation is not on this threat model".into(),
+            ));
+        }
+    }
+    let element_ids: Vec<String> = serde_json::from_str(element_ids_json).unwrap_or_default();
+    for element_id in element_ids {
+        let found: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM architecture_elements WHERE id=? AND organization_id=? AND model_id=?",
+        )
+        .bind(&element_id)
+        .bind(organization_id)
+        .bind(model_id)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if found.is_none() {
+            return Err(AppError::Validation(format!(
+                "element `{element_id}` is not on this threat model architecture"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub async fn create_security_requirement(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: CreateSecurityRequirement,
+) -> AppResult<SecurityRequirement> {
+    let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
+    let title = body.title.trim();
+    if title.is_empty() {
+        return Err(AppError::Validation("requirement title is required".into()));
+    }
+    let statement = body.statement.trim();
+    if statement.is_empty() {
+        return Err(AppError::Validation(
+            "requirement statement is required".into(),
+        ));
+    }
+    let priority = body
+        .priority
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "medium".into());
+    if !crate::domain::REQUIREMENT_PRIORITIES.contains(&priority.as_str()) {
+        return Err(AppError::Validation(
+            "requirement priority must be low, medium, high, or critical".into(),
+        ));
+    }
+    let threat_id = nonempty(body.threat_id.as_deref());
+    let control_implementation_id = nonempty(body.control_implementation_id.as_deref());
+    let element_ids_json = serde_json::to_string(&dedupe_ids(body.element_ids))?;
+    let id = new_id();
+    let ts = now();
+    let mut tx = pool.begin().await?;
+    check_requirement_links(
+        &mut tx,
+        &ctx.organization_id,
+        model_id,
+        threat_id.as_deref(),
+        control_implementation_id.as_deref(),
+        &element_ids_json,
+    )
+    .await?;
+    let code = match nonempty(body.code.as_deref()) {
+        Some(code) => code,
+        None => next_requirement_code(&mut tx, model_id).await?,
+    };
+    sqlx::query(
+        "INSERT INTO security_requirements (id, organization_id, model_id, code, title, statement, rationale, status, priority, threat_id, control_implementation_id, element_ids_json, created_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(&code)
+    .bind(title)
+    .bind(statement)
+    .bind(nonempty(body.rationale.as_deref()))
+    .bind(&priority)
+    .bind(&threat_id)
+    .bind(&control_implementation_id)
+    .bind(&element_ids_json)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "requirement",
+        Some(&id),
+        "create",
+        None,
+        json!({"model_id": model_id, "code": code, "threat_id": threat_id}),
+    )
+    .await?;
+    get_security_requirement(pool, ctx, &id).await
+}
+
+pub async fn patch_security_requirement(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchSecurityRequirement,
+) -> AppResult<SecurityRequirement> {
+    let current = get_security_requirement(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ModelWrite).await?;
+    let fields = requirement_patch(body, &current)?;
+    let ts = now();
+    let mut tx = pool.begin().await?;
+    check_requirement_links(
+        &mut tx,
+        &ctx.organization_id,
+        &current.model_id,
+        fields.threat_id.as_deref(),
+        fields.control_implementation_id.as_deref(),
+        &fields.element_ids_json,
+    )
+    .await?;
+    sqlx::query(
+        "UPDATE security_requirements SET title=?, statement=?, rationale=?, status=?, priority=?, threat_id=?, control_implementation_id=?, element_ids_json=?, verification_method=?, verification_procedure=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&fields.title)
+    .bind(&fields.statement)
+    .bind(&fields.rationale)
+    .bind(&fields.status)
+    .bind(&fields.priority)
+    .bind(&fields.threat_id)
+    .bind(&fields.control_implementation_id)
+    .bind(&fields.element_ids_json)
+    .bind(&fields.verification_method)
+    .bind(&fields.verification_procedure)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "requirement",
+        Some(id),
+        "update",
+        None,
+        json!({"status": fields.status, "priority": fields.priority}),
+    )
+    .await?;
+    get_security_requirement(pool, ctx, id).await
+}
+
+pub async fn delete_security_requirement(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+) -> AppResult<()> {
+    let requirement = get_security_requirement(pool, ctx, id).await?;
+    let _ = get_model_for(pool, ctx, &requirement.model_id, Permission::ModelWrite).await?;
+    sqlx::query("DELETE FROM security_requirements WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "requirement",
+        Some(id),
+        "delete",
+        None,
+        json!({"model_id": requirement.model_id, "code": requirement.code}),
+    )
+    .await?;
+    Ok(())
+}
+
+/// Records how a requirement was verified. `pass` moves it to `verified`, and a `pass` needs
+/// evidence linked to the requirement first -- the same rule `verify_control` applies to a
+/// control, so a claim of verification always has something behind it.
+pub async fn verify_security_requirement(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: VerifySecurityRequirement,
+) -> AppResult<SecurityRequirement> {
+    let requirement = get_security_requirement(pool, ctx, id).await?;
+    let _ = get_model_for(
+        pool,
+        ctx,
+        &requirement.model_id,
+        Permission::RequirementVerify,
+    )
+    .await?;
+    let result = body.result.trim().to_ascii_lowercase();
+    let status = match result.as_str() {
+        "pass" => "verified",
+        "partial" | "partially_implemented" => "implemented",
+        "fail" | "failed" => "draft",
+        _ => {
+            return Err(AppError::Validation(
+                "verification result must be pass, partial, or fail".into(),
+            ))
+        }
+    };
+    let method = body
+        .method
+        .map(|value| value.trim().to_ascii_lowercase())
+        .or_else(|| requirement.verification_method.clone());
+    if let Some(method) = method.as_deref() {
+        if !method.is_empty() && !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method)
+        {
+            return Err(AppError::Validation(format!(
+                "verification method must be one of {}",
+                crate::domain::REQUIREMENT_VERIFICATION_METHODS.join(", ")
+            )));
+        }
+    }
+    if result == "pass" {
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM evidence
+             WHERE organization_id=? AND related_type='requirement' AND related_id=?",
+        )
+        .bind(&ctx.organization_id)
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        if linked == 0 {
+            return Err(AppError::Validation(
+                "pass requires evidence linked to this requirement".into(),
+            ));
+        }
+    }
+    let ts = now();
+    let procedure =
+        nonempty(body.procedure.as_deref()).or_else(|| requirement.verification_procedure.clone());
+    sqlx::query(
+        "UPDATE security_requirements SET status=?, verification_method=?, verification_procedure=?, verified_by=?, verified_at=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(status)
+    .bind(&method)
+    .bind(&procedure)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "requirement",
+        Some(id),
+        "verify",
+        None,
+        json!({"result": result, "method": method, "notes": body.notes}),
+    )
+    .await?;
+    get_security_requirement(pool, ctx, id).await
+}
+
+/// The `Threat -> Requirement -> Control -> Verification` chain, derived from the rows that
+/// already exist so the projection cannot disagree with them.
+pub async fn requirement_coverage(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<RequirementCoverage> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    type Row = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        i64,
+        i64,
+    );
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT q.id, q.code, q.title, q.status, q.threat_id, q.control_implementation_id,
+                (SELECT ci.status FROM control_implementations ci
+                  WHERE ci.id = q.control_implementation_id) AS control_status,
+                (SELECT COUNT(*) FROM verifications v
+                  WHERE v.implementation_id = q.control_implementation_id
+                    AND v.organization_id = q.organization_id
+                    AND v.result = 'pass') AS verified_controls,
+                (SELECT COUNT(*) FROM evidence e
+                  WHERE e.organization_id = q.organization_id
+                    AND e.related_type = 'requirement' AND e.related_id = q.id) AS evidence_count
+         FROM security_requirements q
+         WHERE q.organization_id = ? AND q.model_id = ?
+         ORDER BY q.code",
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut summary = RequirementCoverageSummary {
+        requirements: rows.len() as i64,
+        unsatisfied: 0,
+        verified: 0,
+        without_control: 0,
+        without_threat: 0,
+    };
+    let mut requirements = Vec::with_capacity(rows.len());
+    #[allow(clippy::type_complexity)]
+    for (
+        requirement_id,
+        code,
+        title,
+        status,
+        threat_id,
+        control_implementation_id,
+        control_status,
+        verified_controls,
+        evidence_count,
+    ) in rows
+    {
+        let has_control = control_implementation_id.is_some();
+        if !has_control {
+            summary.without_control += 1;
+        }
+        if threat_id.is_none() {
+            summary.without_threat += 1;
+        }
+        if status == "verified" {
+            summary.verified += 1;
+        }
+        // A requirement is satisfied only when the control behind it exists and has passed
+        // verification; a `verified` requirement with nothing behind it is the one state a
+        // reviewer must not miss, so it is counted rather than hidden.
+        let unsatisfied = !has_control || verified_controls == 0;
+        if unsatisfied {
+            summary.unsatisfied += 1;
+        }
+        requirements.push(RequirementCoverageRow {
+            requirement_id,
+            code,
+            title,
+            status,
+            threat_id,
+            control_implementation_id,
+            has_control,
+            control_status,
+            verified_controls,
+            evidence_count,
+            unsatisfied,
+        });
+    }
+    Ok(RequirementCoverage {
+        requirements,
+        summary,
+    })
 }
 
 pub async fn create_risk(
@@ -7977,6 +8634,13 @@ async fn apply_imported_security(
             .execute(pool)
             .await?;
     }
+    if security.requirements.is_some() {
+        sqlx::query("DELETE FROM security_requirements WHERE model_id=? AND organization_id=?")
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+    }
     let mut finding_ids = std::collections::HashMap::new();
     for finding in security.findings.as_deref().unwrap_or(&[]) {
         finding_ids.insert(
@@ -8550,6 +9214,57 @@ async fn apply_imported_security(
         .bind(body)
         .bind(&related_type)
         .bind(&related_id)
+        .bind(&ts)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+    }
+    // Requirements travel last so their threat and control links can use the ids the records
+    // above were written under; a link whose record is not in the file is dropped rather than
+    // left dangling.
+    let existing_elements: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM architecture_elements WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    for row in security.requirements.as_deref().unwrap_or(&[]) {
+        let threat_id = row
+            .threat_id
+            .as_ref()
+            .and_then(|id| threat_ids.get(id))
+            .cloned();
+        let control_implementation_id = row
+            .control_implementation_id
+            .as_ref()
+            .and_then(|id| control_ids.get(id))
+            .cloned();
+        let element_ids: Vec<String> = row
+            .element_ids
+            .iter()
+            .filter(|id| existing_elements.contains(id))
+            .cloned()
+            .collect();
+        sqlx::query(
+            "INSERT INTO security_requirements (id, organization_id, model_id, code, title, statement, rationale, status, priority, threat_id, control_implementation_id, element_ids_json, verification_method, verification_procedure, created_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(new_id())
+        .bind(&ctx.organization_id)
+        .bind(model_id)
+        .bind(&row.code)
+        .bind(&row.title)
+        .bind(&row.statement)
+        .bind(&row.rationale)
+        .bind(&row.status)
+        .bind(&row.priority)
+        .bind(&threat_id)
+        .bind(&control_implementation_id)
+        .bind(serde_json::to_string(&element_ids)?)
+        .bind(&row.verification_method)
+        .bind(&row.verification_procedure)
+        .bind(&ctx.user_id)
         .bind(&ts)
         .bind(&ts)
         .execute(pool)
