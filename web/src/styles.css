@@ -1492,18 +1492,39 @@ select:disabled {
 .canvas-desk .flow-edge-label {
   position: absolute;
   pointer-events: all;
+  display: grid;
+  row-gap: var(--space-1);
+  max-width: 220px;
   padding: 2px 6px;
   background: var(--sheet);
   border: 1px solid var(--ink);
   font-size: var(--text-2xs);
   line-height: var(--leading-snug);
   color: var(--ink);
-  cursor: pointer;
+  cursor: grab;
   z-index: var(--z-canvas-label);
-  /* Centred on the computed anchor; edges.tsx supplies only the offset. */
+  /* Centred on the computed anchor; edges.tsx supplies the anchor plus any drag offset. */
   --edge-label-x: 0px;
   --edge-label-y: 0px;
   transform: translate(-50%, -50%) translate(var(--edge-label-x), var(--edge-label-y));
+  touch-action: none;
+  user-select: none;
+}
+.canvas-desk .flow-edge-label:active {
+  cursor: grabbing;
+}
+.canvas-desk .flow-edge-label-name {
+  justify-self: center;
+  overflow-wrap: anywhere;
+}
+/* The protocol is flow chrome, not the flow's name: keep it off the name line. */
+.canvas-desk .flow-edge-label-protocol {
+  justify-self: center;
+  padding-top: var(--space-1);
+  border-top: 1px solid var(--rule);
+  font-size: var(--text-2xs);
+  letter-spacing: 0.04em;
+  color: var(--oxide);
 }
 .canvas-desk .flow-edge-crossing {
   border-color: var(--oxide);

@@ -88,16 +88,21 @@ export function cloneFragment(
 
 function offsetFlowProperties(raw: string, offset: number): string {
   const properties = parseJsonObject(raw);
+  // `label_along` is a fraction of the flow's own length, so pasting an offset
+  // flow keeps the name at the same place on the line without touching it.
   if (!Array.isArray(properties.waypoints)) return JSON.stringify(properties);
-  properties.waypoints = properties.waypoints.map((row) => {
-    if (!row || typeof row !== "object") return row;
-    const point = row as { x?: unknown; y?: unknown };
-    const x = Number(point.x);
-    const y = Number(point.y);
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return row;
-    return { ...point, x: x + offset, y: y + offset };
-  });
+  properties.waypoints = properties.waypoints.map((row) => offsetPoint(row, offset) ?? row);
   return JSON.stringify(properties);
+}
+
+/** Shift one `{ x, y }` sheet point; anything malformed passes through untouched. */
+function offsetPoint(value: unknown, offset: number): { x: number; y: number } | null {
+  if (!value || typeof value !== "object") return null;
+  const point = value as { x?: unknown; y?: unknown };
+  const x = Number(point.x);
+  const y = Number(point.y);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { ...point, x: x + offset, y: y + offset };
 }
 
 function cloneRow<T>(row: T): T {

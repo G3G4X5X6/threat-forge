@@ -582,8 +582,10 @@ function CanvasInner({
           target: draft.target_id,
           sourceHandle: handles?.sourceHandle ?? undefined,
           targetHandle: handles?.targetHandle ?? undefined,
+          // A fresh flow has no name yet, so the box falls back to its protocol.
           label: draft.protocol,
           data: {
+            protocol: draft.protocol,
             authentication_json: draft.authentication_json,
             encryption_json: draft.encryption_json,
           },
@@ -1272,9 +1274,10 @@ function CanvasInner({
               e.id === id
                 ? {
                     ...e,
-                    label: patch.protocol ?? e.label,
+                    label: patch.name ?? e.label,
                     data: {
                       ...e.data,
+                      protocol: patch.protocol ?? e.data?.protocol,
                       authentication_json: patch.authentication_json,
                       encryption_json: patch.encryption_json,
                       ...(patch.data_ids_json !== undefined ? { data_ids_json: patch.data_ids_json } : {}),
@@ -1406,7 +1409,8 @@ function toEdges(
       target: flow.target,
       sourceHandle: flow.sourceHandle,
       targetHandle: flow.targetHandle,
-      label: flow.protocol,
+      // The label box carries the flow name; the protocol is chrome beside it.
+      label: flow.name ?? flow.protocol ?? "",
       selected: selected.has(flow.id),
       className:
         [
@@ -1423,12 +1427,14 @@ function toEdges(
         strokeWidth: flow.overlay ? 2.4 : 1.5,
       },
       data: {
+        protocol: flow.protocol,
         authentication_json: flow.authentication_json,
         encryption_json: flow.encryption_json,
         overlay: flow.overlay,
         issue: flow.issue,
         crosses: flow.crosses,
         waypoints: flow.waypoints,
+        label_along: flow.label_along,
       },
     };
   });

@@ -164,6 +164,18 @@ export function resolveStampPosition(
 
 export type FlowWaypoint = { x: number; y: number };
 
+/**
+ * Where a data flow's name box sits along its own line: 0 is the source end of
+ * the chain, 1 the target end. Keeping it as a fraction of arc length (rather
+ * than a sheet coordinate) is what stops the name from drifting off the flow.
+ */
+export type FlowLabelAlong = number;
+
+/** Ends of the line a name box may not slide past, so it stays clear of the stamps. */
+export const LABEL_ALONG_MARGIN = 24;
+
+const LABEL_ALONG_PRECISION = 10_000;
+
 export const WAYPOINT_REMOVE_RADIUS = 24;
 
 export function normalizeWaypoints(value: unknown): FlowWaypoint[] | undefined {
@@ -177,6 +189,80 @@ export function normalizeWaypoints(value: unknown): FlowWaypoint[] | undefined {
     points.push(snapPoint(x, y));
   }
   return points.length > 0 ? points : undefined;
+}
+
+export function clampLabelAlong(value: number): FlowLabelAlong {
+  if (!Number.isFinite(value)) return 0.5;
+  return Math.round(Math.min(1, Math.max(0, value)) * LABEL_ALONG_PRECISION) / LABEL_ALONG_PRECISION;
+}
+
+/**
+ * A stored name-box position as an arc-length fraction. Anything that is not a
+ * number in `[0, 1]` is rejected, which is how a reset cleans the property out.
+ */
+export function normalizeLabelAlong(value: unknown): FlowLabelAlong | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) return undefined;
+  return clampLabelAlong(value);
+}
+
+/** Cumulative arc length at each chain point, so a fraction can be resolved to a point. */
+function chainLengths(chain: FlowWaypoint[]): number[] {
+  const lengths: number[] = [0];
+  for (let i = 1; i < chain.length; i++) {
+    const a = chain[i - 1]!;
+    const b = chain[i]!;
+    lengths.push(lengths[i - 1]! + Math.hypot(b.x - a.x, b.y - a.y));
+  }
+  return lengths;
+}
+
+/** Sheet point `along` the chain: `0` at the source, `1` at the target. */
+export function pointAlongChain(chain: FlowWaypoint[], along: number): FlowWaypoint {
+  if (chain.length === 0) return { x: 0, y: 0 };
+  if (chain.length === 1) return { ...chain[0]! };
+  const lengths = chainLengths(chain);
+  const total = lengths[lengths.length - 1]!;
+  if (total <= 0) return { ...chain[0]! };
+  const target = Math.min(1, Math.max(0, along)) * total;
+  for (let i = 1; i < chain.length; i++) {
+    if (lengths[i]! < target) continue;
+    const span = lengths[i]! - lengths[i - 1]!;
+    const t = span <= 0 ? 0 : (target - lengths[i - 1]!) / span;
+    const a = chain[i - 1]!;
+    const b = chain[i]!;
+    return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+  }
+  return { ...chain[chain.length - 1]! };
+}
+
+/**
+ * Fraction of the chain closest to a sheet point, with a margin at both ends so
+ * a dragged name box cannot slide under the stamps it connects.
+ */
+export function labelAlongForPoint(chain: FlowWaypoint[], point: FlowWaypoint): FlowLabelAlong {
+  if (chain.length < 2) return 0.5;
+  const lengths = chainLengths(chain);
+  const total = lengths[lengths.length - 1]!;
+  if (total <= 0) return 0.5;
+  let bestLength = 0;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < chain.length; i++) {
+    const a = chain[i - 1]!;
+    const b = chain[i]!;
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const ab2 = abx * abx + aby * aby;
+    const t = ab2 <= 0 ? 0 : Math.max(0, Math.min(1, ((point.x - a.x) * abx + (point.y - a.y) * aby) / ab2));
+    const px = a.x + abx * t;
+    const py = a.y + aby * t;
+    const distance = (point.x - px) ** 2 + (point.y - py) ** 2;
+    if (distance >= bestDistance) continue;
+    bestDistance = distance;
+    bestLength = lengths[i - 1]! + Math.sqrt(ab2) * t;
+  }
+  // The margin is a sheet distance, so a short line never becomes all margin.
+  const margin = Math.min(0.45, LABEL_ALONG_MARGIN / total);
+  return clampLabelAlong(Math.min(1 - margin, Math.max(margin, bestLength / total)));
 }
 
 export function polylinePath(points: FlowWaypoint[]): string {
@@ -1456,9 +1542,11 @@ export type GraphEdge = {
   targetHandle?: string | null;
   label?: unknown;
   data?: {
+    protocol?: string;
     authentication_json?: string;
     encryption_json?: string;
     data_ids_json?: string;
+    label_along?: FlowLabelAlong | null;
     waypoints?: FlowWaypoint[];
   };
 };
@@ -1469,6 +1557,7 @@ export type ProjectedFlow = {
   target: string;
   sourceHandle?: string;
   targetHandle?: string;
+  name?: string;
   protocol?: string;
   authentication_json: string;
   encryption_json: string;
@@ -1476,6 +1565,7 @@ export type ProjectedFlow = {
   overlay?: OverlayMark;
   issue?: IssueMark;
   waypoints?: FlowWaypoint[];
+  label_along?: FlowLabelAlong;
 };
 
 export const FLOW_HANDLE_SIDES = ["top", "right", "bottom", "left"] as const;
@@ -1665,6 +1755,7 @@ export function projectFlows(
       target: flow.target_id,
       sourceHandle: normalizeFlowHandle(properties.source_handle),
       targetHandle: normalizeFlowHandle(properties.target_handle),
+      name: flow.name ?? undefined,
       protocol: flow.protocol ?? undefined,
       authentication_json: flow.authentication_json,
       encryption_json: flow.encryption_json,
@@ -1672,6 +1763,7 @@ export function projectFlows(
       overlay: overlayMarks.get(flow.id),
       issue: issueMarks.get(flow.id),
       waypoints: normalizeWaypoints(properties.waypoints),
+      label_along: normalizeLabelAlong(properties.label_along),
     };
   });
 }
@@ -1784,12 +1876,22 @@ export function architectureFromGraph(
           : normalizeWaypoints(properties.waypoints);
       if (waypoints) properties.waypoints = waypoints;
       else delete properties.waypoints;
+      // `null` from the label reset means "drop the position"; `undefined` means
+      // "the edge did not touch it", so a hand-placed name survives inspector edits.
+      const labelAlong =
+        e.data?.label_along !== undefined
+          ? normalizeLabelAlong(e.data.label_along)
+          : normalizeLabelAlong(properties.label_along);
+      if (labelAlong !== undefined) properties.label_along = labelAlong;
+      else delete properties.label_along;
+      // The edge label carries the flow name; the protocol travels in edge data.
+      const label = typeof e.label === "string" ? e.label.trim() : "";
       return {
         id: e.id,
         source_id: e.source,
         target_id: e.target,
-        name: prev?.name,
-        protocol: String(e.label ?? prev?.protocol ?? draft.protocol),
+        name: label.length > 0 ? label : prev?.name,
+        protocol: String(e.data?.protocol ?? prev?.protocol ?? draft.protocol),
         authentication_json: data.authentication_json ?? prev?.authentication_json ?? draft.authentication_json,
         encryption_json: data.encryption_json ?? prev?.encryption_json ?? draft.encryption_json,
         data_ids_json: data.data_ids_json ?? prev?.data_ids_json ?? "[]",

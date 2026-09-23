@@ -48,7 +48,8 @@ function sample(): Architecture {
         protocol: "HTTPS",
         authentication_json: "{}",
         encryption_json: "{}",
-        properties_json: '{"source_handle":"right:0.25","target_handle":"left","waypoints":[{"x":240,"y":160}]}',
+        properties_json:
+          '{"source_handle":"right:0.25","target_handle":"left","waypoints":[{"x":240,"y":160}],"label_along":0.25}',
       },
     ],
     boundaries: [
@@ -120,6 +121,8 @@ describe("canvas clipboard clone", () => {
       source_handle: "right:0.25",
       target_handle: "left",
       waypoints: [{ x: 260, y: 180 }],
+      // The label is anchored along the line, so a pasted flow keeps it as-is.
+      label_along: 0.25,
     });
     expect(pasted.memberships[0]).toEqual({
       boundary_id: "zone-1",
@@ -143,6 +146,24 @@ describe("canvas clipboard clone", () => {
         { x: 0, y: 0.5 },
         { x: 1, y: 0.5 },
       ],
+    });
+  });
+
+  it("keeps a label position on a flow that has no waypoints", () => {
+    const base = sample();
+    const fragment = fragmentFromSelection(
+      {
+        ...base,
+        flows: [
+          { ...base.flows[0]!, properties_json: '{"source_handle":"right","label_along":0.75}' },
+        ],
+      },
+      ["internet", "api"],
+    )!;
+    const { pasted } = cloneFragment(fragment, 20, () => "flow-1");
+    expect(JSON.parse(pasted.flows[0]!.properties_json)).toMatchObject({
+      source_handle: "right",
+      label_along: 0.75,
     });
   });
 

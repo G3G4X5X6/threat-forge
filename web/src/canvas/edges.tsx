@@ -18,24 +18,32 @@ import {
   graphNodeRect,
   handleIdFromPoint,
   insertWaypoint,
+  labelAlongForPoint,
+  normalizeLabelAlong,
   normalizeWaypoints,
   parseFlowHandle,
+  pointAlongChain,
   pointFromHandle,
   shouldRemoveWaypoint,
   snapPoint,
   smoothFlowPath,
   type FlowHandleSide,
+  type FlowLabelAlong,
   type FlowWaypoint,
   type IssueMark,
   type OverlayMark,
 } from "./graph";
 
 export type FlowEdgeData = {
+  /** Protocol/detail line, shown beside the name box rather than inside it. */
+  protocol?: string;
   authentication_json?: string;
   encryption_json?: string;
   overlay?: OverlayMark;
   issue?: IssueMark;
   crosses?: boolean;
+  /** Arc-length position of the name box on its own line; `null` clears it. */
+  label_along?: FlowLabelAlong | null;
   waypoints?: FlowWaypoint[];
 };
 
@@ -99,6 +107,7 @@ export function FlowEdgeView({
   const { setEdges, setNodes, screenToFlowPosition, getEdges, getNode, getInternalNode } = useReactFlow();
   const updateNodeInternals = useUpdateNodeInternals();
   const dragCleanup = useRef<(() => void) | null>(null);
+  const labelMoved = useRef(false);
   const [liveEnds, setLiveEnds] = useState<{ source?: FlowWaypoint; target?: FlowWaypoint }>({});
   const [hovered, setHovered] = useState(false);
   // Prefer live (possibly unsnapped) points from edge.data while dragging.
@@ -142,7 +151,13 @@ export function FlowEdgeView({
   }
 
   const crosses = Boolean(data?.crosses);
-  const protocol = typeof label === "string" ? label : "";
+  const name = typeof label === "string" ? label : "";
+  const protocol = data?.protocol ?? "";
+  // A hand-placed name slides along the flow's own polyline, so it can never
+  // drift off the line it names; without one it sits on the path midpoint.
+  const storedAlong = normalizeLabelAlong(data?.label_along);
+  const moved = storedAlong !== undefined;
+  const labelPos = moved ? pointAlongChain(chain, storedAlong) : { x: labelX, y: labelY };
   const showHandles = Boolean((selected || hovered || liveEnds.source || liveEnds.target) && !locked);
 
   useEffect(
@@ -166,6 +181,15 @@ export function FlowEdgeView({
     if (commit) persistView({ edges: nextEdges });
   };
 
+  /** `null` clears the position back onto the path midpoint; a number slides the box along the line. */
+  const applyLabelAlong = (along: FlowLabelAlong | null, commit: boolean) => {
+    const nextEdges = getEdges().map((edge) =>
+      edge.id === id ? { ...edge, data: { ...edge.data, label_along: along } } : edge,
+    );
+    setEdges(nextEdges);
+    if (commit) persistView({ edges: nextEdges });
+  };
+
   const onPathDoubleClick = (event: ReactMouseEvent) => {
     if (locked) return;
     event.stopPropagation();
@@ -175,6 +199,57 @@ export function FlowEdgeView({
     const nextChain = insertWaypoint(chain, snapped);
     const inner = nextChain.slice(1, -1);
     applyWaypoints(normalizeWaypoints(inner) ?? inner.map((pt) => snapPoint(pt.x, pt.y)), true);
+  };
+
+  const onLabelPointerDown = (event: ReactPointerEvent) => {
+    if (locked || event.button !== 0) return;
+    // The box must not double as a waypoint insert or a pane pan.
+    event.stopPropagation();
+    event.preventDefault();
+    selectThis();
+
+    const start = screenToFlowPosition({ x: event.clientX, y: event.clientY });
+
+    const alongFor = (clientX: number, clientY: number): FlowLabelAlong =>
+      labelAlongForPoint(chain, screenToFlowPosition({ x: clientX, y: clientY }));
+
+    const onMove = (move: PointerEvent) => {
+      if (move.pointerId !== event.pointerId) return;
+      const p = screenToFlowPosition({ x: move.clientX, y: move.clientY });
+      // A press that never travels is a click-to-select, not a label move.
+      if (Math.abs(p.x - start.x) < 2 && Math.abs(p.y - start.y) < 2) return;
+      move.preventDefault();
+      labelMoved.current = true;
+      applyLabelAlong(alongFor(move.clientX, move.clientY), false);
+    };
+
+    const onUp = (up: PointerEvent) => {
+      if (up.pointerId !== event.pointerId) return;
+      dragCleanup.current?.();
+      dragCleanup.current = null;
+      const p = screenToFlowPosition({ x: up.clientX, y: up.clientY });
+      if (Math.abs(p.x - start.x) < 2 && Math.abs(p.y - start.y) < 2) return;
+      labelMoved.current = true;
+      applyLabelAlong(alongFor(up.clientX, up.clientY), true);
+    };
+
+    dragCleanup.current?.();
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    dragCleanup.current = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  };
+
+  const resetLabel = (event?: { stopPropagation: () => void; preventDefault: () => void }) => {
+    if (locked || !labelMoved.current) return;
+    event?.stopPropagation();
+    event?.preventDefault();
+    labelMoved.current = false;
+    applyLabelAlong(null, true);
   };
 
   const onHandlePointerDown = (
@@ -346,7 +421,7 @@ export function FlowEdgeView({
         onMouseLeave={() => setHovered(false)}
       />
       <EdgeLabelRenderer>
-        {protocol ? (
+        {name ? (
           <div
             className={[
               "flow-edge-label",
@@ -361,24 +436,35 @@ export function FlowEdgeView({
               .join(" ")}
             style={
               {
-                "--edge-label-x": `${labelX}px`,
-                "--edge-label-y": `${labelY}px`,
+                "--edge-label-x": `${labelPos.x}px`,
+                "--edge-label-y": `${labelPos.y}px`,
               } as CSSProperties
             }
-            onClick={selectThis}
+            onPointerDown={onLabelPointerDown}
+            onDoubleClick={resetLabel}
             onKeyDown={(event) => {
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 selectThis();
+                return;
               }
+              if (event.key === "Delete" || event.key === "Backspace") resetLabel(event);
             }}
             role="button"
             tabIndex={0}
-            title={`${protocol} data flow`}
-            aria-label={`${protocol} data flow`}
+            title={
+              moved
+                ? `${name} data flow. Drag along the line to move the name; double-click or Delete to put it back.`
+                : `${name} data flow. Drag along the line to move the name.`
+            }
+            aria-label={`${name} data flow${protocol ? `, protocol ${protocol}` : ""}`}
             aria-pressed={selected}
           >
-            {protocol}
+            <span className="flow-edge-label-name">{name || protocol}</span>
+            {/* A flow with no name shows its protocol in the box, so repeating it here would be noise. */}
+            {protocol && name && name !== protocol ? (
+              <span className="flow-edge-label-protocol">{protocol}</span>
+            ) : null}
           </div>
         ) : null}
         {showHandles &&

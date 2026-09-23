@@ -53,6 +53,9 @@ import {
   strideWalk,
   unionRuleFlags,
   normalizeWaypoints,
+  normalizeLabelAlong,
+  labelAlongForPoint,
+  pointAlongChain,
   polylinePath,
   polylineLabelPoint,
   insertWaypoint,
@@ -891,6 +894,63 @@ describe("canvas architecture projection", () => {
     expect(normalizeWaypoints(undefined)).toBeUndefined();
   });
 
+  it("normalizes a name box position along the line and rejects anything off the line", () => {
+    expect(normalizeLabelAlong(0.25)).toBe(0.25);
+    expect(normalizeLabelAlong(0)).toBe(0);
+    expect(normalizeLabelAlong(1)).toBe(1);
+    // Stored fractions are rounded so the property stays short.
+    expect(normalizeLabelAlong(0.42372881355932207)).toBe(0.4237);
+    expect(normalizeLabelAlong(-0.1)).toBeUndefined();
+    expect(normalizeLabelAlong(1.1)).toBeUndefined();
+    expect(normalizeLabelAlong(Number.NaN)).toBeUndefined();
+    expect(normalizeLabelAlong("0.5")).toBeUndefined();
+    expect(normalizeLabelAlong(null)).toBeUndefined();
+    expect(normalizeLabelAlong(undefined)).toBeUndefined();
+  });
+
+  it("resolves a fraction back to a point on the line and projects a point back to a fraction", () => {
+    const chain = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+    ];
+    expect(pointAlongChain(chain, 0)).toEqual({ x: 0, y: 0 });
+    expect(pointAlongChain(chain, 0.5)).toEqual({ x: 100, y: 0 });
+    expect(pointAlongChain(chain, 1)).toEqual({ x: 100, y: 100 });
+
+    expect(labelAlongForPoint(chain, { x: 50, y: 0 })).toBe(0.25);
+    // A pointer that strays far off the line is still pinned onto it, near the
+    // end it was dragged towards but never under the stamp.
+    const pinned = labelAlongForPoint(chain, { x: 50, y: 400 });
+    expect(pinned).toBe(0.88);
+    expect(pointAlongChain(chain, pinned).x).toBeGreaterThanOrEqual(76);
+  });
+
+  it("keeps a dragged name box clear of the stamps at both ends of the line", () => {
+    const chain = [
+      { x: 0, y: 0 },
+      { x: 1000, y: 0 },
+    ];
+    // The margin is 24px of a 1000px line, so the ends stay reachable but not under a stamp.
+    expect(labelAlongForPoint(chain, { x: -80, y: 0 })).toBe(0.024);
+    expect(labelAlongForPoint(chain, { x: 1080, y: 0 })).toBe(0.976);
+    expect(pointAlongChain(chain, labelAlongForPoint(chain, { x: -80, y: 0 }))).toEqual({ x: 24, y: 0 });
+  });
+
+  it("falls back to the midpoint when the line has no length to walk", () => {
+    expect(labelAlongForPoint([], { x: 0, y: 0 })).toBe(0.5);
+    expect(labelAlongForPoint([{ x: 5, y: 5 }], { x: 0, y: 0 })).toBe(0.5);
+    expect(
+      labelAlongForPoint(
+        [
+          { x: 5, y: 5 },
+          { x: 5, y: 5 },
+        ],
+        { x: 0, y: 0 },
+      ),
+    ).toBe(0.5);
+  });
+
   it("builds an M/L polyline and a label point on the path", () => {
     expect(polylinePath([
       { x: 0, y: 0 },
@@ -1401,6 +1461,195 @@ describe("canvas architecture projection", () => {
       next,
     );
     expect(JSON.parse(cleared.flows[0]!.properties_json).waypoints).toBeUndefined();
+  });
+
+  it("projects the flow name and label position beside the protocol", () => {
+    const flows: Architecture["flows"] = [
+      {
+        id: "named",
+        source_id: "internet",
+        target_id: "api",
+        name: "Login request",
+        protocol: "HTTPS",
+        authentication_json: "{}",
+        encryption_json: "{}",
+        properties_json: JSON.stringify({ label_along: 0.25 }),
+      },
+      {
+        id: "unnamed",
+        source_id: "internet",
+        target_id: "api",
+        protocol: "SQL",
+        authentication_json: "{}",
+        encryption_json: "{}",
+        properties_json: "{}",
+      },
+    ];
+    const projected = projectFlows(flows, new Map(), new Map());
+    expect(projected[0]).toMatchObject({
+      name: "Login request",
+      protocol: "HTTPS",
+      label_along: 0.25,
+    });
+    // A flow without a name still exposes its protocol, so the box is never blank.
+    expect(projected[1]).toMatchObject({ name: undefined, protocol: "SQL", label_along: undefined });
+  });
+
+  it("persists a dragged label position without writing the name back into the protocol", () => {
+    const current: Architecture = { elements: [], flows: [], boundaries: [], memberships: [] };
+    const nodes = [
+      {
+        id: "internet",
+        type: "element",
+        position: { x: 48, y: 140 },
+        data: { label: "Internet", type: "external_entity" },
+      },
+      {
+        id: "api",
+        type: "element",
+        position: { x: 280, y: 140 },
+        data: { label: "API", type: "process" },
+      },
+    ];
+    const next = architectureFromGraph(
+      nodes,
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          label: "Login request",
+          data: {
+            protocol: "HTTPS",
+            authentication_json: '{"required":false}',
+            encryption_json: '{"enabled":true}',
+            label_along: 0.42372881355932207,
+          },
+        },
+      ],
+      current,
+    );
+    expect(next.flows[0]).toMatchObject({ name: "Login request", protocol: "HTTPS" });
+    const properties = JSON.parse(next.flows[0]!.properties_json);
+    expect(properties.label_along).toBe(0.4237);
+
+    const projected = projectFlows(next.flows, new Map(), new Map());
+    expect(projected[0]?.label_along).toBe(0.4237);
+    // The name belongs on the edge label, so it must not leak into the protocol.
+    expect(projected[0]?.protocol).toBe("HTTPS");
+  });
+
+  it("keeps a stored label position when edge data does not mention one and clears it on reset", () => {
+    const current: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "flow-1",
+          source_id: "internet",
+          target_id: "api",
+          name: "Login request",
+          protocol: "HTTPS",
+          authentication_json: "{}",
+          encryption_json: "{}",
+          properties_json: JSON.stringify({ label_along: 0.25 }),
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    const nodes = [
+      {
+        id: "internet",
+        type: "element",
+        position: { x: 48, y: 140 },
+        data: { label: "Internet", type: "external_entity" },
+      },
+      {
+        id: "api",
+        type: "element",
+        position: { x: 280, y: 140 },
+        data: { label: "API", type: "process" },
+      },
+    ];
+    // An inspector edit patches only the protocol/auth fields, so the dragged
+    // position has to survive an edge that carries no label_along at all.
+    const patched = architectureFromGraph(
+      nodes,
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          label: "Login request",
+          data: { protocol: "gRPC", authentication_json: "{}", encryption_json: "{}" },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(patched.flows[0]!.properties_json).label_along).toBe(0.25);
+
+    // The label reset sends an explicit null, which drops the stored position.
+    const reset = architectureFromGraph(
+      nodes,
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          label: "Login request",
+          data: { protocol: "gRPC", authentication_json: "{}", encryption_json: "{}", label_along: null },
+        },
+      ],
+      current,
+    );
+    expect(JSON.parse(reset.flows[0]!.properties_json).label_along).toBeUndefined();
+  });
+
+  it("keeps an existing flow name when the edge label is blank", () => {
+    const current: Architecture = {
+      elements: [],
+      flows: [
+        {
+          id: "flow-1",
+          source_id: "internet",
+          target_id: "api",
+          name: "Login request",
+          protocol: "HTTPS",
+          authentication_json: "{}",
+          encryption_json: "{}",
+          properties_json: "{}",
+        },
+      ],
+      boundaries: [],
+      memberships: [],
+    };
+    const next = architectureFromGraph(
+      [
+        {
+          id: "internet",
+          type: "element",
+          position: { x: 48, y: 140 },
+          data: { label: "Internet", type: "external_entity" },
+        },
+        {
+          id: "api",
+          type: "element",
+          position: { x: 280, y: 140 },
+          data: { label: "API", type: "process" },
+        },
+      ],
+      [
+        {
+          id: "flow-1",
+          source: "internet",
+          target: "api",
+          label: "   ",
+          data: { protocol: "HTTPS", authentication_json: "{}", encryption_json: "{}" },
+        },
+      ],
+      current,
+    );
+    expect(next.flows[0]?.name).toBe("Login request");
   });
 
   it("keeps existing flow waypoints when inspector edits edge data without waypoints", () => {

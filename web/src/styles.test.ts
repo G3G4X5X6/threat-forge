@@ -136,6 +136,16 @@ describe("canvas element chrome", () => {
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.flow-waypoint-ghost/);
   });
 
+  it("keeps a data flow's protocol out of the name box and lets the box be dragged along the line", () => {
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-label\s*\{[^}]*cursor:\s*grab/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-label\s*\{[^}]*touch-action:\s*none/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-label-name\s*\{/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-label-protocol\s*\{[^}]*color:\s*var\(--oxide\)/);
+    expect(css).toMatch(/\.canvas-desk \.flow-edge-label-protocol\s*\{[^}]*border-top:/);
+    // The name is pinned onto the line itself, so there is no leader line to draw.
+    expect(css).not.toMatch(/flow-edge-leader/);
+  });
+
   it("styles the pane context menu separator under the canvas desk", () => {
     expect(css).toMatch(/\.canvas-desk[\s\S]*?\.menu-sep/);
     expect(css).toMatch(/\.canvas-context-menu[\s\S]*?\.menu-sep/);
