@@ -96,6 +96,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const toast = useUi((s) => s.toast);
   const setExtraCommands = useUi((s) => s.setExtraCommands);
   const setIssues = useUi((s) => s.setIssues);
+  /** The validation summary is dismissible; the next run brings it back. */
+  const [issueStrip, setIssueStrip] = useState(false);
   useEffect(() => {
     const requested = searchParams.get("tab");
     if (requested && TABS.some((item) => item.id === requested)) {
@@ -109,13 +111,18 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     mutationFn: () => client.validate(modelId),
     onSuccess: (data) => {
       setIssues(data.issues);
+      setIssueStrip(true);
       const errors = data.issues.filter((i) => i.level === "error");
       toast(
         errors.length === 0 ? "Model is valid to analyze" : `${errors.length} validation errors`,
         errors.length === 0 ? "ok" : "warn",
       );
     },
-    onError: (err: Error) => toast(err.message, "error"),
+    onError: (err: Error) => {
+      // Nothing new was validated, so a dismissed summary stays dismissed.
+      setIssueStrip(false);
+      toast(err.message, "error");
+    },
   });
   const analyze = useMutation({
     mutationFn: async () => {
@@ -271,7 +278,9 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           <QueryError message={(model.error as Error).message} onRetry={() => void model.refetch()} />
         )}
         <ImportDraftPanel modelId={modelId} />
-        {validate.data && <IssueStrip issues={validate.data.issues} />}
+        {validate.data && issueStrip && (
+          <IssueStrip issues={validate.data.issues} onClose={() => setIssueStrip(false)} />
+        )}
         <Tabs.Root
           className="workspace-tabs-root"
           value={tab}
@@ -589,14 +598,26 @@ function ImportDiffLines({ draft }: { draft: ImportDraft }) {
   );
 }
 
-function IssueStrip({ issues }: { issues: Issue[] }) {
+function IssueStrip({ issues, onClose }: { issues: Issue[]; onClose: () => void }) {
   const setTab = useUi((s) => s.setTab);
   const setFocusIds = useUi((s) => s.setFocusIds);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const close = (
+    <button
+      className="issue-strip-close"
+      type="button"
+      aria-label="Dismiss validation summary"
+      title="Dismiss"
+      onClick={onClose}
+    >
+      ×
+    </button>
+  );
   if (issues.length === 0) {
     return (
       <div className="kicker issue-strip">
-        Validation passed. The model can be analyzed.
+        <span>Validation passed. The model can be analyzed.</span>
+        {close}
       </div>
     );
   }
@@ -618,6 +639,7 @@ function IssueStrip({ issues }: { issues: Issue[] }) {
           {issue.level} {issue.code}
         </button>
       ))}
+      {close}
     </div>
   );
 }

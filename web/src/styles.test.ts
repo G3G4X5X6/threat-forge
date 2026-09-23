@@ -195,6 +195,20 @@ describe("import draft review strip", () => {
   });
 });
 
+describe("validation summary strip", () => {
+  it("lays the dismissal inside the strip's own row so the strip keeps one line", () => {
+    // The strip is the row: no second line for the close to sit on.
+    expect(css).toMatch(/\.issue-strip\s*\{[^}]*display:\s*flex[^}]*align-items:\s*center/);
+    expect(css).toMatch(/\.issue-strip\s*\{[^}]*flex-wrap:\s*wrap/);
+    // A kicker is capped at 62ch; the strip has to span the pane so the close can reach its end.
+    expect(css).toMatch(/\.issue-strip\s*\{[^}]*max-width:\s*none/);
+    // A compact glyph, not a control-height button that would grow the strip.
+    expect(css).toMatch(/\.issue-strip-close\s*\{[^}]*height:\s*auto/);
+    expect(css).toMatch(/\.issue-strip-row \.issue-strip-close\s*\{[^}]*margin-left:\s*auto/);
+    expect(css).not.toMatch(/issue-strip-head|issue-strip-count/);
+  });
+});
+
 describe("ATT&CK coverage cells", () => {
   it("uses oxide, patina, and mute for coverage states", () => {
     expect(css).toMatch(/\.attack-matrix/);

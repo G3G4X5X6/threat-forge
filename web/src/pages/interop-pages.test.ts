@@ -28,3 +28,29 @@ describe("SARIF export and report PDF", () => {
     expect(workspace).toMatch(/disabled=\{exportSarif\.isPending \|\| rows\.length === 0\}/);
   });
 });
+
+describe("validation summary dismissal", () => {
+  const strip = workspace.slice(
+    workspace.indexOf("function IssueStrip("),
+    workspace.indexOf("function CandidateExplanation("),
+  );
+
+  it("gives the summary a close control instead of leaving it pinned forever", () => {
+    expect(strip).toMatch(/aria-label="Dismiss validation summary"/);
+    expect(strip).toMatch(/onClick=\{onClose\}/);
+    // Both the passing and the failing summary are dismissible.
+    expect(strip.match(/\{close\}/g)).toHaveLength(2);
+  });
+
+  it("keeps the close inside the strip's own row so it cannot add height", () => {
+    // One row of chrome, not a grid: the close joins the existing chip row.
+    expect(strip).not.toMatch(/issue-strip-head|issue-strip-count/);
+    expect(workspace).toMatch(/className="kicker issue-strip issue-strip-row"/);
+  });
+
+  it("hides the summary on close and brings it back on the next validation run", () => {
+    expect(workspace).toMatch(/validate\.data && issueStrip && \(/);
+    expect(workspace).toMatch(/onClose=\{\(\) => setIssueStrip\(false\)\}/);
+    expect(workspace).toMatch(/setIssues\(data\.issues\);\s*\n\s*setIssueStrip\(true\);/);
+  });
+});

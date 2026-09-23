@@ -443,9 +443,31 @@ select:disabled {
 .section-list { margin-top: var(--space-4); }
 .note-body { margin: var(--space-3) 0 0; }
 .numbered-list { margin: 0; padding-left: var(--space-8); }
-/* Validation summary pinned under the workspace chrome. */
-.issue-strip { padding: var(--space-3) var(--space-7); }
-.issue-strip-row { display: flex; flex-wrap: wrap; gap: var(--space-3); }
+/* Validation summary pinned under the workspace chrome. The strip is itself the
+   row, so the close sits inline with the message or with the chips and adding
+   it never starts a second line. */
+.issue-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: none;
+  padding: var(--space-3) var(--space-7);
+}
+.issue-strip-close {
+  flex: 0 0 auto;
+  height: auto;
+  border: 0;
+  background: transparent;
+  color: var(--mute);
+  padding: 0 2px;
+  font-size: var(--text-base);
+  line-height: 1;
+  cursor: pointer;
+}
+/* In the chip row the close rides the far end; beside a sentence it just follows it. */
+.issue-strip-row .issue-strip-close { margin-left: auto; }
+.issue-strip-close:hover { color: var(--ink); }
 .inspector textarea {
   width: 100%;
   min-height: 64px;
