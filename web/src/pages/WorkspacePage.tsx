@@ -249,6 +249,14 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     ? `Release gate blocked — ${releaseGate.data.blockers.map((b) => b.detail).join("; ")}`
     : null;
   const publishBlockMessage = publishBlock ?? gateBlock;
+  // Advisory: the workspace moved on since the analysis, which is a reason to model again.
+  const remodel = useQuery({
+    queryKey: ["remodel-signals", modelId],
+    queryFn: () => client.remodelSignals(modelId),
+    enabled: Boolean(model.data),
+    retry: false,
+  });
+  const remodelSignals = remodel.data?.signals ?? [];
   const analyzeRun = analyze.mutate;
   const validateRun = validate.mutate;
   const exampleRun = loadExample.mutate;
@@ -348,6 +356,15 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                 <span className="chip chip-high" role="status">
                   {releaseGate.data.blockers.length} release blocker
                   {releaseGate.data.blockers.length === 1 ? "" : "s"}
+                </span>
+              )}
+              {remodelSignals.length > 0 && (
+                <span
+                  className="chip chip-warning"
+                  role="status"
+                  title={`Since the last analysis: ${remodelSignals.map((s) => s.detail).join("; ")}`}
+                >
+                  Re-model recommended ({remodelSignals.length})
                 </span>
               )}
               <button className="btn" onClick={() => lock.mutate()} disabled={lock.isPending}>

@@ -71,6 +71,19 @@ export type GateDecision = {
   blockers: GateBlocker[];
 };
 
+/** One reason to model again, with the record that changed. */
+export type RemodelSignal = {
+  kind: string;
+  detail: string;
+  subject_id: string;
+};
+
+export type RemodelSignals = {
+  analyzed_revision: string | null;
+  current_revision: string | null;
+  signals: RemodelSignal[];
+};
+
 /** A testable security requirement, cited by its per-model `SR-###` code. */
 export type SecurityRequirementRow = {
   id: string;
@@ -421,6 +434,8 @@ export const client = {
     }),
   risks: (id: string) => api<RiskRow[]>(`/threat-models/${id}/risks`),
   releaseGate: (id: string) => api<GateDecision>(`/threat-models/${id}/release-gate`),
+  /** Why the model may need modelling again: changes since the revision the analysis read. */
+  remodelSignals: (id: string) => api<RemodelSignals>(`/threat-models/${id}/remodel-signals`),
   securityRequirements: (id: string) =>
     api<SecurityRequirementRow[]>(`/threat-models/${id}/security-requirements`),
   createSecurityRequirement: (
