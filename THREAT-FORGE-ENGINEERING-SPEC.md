@@ -282,6 +282,15 @@ STRIDE alone reaches technical threats. Authorization that fails at the object o
 
 The inputs they read (`authorization.object_level`, `authorization.function_level`, `tenancy.multi_tenant`) are recorded per element in the inspector, and all three default to "not recorded", so a blank field never produces a finding.
 
+## Identity assets
+The `identity` pack loads with every kit, because every model has credentials, keys, and privileges. It asks the questions the asset classes exist for:
+
+- `identity.credential-in-transit-unprotected` — a component holding a credential or key sends over a flow that is not encrypted.
+- `identity.privilege-escalation-unverified-authorization` — an internet-exposed component holds a privilege asset and records no ownership check, so holding the privilege is enough to use it.
+- `identity.credential-reachability` — an internet-exposed component can reach a component that holds a credential or key within the rule's traversal depth.
+
+They read the inventory-derived inputs in `docs/11`, so they only fire when the model records the class.
+
 ## STRIDE
 - Spoofing
 - Tampering
@@ -787,6 +796,7 @@ The asset and data inventory is part of the evaluation context, so a rule can as
 - `element.holds_credential` -- the element holds an asset of class `credential` or `key`.
 - `element.holds_privilege` -- the element holds an asset of class `privilege`.
 - `element.asset_classes` -- the classes present, for a rule that only needs to know one exists.
+- `element.reaches_credential` -- the traversal reached a component holding a credential or key, and the element itself does not.
 - Reachability walks carry the same derived values for every node they visit.
 
 A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.

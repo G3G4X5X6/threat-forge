@@ -14,6 +14,15 @@ STRIDE alone reaches technical threats. Authorization that fails at the object o
 
 The inputs they read (`authorization.object_level`, `authorization.function_level`, `tenancy.multi_tenant`) are recorded per element in the inspector, and all three default to "not recorded", so a blank field never produces a finding.
 
+## Identity assets
+The `identity` pack loads with every kit, because every model has credentials, keys, and privileges. It asks the questions the asset classes exist for:
+
+- `identity.credential-in-transit-unprotected` — a component holding a credential or key sends over a flow that is not encrypted.
+- `identity.privilege-escalation-unverified-authorization` — an internet-exposed component holds a privilege asset and records no ownership check, so holding the privilege is enough to use it.
+- `identity.credential-reachability` — an internet-exposed component can reach a component that holds a credential or key within the rule's traversal depth.
+
+They read the inventory-derived inputs in `docs/11`, so they only fire when the model records the class.
+
 ## STRIDE
 - Spoofing
 - Tampering

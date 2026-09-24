@@ -805,7 +805,7 @@ async fn analyze_uses_threat_model_profile_to_select_rule_packs() {
     assert_eq!(status, StatusCode::OK, "{run}");
     assert_eq!(run["status"], "succeeded", "{run}");
     assert_eq!(
-        run["rule_pack_version"], "core@1.0.0+stride@1.0.0+attack@1.0.0",
+        run["rule_pack_version"], "core@1.0.0+stride@1.0.0+identity@1.0.0+attack@1.0.0",
         "{run}"
     );
     let (_, sdl_cands) = app

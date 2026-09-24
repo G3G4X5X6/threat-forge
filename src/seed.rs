@@ -95,6 +95,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ("pack-api", "api", "API"),
         ("pack-cloud", "cloud", "Cloud native"),
         ("pack-container", "container", "Container / Kubernetes"),
+        ("pack-identity", "identity", "Identity and credentials"),
     ] {
         sqlx::query(
             "INSERT OR IGNORE INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
@@ -262,6 +263,18 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "CWE",
             "CWE-566",
             "Authorization Bypass Through User-Controlled SQL Primary Key",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-319",
+            "Cleartext Transmission of Sensitive Information",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-522",
+            "Insufficiently Protected Credentials",
             None,
         ),
         ("CWE", "CWE-918", "Server-Side Request Forgery (SSRF)", None),
@@ -593,6 +606,30 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "critical",
             "information-disclosure",
             r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-566"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
+            "credential-in-transit-exposed",
+            "Credential Exposed in Transit",
+            "A component holding a credential or key sends over a flow that is not encrypted.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-319"}]"#,
+        ),
+        (
+            "privilege-authorization-unverified",
+            "Privileged Asset Without Ownership Check",
+            "Internet-facing component holds a privilege asset but records no ownership check before acting on it.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-639"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
+            "credential-reachability",
+            "Credential Reachable From the Internet",
+            "Internet-exposed component can reach a component that holds a credential or key.",
+            "high",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-522"}]"#,
         ),
         (
             "insecure-cookies",

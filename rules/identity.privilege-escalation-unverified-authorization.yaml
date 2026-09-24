@@ -1,0 +1,21 @@
+id: identity.privilege-escalation-unverified-authorization
+version: 1.0.0
+name: Privileged Asset Behind an Interface Without Object-Level Authorization
+scope:
+  primary: process
+match:
+  element_types: [process, application, api_endpoint, microservice, service]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.holds_privilege == true
+    - expr: element.authorization.object_level == false
+threat:
+  library_id: privilege-authorization-unverified
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} is internet exposed and holds a privilege asset, but records no ownership check before acting on it."
+recommendations:
+  - control_id: object-level-authorization
+tags: [identity, privilege, authorization]

@@ -37,6 +37,9 @@ const EXPECTED_RULE_IDS: &[&str] = &[
     "core.disclosure-unencrypted-classified-flow",
     "core.trust-boundary-crossing-unencrypted",
     "core.unencrypted-data-flow",
+    "identity.credential-in-transit-unprotected",
+    "identity.credential-reachability",
+    "identity.privilege-escalation-unverified-authorization",
     "microservice.missing-mtls",
     "stride.disclosure-public-data-store",
     "stride.disclosure-reachable-restricted-data",
@@ -120,6 +123,50 @@ fn cases() -> Vec<Case> {
             positive: elements_only(&[a("api", "api_endpoint", "{tenancy: {multi_tenant: true}, authorization: {required: false}}")]),
             // A tenant that records authorization is not the exposure; the flag alone is not one either.
             negative: elements_only(&[a("api", "api_endpoint", "{tenancy: {multi_tenant: true}, authorization: {required: true}}")]),
+        },
+        // --- Identity: credentials, keys and privileges ------------------------------------
+        Case {
+            rule: "identity.credential-in-transit-unprotected",
+            // The source holds a credential and the flow is not encrypted.
+            positive: doc(
+                "elements:\n  - {id: svc, type: process, name: svc}\n  - {id: db, type: data_store, name: db}\n\
+                 flows:\n  - {id: f1, source_id: svc, target_id: db, encryption: {enabled: false}}\n\
+                 assets:\n  - {id: a1, name: DB password, asset_class: credential, element_ids: [svc]}\n",
+            ),
+            // An encrypted flow, or a source without a credential, is not the finding.
+            negative: doc(
+                "elements:\n  - {id: svc, type: process, name: svc}\n  - {id: db, type: data_store, name: db}\n\
+                 flows:\n  - {id: f1, source_id: svc, target_id: db, encryption: {enabled: true}}\n\
+                 assets:\n  - {id: a1, name: DB password, asset_class: credential, element_ids: [svc]}\n",
+            ),
+        },
+        Case {
+            rule: "identity.privilege-escalation-unverified-authorization",
+            positive: doc(
+                "elements:\n  - {id: admin, type: api_endpoint, name: admin, properties: {internet_exposed: true, authorization: {required: true, object_level: false}}}\n\
+                 flows: []\n\
+                 assets:\n  - {id: a1, name: Admin role, asset_class: privilege, element_ids: [admin]}\n",
+            ),
+            // Recording the ownership check is the control, not the finding.
+            negative: doc(
+                "elements:\n  - {id: admin, type: api_endpoint, name: admin, properties: {internet_exposed: true, authorization: {required: true, object_level: true}}}\n\
+                 flows: []\n\
+                 assets:\n  - {id: a1, name: Admin role, asset_class: privilege, element_ids: [admin]}\n",
+            ),
+        },
+        Case {
+            rule: "identity.credential-reachability",
+            positive: doc(
+                "elements:\n  - {id: edge, type: process, name: edge, properties: {internet_exposed: true}}\n  - {id: vault, type: data_store, name: vault}\n\
+                 flows:\n  - {id: f1, source_id: edge, target_id: vault}\n\
+                 assets:\n  - {id: a1, name: Signing key, asset_class: key, element_ids: [vault]}\n",
+            ),
+            // The exposed element holding the credential itself is a different rule's finding.
+            negative: doc(
+                "elements:\n  - {id: edge, type: process, name: edge, properties: {internet_exposed: true}}\n  - {id: vault, type: data_store, name: vault}\n\
+                 flows:\n  - {id: f1, source_id: edge, target_id: vault}\n\
+                 assets:\n  - {id: a1, name: Signing key, asset_class: key, element_ids: [edge]}\n",
+            ),
         },
         // --- OWASP API Security Top 10 (2023) --------------------------------------------
         Case {
@@ -598,6 +645,7 @@ fn every_rule_declares_a_known_pack_severity_and_evidence() {
         "cloud",
         "container",
         "microservice",
+        "identity",
     ];
     const SEVERITIES: &[&str] = &["low", "medium", "high", "critical"];
 

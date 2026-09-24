@@ -39,6 +39,7 @@ The asset and data inventory is part of the evaluation context, so a rule can as
 - `element.holds_credential` -- the element holds an asset of class `credential` or `key`.
 - `element.holds_privilege` -- the element holds an asset of class `privilege`.
 - `element.asset_classes` -- the classes present, for a rule that only needs to know one exists.
+- `element.reaches_credential` -- the traversal reached a component holding a credential or key, and the element itself does not.
 - Reachability walks carry the same derived values for every node they visit.
 
 A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.

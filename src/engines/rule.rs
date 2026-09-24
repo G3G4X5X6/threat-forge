@@ -139,6 +139,9 @@ pub fn builtin_rules() -> Vec<RuleDef> {
         include_str!("../../rules/api.object-authorization-missing.yaml"),
         include_str!("../../rules/api.function-authorization-missing.yaml"),
         include_str!("../../rules/api.cross-tenant-access.yaml"),
+        include_str!("../../rules/identity.credential-in-transit-unprotected.yaml"),
+        include_str!("../../rules/identity.privilege-escalation-unverified-authorization.yaml"),
+        include_str!("../../rules/identity.credential-reachability.yaml"),
         include_str!("../../rules/microservice.missing-mtls.yaml"),
         include_str!("../../rules/stride.tampering-mass-assignment.yaml"),
         include_str!("../../rules/stride.tampering-unauthenticated-integrity.yaml"),
@@ -177,20 +180,23 @@ pub fn pack_of(rule: &RuleDef) -> &str {
 }
 
 pub fn packs_for_profile(profile: Option<&str>) -> Option<&'static [&'static str]> {
+    // Every kit models data, so the identity rules (credentials, keys, privileges) load with
+    // every profile rather than being tied to one.
     match profile {
         None => None,
-        Some("sdl") => Some(&["core", "stride", "attack"]),
-        Some("web-api") => Some(&["core", "stride", "web", "api", "attack"]),
-        Some("cloud") => Some(&["core", "stride", "cloud", "container", "attack"]),
+        Some("sdl") => Some(&["core", "stride", "identity", "attack"]),
+        Some("web-api") => Some(&["core", "stride", "web", "api", "identity", "attack"]),
+        Some("cloud") => Some(&["core", "stride", "cloud", "container", "identity", "attack"]),
         Some("microservice") => Some(&[
             "core",
             "stride",
             "api",
             "container",
             "microservice",
+            "identity",
             "attack",
         ]),
-        Some(_) => Some(&["core", "stride", "attack"]),
+        Some(_) => Some(&["core", "stride", "identity", "attack"]),
     }
 }
 
@@ -324,11 +330,19 @@ fn element_context(
             .and_then(Value::as_bool)
             .unwrap_or(false)
     });
+    // A credential a component can reach is a route to acting as whoever owns it, which is a
+    // different question from reaching restricted data.
+    let reaches_credential = nodes.iter().any(|node| {
+        node.get("holds_credential")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    });
     if let Value::Object(map) = &mut view {
         map.insert(
             "reaches_restricted_data".into(),
             json!(reaches_restricted_data),
         );
+        map.insert("reaches_credential".into(), json!(reaches_credential));
         map.insert(
             "traversal".into(),
             json!({ "max_depth": max_depth, "nodes": nodes }),
@@ -1517,10 +1531,11 @@ boundaries: []
     #[test]
     fn rule_pack_version_lists_selected_packs() {
         let sdl = rule_pack_version_for_profile(Some("sdl"));
-        assert_eq!(sdl, "core@1.0.0+stride@1.0.0+attack@1.0.0");
+        assert_eq!(sdl, "core@1.0.0+stride@1.0.0+identity@1.0.0+attack@1.0.0");
         let web = rule_pack_version_for_profile(Some("web-api"));
         assert!(web.contains("web@1.0.0"));
         assert!(web.contains("api@1.0.0"));
+        assert!(web.contains("identity@1.0.0"));
         assert!(web.contains("attack@1.0.0"));
         assert!(!web.contains("cloud@"));
     }
