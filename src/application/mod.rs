@@ -418,28 +418,101 @@ pub struct CreateEvidence {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateAsset {
     pub name: String,
+    #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
     pub classification: Option<String>,
+    #[serde(default)]
+    pub asset_class: Option<String>,
+    #[serde(default)]
+    pub confidentiality: Option<String>,
+    #[serde(default)]
+    pub integrity: Option<String>,
+    #[serde(default)]
+    pub availability: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchAsset {
+    #[serde(default)]
     pub description: Option<String>,
+    #[serde(default)]
     pub classification: Option<String>,
+    #[serde(default)]
+    pub asset_class: Option<String>,
+    #[serde(default)]
+    pub confidentiality: Option<String>,
+    #[serde(default)]
+    pub integrity: Option<String>,
+    #[serde(default)]
+    pub availability: Option<String>,
+    #[serde(default)]
     pub element_ids: Option<Vec<String>>,
+}
+
+/// Validates an asset class and the three CIA levels a request carries.
+fn check_asset_fields(
+    asset_class: Option<&str>,
+    confidentiality: Option<&str>,
+    integrity: Option<&str>,
+    availability: Option<&str>,
+) -> AppResult<()> {
+    if let Some(class) = asset_class.filter(|value| !value.is_empty()) {
+        if !crate::domain::ASSET_CLASSES.contains(&class) {
+            return Err(AppError::Validation(format!(
+                "asset class must be one of {}",
+                crate::domain::ASSET_CLASSES.join(", ")
+            )));
+        }
+    }
+    for (label, level) in [
+        ("confidentiality", confidentiality),
+        ("integrity", integrity),
+        ("availability", availability),
+    ] {
+        if let Some(level) = level.filter(|value| !value.is_empty()) {
+            if !crate::domain::CIA_LEVELS.contains(&level) {
+                return Err(AppError::Validation(format!(
+                    "{label} must be low, medium, or high"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateDataObject {
     pub name: String,
+    #[serde(default)]
     pub classification: Option<String>,
+    #[serde(default)]
     pub sensitivity: Option<String>,
+    #[serde(default)]
+    pub asset_class: Option<String>,
+    #[serde(default)]
+    pub confidentiality: Option<String>,
+    #[serde(default)]
+    pub integrity: Option<String>,
+    #[serde(default)]
+    pub availability: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchDataObject {
+    #[serde(default)]
     pub classification: Option<String>,
+    #[serde(default)]
     pub sensitivity: Option<String>,
+    #[serde(default)]
+    pub asset_class: Option<String>,
+    #[serde(default)]
+    pub confidentiality: Option<String>,
+    #[serde(default)]
+    pub integrity: Option<String>,
+    #[serde(default)]
+    pub availability: Option<String>,
+    #[serde(default)]
     pub element_ids: Option<Vec<String>>,
 }
 
@@ -7386,9 +7459,15 @@ pub async fn create_asset(
     }
     let id = new_id();
     let ts = now();
+    check_asset_fields(
+        body.asset_class.as_deref(),
+        body.confidentiality.as_deref(),
+        body.integrity.as_deref(),
+        body.availability.as_deref(),
+    )?;
     sqlx::query(
-        "INSERT INTO assets (id, organization_id, model_id, name, description, classification, properties_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+        "INSERT INTO assets (id, organization_id, model_id, name, description, classification, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -7396,6 +7475,11 @@ pub async fn create_asset(
     .bind(name)
     .bind(&body.description)
     .bind(&body.classification)
+    .bind(&body.asset_class)
+    .bind(&body.confidentiality)
+    .bind(&body.integrity)
+    .bind(&body.availability)
+    .bind(&ts)
     .bind(&ts)
     .execute(pool)
     .await?;
@@ -7451,13 +7535,28 @@ pub async fn patch_asset(
 
     let description = body.description.or(current.description);
     let classification = body.classification.or(current.classification);
+    let asset_class = body.asset_class.or(current.asset_class);
+    let confidentiality = body.confidentiality.or(current.confidentiality);
+    let integrity = body.integrity.or(current.integrity);
+    let availability = body.availability.or(current.availability);
+    check_asset_fields(
+        asset_class.as_deref(),
+        confidentiality.as_deref(),
+        integrity.as_deref(),
+        availability.as_deref(),
+    )?;
     let properties_json = serde_json::to_string(&Value::Object(props))?;
     sqlx::query(
-        "UPDATE assets SET description=?, classification=?, properties_json=? WHERE id=? AND organization_id=?",
+        "UPDATE assets SET description=?, classification=?, asset_class=?, confidentiality=?, integrity=?, availability=?, properties_json=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(description)
     .bind(classification)
+    .bind(asset_class)
+    .bind(confidentiality)
+    .bind(integrity)
+    .bind(availability)
     .bind(properties_json)
+    .bind(now())
     .bind(id)
     .bind(&ctx.organization_id)
     .execute(pool)
@@ -7517,9 +7616,15 @@ pub async fn create_data_object(
     }
     let id = new_id();
     let ts = now();
+    check_asset_fields(
+        body.asset_class.as_deref(),
+        body.confidentiality.as_deref(),
+        body.integrity.as_deref(),
+        body.availability.as_deref(),
+    )?;
     sqlx::query(
-        "INSERT INTO data_objects (id, organization_id, model_id, name, classification, sensitivity, properties_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, '{}', ?)",
+        "INSERT INTO data_objects (id, organization_id, model_id, name, classification, sensitivity, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -7527,6 +7632,11 @@ pub async fn create_data_object(
     .bind(name)
     .bind(&body.classification)
     .bind(&body.sensitivity)
+    .bind(&body.asset_class)
+    .bind(&body.confidentiality)
+    .bind(&body.integrity)
+    .bind(&body.availability)
+    .bind(&ts)
     .bind(&ts)
     .execute(pool)
     .await?;
@@ -7583,13 +7693,28 @@ pub async fn patch_data_object(
 
     let classification = body.classification.or(current.classification);
     let sensitivity = body.sensitivity.or(current.sensitivity);
+    let asset_class = body.asset_class.or(current.asset_class);
+    let confidentiality = body.confidentiality.or(current.confidentiality);
+    let integrity = body.integrity.or(current.integrity);
+    let availability = body.availability.or(current.availability);
+    check_asset_fields(
+        asset_class.as_deref(),
+        confidentiality.as_deref(),
+        integrity.as_deref(),
+        availability.as_deref(),
+    )?;
     let properties_json = serde_json::to_string(&Value::Object(props))?;
     sqlx::query(
-        "UPDATE data_objects SET classification=?, sensitivity=?, properties_json=? WHERE id=? AND organization_id=?",
+        "UPDATE data_objects SET classification=?, sensitivity=?, asset_class=?, confidentiality=?, integrity=?, availability=?, properties_json=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(classification)
     .bind(sensitivity)
+    .bind(asset_class)
+    .bind(confidentiality)
+    .bind(integrity)
+    .bind(availability)
     .bind(properties_json)
+    .bind(now())
     .bind(id)
     .bind(&ctx.organization_id)
     .execute(pool)

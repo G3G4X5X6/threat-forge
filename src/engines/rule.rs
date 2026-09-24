@@ -355,6 +355,14 @@ fn traverse(model: &CanonicalModel, start_id: &str, max_depth: u8) -> Vec<Value>
                 &carried_records(model, &element.id),
             );
             let handles_restricted_data = data.iter().any(is_restricted_record);
+            let assets_view = view.get("assets").cloned().unwrap_or_else(|| json!([]));
+            let all_records: Vec<Value> = assets_view
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .chain(data.iter().cloned())
+                .collect();
             nodes.push(json!({
                 "id": element.id,
                 "name": element.name,
@@ -362,9 +370,12 @@ fn traverse(model: &CanonicalModel, start_id: &str, max_depth: u8) -> Vec<Value>
                 "depth": depth,
                 "direction": direction,
                 "data": data,
-                "assets": view.get("assets").cloned().unwrap_or_else(|| json!([])),
+                "assets": assets_view,
                 "boundaries": view.get("boundaries").cloned().unwrap_or_else(|| json!([])),
                 "handles_restricted_data": handles_restricted_data,
+                "holds_credential": has_asset_class(&all_records, "credential") || has_asset_class(&all_records, "key"),
+                "holds_privilege": has_asset_class(&all_records, "privilege"),
+                "asset_classes": asset_classes(&all_records),
             }));
         }
         if depth == max_depth {
@@ -437,7 +448,15 @@ fn element_view(model: &CanonicalModel, element: &crate::canonical::CanonicalEle
         .collect();
     let assets = linked_records(&model.assets, &element.id);
     let data = linked_records(&model.data, &element.id);
+    // A credential is not readable data and a privilege is not a credential; the rule context
+    // says which is present so a rule can ask for the one it means. The expression language has
+    // no array indexing, so these are derived booleans rather than raw lists.
+    let all_records: Vec<Value> = assets.iter().chain(data.iter()).cloned().collect();
     let handles_restricted_data = data.iter().any(is_restricted_record);
+    let holds_credential =
+        has_asset_class(&all_records, "credential") || has_asset_class(&all_records, "key");
+    let holds_privilege = has_asset_class(&all_records, "privilege");
+    let classes = asset_classes(&all_records);
     if let Value::Object(map) = &mut view {
         map.insert("boundaries".into(), json!(boundaries));
         map.insert("assets".into(), json!(assets));
@@ -446,6 +465,9 @@ fn element_view(model: &CanonicalModel, element: &crate::canonical::CanonicalEle
             "handles_restricted_data".into(),
             json!(handles_restricted_data),
         );
+        map.insert("holds_credential".into(), json!(holds_credential));
+        map.insert("holds_privilege".into(), json!(holds_privilege));
+        map.insert("asset_classes".into(), json!(classes));
     }
     view
 }
@@ -483,14 +505,56 @@ fn string_list(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A record the model treats as needing protection: an explicit restricted classification or
+/// sensitivity, a `high` CIA expectation, or a class that is a key rather than plain data.
+/// Credentials, keys and privileges count because losing one is not merely a disclosure -- it is
+/// a way to act as someone else, which `docs/03` calls out as its own asset class.
 fn is_restricted_record(item: &Value) -> bool {
     const LEVELS: &[&str] = &["confidential", "restricted", "secret", "high"];
-    ["sensitivity", "classification"].into_iter().any(|key| {
+    const SECRET_CLASSES: &[&str] = &["credential", "key", "privilege"];
+    if ["sensitivity", "classification"].into_iter().any(|key| {
         item.get(key).and_then(Value::as_str).is_some_and(|value| {
             let lower = value.trim().to_ascii_lowercase();
             LEVELS.contains(&lower.as_str())
         })
+    }) {
+        return true;
+    }
+    if ["confidentiality", "integrity", "availability"]
+        .into_iter()
+        .any(|key| {
+            item.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("high"))
+        })
+    {
+        return true;
+    }
+    item.get("asset_class")
+        .and_then(Value::as_str)
+        .is_some_and(|value| SECRET_CLASSES.contains(&value.trim().to_ascii_lowercase().as_str()))
+}
+
+/// True when any record on this element is of the given asset class.
+fn has_asset_class(records: &[Value], class: &str) -> bool {
+    records.iter().any(|item| {
+        item.get("asset_class")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.trim().eq_ignore_ascii_case(class))
     })
+}
+
+/// The asset classes on an element, sorted and de-duplicated for the rule context.
+fn asset_classes(records: &[Value]) -> Vec<String> {
+    let mut classes: Vec<String> = records
+        .iter()
+        .filter_map(|item| item.get("asset_class").and_then(Value::as_str))
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty())
+        .collect();
+    classes.sort();
+    classes.dedup();
+    classes
 }
 
 fn matches_element(rule: &RuleDef, element: &crate::canonical::CanonicalElement) -> bool {

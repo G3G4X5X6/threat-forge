@@ -1052,8 +1052,14 @@ pub struct Asset {
     pub name: String,
     pub description: Option<String>,
     pub classification: Option<String>,
+    /// `data`, `service`, `credential`, `privilege`, `key`, `infrastructure`, or `third_party`.
+    pub asset_class: Option<String>,
+    pub confidentiality: Option<String>,
+    pub integrity: Option<String>,
+    pub availability: Option<String>,
     pub properties_json: String,
     pub created_at: String,
+    pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -1064,8 +1070,38 @@ pub struct DataObject {
     pub name: String,
     pub classification: Option<String>,
     pub sensitivity: Option<String>,
+    pub asset_class: Option<String>,
+    pub confidentiality: Option<String>,
+    pub integrity: Option<String>,
+    pub availability: Option<String>,
     pub properties_json: String,
     pub created_at: String,
+    pub updated_at: Option<String>,
+}
+
+/// Asset classes the platform recognises, so a credential and a privilege can be modelled as
+/// what they are rather than folded into "data".
+pub const ASSET_CLASSES: [&str; 7] = [
+    "data",
+    "service",
+    "credential",
+    "privilege",
+    "key",
+    "infrastructure",
+    "third_party",
+];
+
+/// CIA levels, matching the values a data flow already accepts.
+pub const CIA_LEVELS: [&str; 3] = ["low", "medium", "high"];
+
+/// Classes whose loss is a key to privilege rather than merely a disclosure.
+pub fn is_secret_asset_class(class: Option<&str>) -> bool {
+    matches!(class, Some("credential" | "key" | "privilege"))
+}
+
+/// The class that says "a person or system may act as someone else".
+pub fn is_privilege_asset_class(class: Option<&str>) -> bool {
+    class == Some("privilege")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, ToSchema)]
