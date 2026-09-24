@@ -2774,7 +2774,7 @@ async fn technical_report_includes_control_owner_catalog_and_evidence() {
             "PATCH",
             &format!("/api/v1/controls/{control_id}"),
             Some(json!({
-                "status": "verified",
+                "status": "implemented",
                 "owner": "edge-team",
                 "notes": "Okta on the public login"
             })),
@@ -9872,6 +9872,197 @@ async fn release_gate_answers_with_blockers_and_stops_publish() {
 }
 
 #[tokio::test]
+async fn approval_needs_its_own_authority_and_is_recorded() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // A project member can write a model but not approve it, so approving is not something the
+    // drafter can do on their own.
+    let (_, invited) = app
+        .json(
+            "POST",
+            "/api/v1/users",
+            Some(json!({
+                "email": "member@example.com",
+                "password": "password123",
+                "display_name": "Member",
+                "role": "member"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert!(invited["id"].is_string());
+    let (_, login) = app
+        .json(
+            "POST",
+            "/api/v1/auth/login",
+            Some(json!({"email": "member@example.com", "password": "password123"})),
+            None,
+        )
+        .await;
+    let member_token = login["token"].as_str().unwrap().to_string();
+
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Approval Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Approval model"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    let (status, submitted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "in_review"})),
+            Some(&member_token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    let (status, refused) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "approved"})),
+            Some(&member_token),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a member must not approve: {refused}"
+    );
+
+    let (status, approved) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "approved"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "approved", "{approved}");
+    assert!(
+        approved["approved_by"].is_string(),
+        "the approver must be recorded: {approved}"
+    );
+    assert!(
+        approved["approved_at"].is_string(),
+        "the approval time must be recorded: {approved}"
+    );
+}
+
+#[tokio::test]
+async fn remodel_signals_report_what_changed_since_the_last_analysis() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Remodel Project"})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Remodel model", "profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+
+    // Before any analysis there is no baseline, so nothing is reported as drift.
+    let (status, fresh) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/remodel-signals"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{fresh}");
+    assert_eq!(fresh["signals"].as_array().unwrap().len(), 0, "{fresh}");
+
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (status, baseline) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/remodel-signals"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{baseline}");
+    assert_eq!(
+        baseline["signals"].as_array().unwrap().len(),
+        0,
+        "an unchanged model is not stale: {baseline}"
+    );
+
+    // A new credential is one of the changes the flow says require modelling again.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            Some(json!({"name": "Deploy key", "asset_class": "credential", "confidentiality": "high"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, drifted) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/remodel-signals"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{drifted}");
+    let kinds: Vec<&str> = drifted["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|signal| signal["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.contains(&"new_credential"), "{drifted}");
+}
+
+#[tokio::test]
 async fn revision_compare_includes_review_records() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
@@ -10109,7 +10300,9 @@ async fn controls_inbox_lists_unverified_implementations() {
     assert_eq!(status, StatusCode::OK, "{dash}");
     assert!(dash["open_controls"].as_i64().unwrap_or(0) >= 1, "{dash}");
 
-    let (status, _) = app
+    // `verified` claims a check happened, and the check is what requires evidence, so it cannot
+    // be recorded as a bare status change.
+    let (status, refused) = app
         .json(
             "PATCH",
             &format!("/api/v1/controls/{control_id}"),
@@ -10117,7 +10310,37 @@ async fn controls_inbox_lists_unverified_implementations() {
             Some(&token),
         )
         .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/evidence"),
+            Some(json!({
+                "kind": "note",
+                "title": "Control check",
+                "body": "reviewed the gateway configuration",
+                "related_type": "control",
+                "related_id": control_id
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, verified) = app
+        .json(
+            "POST",
+            &format!("/api/v1/controls/{control_id}/verify"),
+            Some(json!({
+                "result": "pass",
+                "method": "code_review",
+                "procedure": "Read the gateway config and the rate-limit rule"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "verified", "{verified}");
     let (status, inbox) = app
         .json("GET", "/api/v1/controls", None, Some(&token))
         .await;

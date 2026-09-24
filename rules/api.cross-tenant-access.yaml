@@ -1,0 +1,20 @@
+id: api.cross-tenant-access
+version: 1.0.0
+name: Multi-Tenant Interface Without Tenant Isolation
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.tenancy.multi_tenant == true
+    - expr: element.authorization.required == false
+threat:
+  library_id: cross-tenant-access
+  severity: critical
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} serves multiple tenants and records no authorization check, so one tenant's identifier may reach another tenant's record."
+recommendations:
+  - control_id: tenant-isolation
+tags: [api, authorization, tenancy]

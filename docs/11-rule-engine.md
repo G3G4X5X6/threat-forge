@@ -43,6 +43,15 @@ The asset and data inventory is part of the evaluation context, so a rule can as
 
 A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.
 
+## Business-logic inputs
+Endpoint authorization is not object-level authorization and neither is a privilege boundary, so each is recorded on its own and `docs/03` gives the three their own rules:
+
+- `authorization.object_level` -- the interface resolves the object from the authenticated subject instead of trusting a client-supplied id (`api.object-authorization-missing`, OWASP API1).
+- `authorization.function_level` -- the privileged function checks the caller's role or entitlement (`api.function-authorization-missing`, OWASP API5).
+- `tenancy.multi_tenant` -- the component serves more than one tenant, which is a boundary to model rather than a control (`api.cross-tenant-access`).
+
+All three default to "not recorded", so a blank field never produces a finding; the inspector exposes them on the interfaces that can carry them.
+
 `stride.disclosure-reachable-restricted-data` fires when an internet-exposed process, application, API, or microservice does not itself hold restricted data but can reach some within that depth. Accepting it records control `isolate-restricted-data`. It uses library `reachable-restricted-data` and does not invent an ATT&CK technique. A direct link on the exposed element remains `stride.disclosure-restricted-data` only.
 
 ## Execution

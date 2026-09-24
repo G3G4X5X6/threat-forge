@@ -688,6 +688,9 @@ impl CanonicalElement {
             "authentication": self.properties.get("authentication").cloned().unwrap_or(json!({})),
             "authorization": self.properties.get("authorization").cloned().unwrap_or(json!({"required": true})),
             "encryption": self.properties.get("encryption").cloned().unwrap_or(json!({})),
+            // Tenancy is a risk indicator like `internet_exposed`, so an unrecorded value means
+            // single-tenant rather than "assume the worst".
+            "tenancy": self.properties.get("tenancy").cloned().unwrap_or(json!({"multi_tenant": false})),
             "properties": self.properties,
         })
     }

@@ -1,0 +1,22 @@
+id: api.function-authorization-missing
+version: 1.0.0
+name: Missing Function-Level Authorization on Privileged Interface
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.authentication.required == true
+    - expr: element.authorization.required == true
+    - expr: element.authorization.function_level == false
+threat:
+  library_id: function-authorization-missing
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} authenticates callers and records endpoint authorization, but records no role or entitlement check on the privileged function."
+recommendations:
+  - control_id: function-level-authorization
+tags: [api, authorization, bfla]

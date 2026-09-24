@@ -1180,7 +1180,16 @@ export function ruleFlagsFor(type: string): RuleFlag[] {
     );
   }
   if (type === "api_endpoint" || type === "process" || type === "service" || type === "application") {
-    flags.push({ path: ["authorization", "required"], label: "Authorization required", fallback: true });
+    flags.push(
+      { path: ["authorization", "required"], label: "Authorization required", fallback: true },
+      // Endpoint-level authorization is not object-level authorization, and the two fail
+      // differently, so each is recorded on its own.
+      { path: ["authorization", "object_level"], label: "Object-level ownership check" },
+      { path: ["authorization", "function_level"], label: "Function-level (role) check" },
+      // A component that serves more than one tenant is the case `docs/03` calls out as its own
+      // reason to model again.
+      { path: ["tenancy", "multi_tenant"], label: "Serves multiple tenants" },
+    );
   }
   if (type === "microservice" || type === "service") {
     flags.push({ path: ["mtls"], label: "mTLS", fallback: true });

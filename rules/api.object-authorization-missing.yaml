@@ -1,0 +1,22 @@
+id: api.object-authorization-missing
+version: 1.0.0
+name: Missing Object-Level Authorization on Authenticated Interface
+scope:
+  primary: api_endpoint
+match:
+  element_types: [api_endpoint, process, service, microservice, application]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.authentication.required == true
+    - expr: element.authorization.required == true
+    - expr: element.authorization.object_level == false
+threat:
+  library_id: object-authorization-missing
+  severity: high
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} authenticates callers and records endpoint authorization, but records no ownership check on the object it acts on."
+recommendations:
+  - control_id: object-level-authorization
+tags: [api, authorization, bola]

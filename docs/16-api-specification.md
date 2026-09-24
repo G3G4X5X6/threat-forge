@@ -17,6 +17,9 @@ Every risk payload (the model's risk list, a created/overridden/treated risk) ca
 ## Release gate
 `GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
 
+## Approval and re-modelling
+`POST /threat-models/{id}/transition` to `approved` requires `model.approve` (not `model.write`) and writes `approved_by`/`approved_at`. `GET /threat-models/{id}/remodel-signals` (`model.read`) reports what changed since the revision the last successful analysis read, as an advisory list of `{kind, detail, subject_id}` with `analyzed_revision` and `current_revision`. Verification records how a control was checked: `POST /controls/{id}/verify` takes `method` (`code_review`, `unit_test`, `security_test`, `sast`, `dast`, `pen_test`, `manual`) and `procedure`, and `PATCH /controls/{id}` refuses `status=verified` because the check is what requires the evidence.
+
 ## SSE
 Examples:
 - `/api/v1/jobs/{id}/events`

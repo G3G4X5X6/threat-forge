@@ -273,6 +273,15 @@ STRIDE is the default method and is represented through the generic taxonomy/lib
 
 Method coverage is measured, not assumed: every builtin rule must fire on a positive fixture and stay silent on a negative one, and must reference a seeded threat library and control (`tests/rules.rs`). A rule whose OWASP item, CWE, or STRIDE category cannot be evidenced does not ship.
 
+## Business logic and abuse cases
+STRIDE alone reaches technical threats. Authorization that fails at the object or function level, and multi-tenant boundaries, are business-logic threats the flow calls out separately, so they have their own rules rather than being folded into `api.missing-authorization` (which only asks whether an authenticated interface records authorization at all):
+
+- `api.object-authorization-missing` (OWASP API1, CWE-639) — the endpoint records authorization but no ownership check, so a client-supplied object id is trusted.
+- `api.function-authorization-missing` (OWASP API5, CWE-285) — the endpoint records authorization but no role or entitlement check on the privileged function.
+- `api.cross-tenant-access` (OWASP API1, CWE-566) — the component serves multiple tenants and records no authorization at all.
+
+The inputs they read (`authorization.object_level`, `authorization.function_level`, `tenancy.multi_tenant`) are recorded per element in the inspector, and all three default to "not recorded", so a blank field never produces a finding.
+
 ## STRIDE
 - Spoofing
 - Tampering
@@ -309,7 +318,9 @@ An organization-scoped roster of users, managed with `GET`/`POST /teams`, `GET`/
 `team_members` is consequently just `(team_id, user_id)`. Adding a member requires `admin.*`, the member must already belong to the caller's organization (the `users` foreign key alone would accept any tenant, and the roster is readable back), re-adding is idempotent, and grant/revoke are audited as `team_member` events. `tests/v1.rs` re-checks a viewer's permissions after they join a team, so wiring team membership into authorization cannot happen without a deliberate change to this design.
 
 ## ThreatModel
-Lifecycle status plus kit `profile` (`sdl`, `web-api`, `cloud`, `microservice`). Export and revision snapshots include `architecture_locked`. Snapshot restore writes that flag back, including unlocking a model that was locked after the snapshot, and requires `model.lock` when the live model is locked or the captured flag differs. A file or older revision without the field leaves the stored lock alone. File import does not change the lock. Export and revision snapshots include lifecycle `status`. Snapshot restore writes that status back, including a jump the transition graph would reject, and records a `transition` audit. It does not fire the publish analysis trigger. A file or older revision without `status` leaves the stored lifecycle alone. File import does not change it. Export and revision snapshots include `profile`, and restore or import writes that kit back, including a null name when the model had no kit. A file or older revision without the field leaves the stored kit alone. `analysis_policy_json` stores `{on_save, on_publish, schedule_hours}`; `GET` serializes it as `analysis_policy`. `PUT /threat-models/{id}/analysis-policy` requires `analysis.run`. Default is all automatic triggers off. Export and revision snapshots include `analysis_policy`, and restore or import writes it back, including a scheduled run when `schedule_hours` is set. A file or older revision without the field leaves the stored policy alone. Analyze context includes `model.project.name` loaded from the owning project; the name is not a column on the threat model.
+Lifecycle status plus kit `profile` (`sdl`, `web-api`, `cloud`, `microservice`). `approved_by`/`approved_at` record who approved the model and when: the `in_review -> approved` transition requires `model.approve` rather than the `model.write` every member holds, so the drafter cannot approve their own model, and the decision is a recorded fact rather than something inferred from the audit log.
+
+`GET /threat-models/{id}/remodel-signals` (`model.read`) compares the workspace against the revision the last successful analysis read and reports what changed: a new internet-facing entry point, newly recorded sensitive data or a credential/key/privilege asset, a new third-party dependency, a change to an element's authentication or authorization input, or architecture changes generally. It is advisory -- nothing is blocked -- and it reports nothing when no analysis has run yet, because there is no baseline to drift from.Export and revision snapshots include `architecture_locked`. Snapshot restore writes that flag back, including unlocking a model that was locked after the snapshot, and requires `model.lock` when the live model is locked or the captured flag differs. A file or older revision without the field leaves the stored lock alone. File import does not change the lock. Export and revision snapshots include lifecycle `status`. Snapshot restore writes that status back, including a jump the transition graph would reject, and records a `transition` audit. It does not fire the publish analysis trigger. A file or older revision without `status` leaves the stored lifecycle alone. File import does not change it. Export and revision snapshots include `profile`, and restore or import writes that kit back, including a null name when the model had no kit. A file or older revision without the field leaves the stored kit alone. `analysis_policy_json` stores `{on_save, on_publish, schedule_hours}`; `GET` serializes it as `analysis_policy`. `PUT /threat-models/{id}/analysis-policy` requires `analysis.run`. Default is all automatic triggers off. Export and revision snapshots include `analysis_policy`, and restore or import writes it back, including a scheduled run when `schedule_hours` is set. A file or older revision without the field leaves the stored policy alone. Analyze context includes `model.project.name` loaded from the owning project; the name is not a column on the threat model.
 
 ## ArchitectureElement
 Core structured fields: id, model_id, type, subtype, name, description, position, dimensions, tags, properties_json, timestamps.
@@ -780,6 +791,15 @@ The asset and data inventory is part of the evaluation context, so a rule can as
 
 A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.
 
+## Business-logic inputs
+Endpoint authorization is not object-level authorization and neither is a privilege boundary, so each is recorded on its own and `docs/03` gives the three their own rules:
+
+- `authorization.object_level` -- the interface resolves the object from the authenticated subject instead of trusting a client-supplied id (`api.object-authorization-missing`, OWASP API1).
+- `authorization.function_level` -- the privileged function checks the caller's role or entitlement (`api.function-authorization-missing`, OWASP API5).
+- `tenancy.multi_tenant` -- the component serves more than one tenant, which is a boundary to model rather than a control (`api.cross-tenant-access`).
+
+All three default to "not recorded", so a blank field never produces a finding; the inspector exposes them on the interfaces that can carry them.
+
 `stride.disclosure-reachable-restricted-data` fires when an internet-exposed process, application, API, or microservice does not itself hold restricted data but can reach some within that depth. Accepting it records control `isolate-restricted-data`. It uses library `reachable-restricted-data` and does not invent an ATT&CK technique. A direct link on the exposed element remains `stride.disclosure-restricted-data` only.
 
 ## Execution
@@ -949,6 +969,9 @@ Every risk payload (the model's risk list, a created/overridden/treated risk) ca
 ## Release gate
 `GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
 
+## Approval and re-modelling
+`POST /threat-models/{id}/transition` to `approved` requires `model.approve` (not `model.write`) and writes `approved_by`/`approved_at`. `GET /threat-models/{id}/remodel-signals` (`model.read`) reports what changed since the revision the last successful analysis read, as an advisory list of `{kind, detail, subject_id}` with `analyzed_revision` and `current_revision`. Verification records how a control was checked: `POST /controls/{id}/verify` takes `method` (`code_review`, `unit_test`, `security_test`, `sast`, `dast`, `pen_test`, `manual`) and `procedure`, and `PATCH /controls/{id}` refuses `status=verified` because the check is what requires the evidence.
+
 ## SSE
 Examples:
 - `/api/v1/jobs/{id}/events`
@@ -1073,7 +1096,7 @@ The platform itself must have its own threat model and security test suite.
 
 ## RBAC
 Fixed built-in roles plus custom roles. Fine-grained permissions such as:
-project.read, project.write, model.read, model.write, model.lock, threat.review, risk.override, control.verify, requirement.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
+project.read, project.write, model.read, model.write, model.lock, model.approve, threat.review, risk.override, control.verify, requirement.verify, rule.publish, report.generate, analysis.run, audit.read, admin.*
 
 `rule.publish` gates `POST /rule-versions/{id}/publish` (draft → published). Draft rule versions are created with `POST /rule-versions` (admin). Published versions are treated as immutable.
 

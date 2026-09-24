@@ -46,6 +46,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         "model.read",
         "model.write",
         "model.lock",
+        "model.approve",
         "threat.review",
         "risk.override",
         "control.verify",
@@ -250,6 +251,19 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             None,
         ),
         ("CWE", "CWE-862", "Missing Authorization", None),
+        ("CWE", "CWE-285", "Improper Authorization", None),
+        (
+            "CWE",
+            "CWE-639",
+            "Authorization Bypass Through User-Controlled Key",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-566",
+            "Authorization Bypass Through User-Controlled SQL Primary Key",
+            None,
+        ),
         ("CWE", "CWE-918", "Server-Side Request Forgery (SSRF)", None),
         (
             "CWE",
@@ -557,6 +571,30 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-862"},{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
         (
+            "object-authorization-missing",
+            "Missing Object-Level Authorization",
+            "Endpoint authenticates the caller but does not record an ownership check on the object it acts on.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-639"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
+            "function-authorization-missing",
+            "Missing Function-Level Authorization",
+            "Privileged function is reachable by an authenticated caller without a recorded role or entitlement check.",
+            "high",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-285"},{"scheme":"OWASP","key":"API5:2023"}]"#,
+        ),
+        (
+            "cross-tenant-access",
+            "Cross-Tenant Access",
+            "Multi-tenant component does not record a tenant predicate, so one tenant's identifier may read another's record.",
+            "critical",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-566"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
             "insecure-cookies",
             "Insecure Cookies",
             "Internet-facing application does not record Secure cookie flags.",
@@ -774,6 +812,24 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             r#"[{"scheme":"CWE","key":"CWE-862"},{"scheme":"OWASP","key":"A01:2021"}]"#,
         ),
         (
+            "object-level-authorization",
+            "Check Object Ownership",
+            "Resolve every object id from the authenticated subject instead of trusting a client-supplied id.",
+            r#"[{"scheme":"CWE","key":"CWE-639"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
+            "function-level-authorization",
+            "Check Function Privilege",
+            "Gate privileged functions on the caller's role or entitlement, not only on being authenticated.",
+            r#"[{"scheme":"CWE","key":"CWE-285"},{"scheme":"OWASP","key":"API5:2023"}]"#,
+        ),
+        (
+            "tenant-isolation",
+            "Isolate Tenants",
+            "Scope every query to the caller's tenant so one tenant's identifier cannot reach another's record.",
+            r#"[{"scheme":"CWE","key":"CWE-566"},{"scheme":"OWASP","key":"API1:2023"}]"#,
+        ),
+        (
             "secure-cookies",
             "Secure Cookies",
             "Set the Secure flag (and related cookie controls) on internet-facing application cookies.",
@@ -940,6 +996,15 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             }
             "pin-image-digest" => {
                 "Record the workload spec showing the image referenced by digest."
+            }
+            "object-level-authorization" => {
+                "Record the authorization check that resolves the object from the authenticated subject, or a test where A's token is used against B's object id and the answer is 403."
+            }
+            "function-level-authorization" => {
+                "Record the role or entitlement check on the privileged function, or a test where a lower-privileged caller is denied."
+            }
+            "tenant-isolation" => {
+                "Record the tenant predicate applied to every query, or a test showing one tenant's identifier cannot read another tenant's record."
             }
             _ => "Record configuration or test evidence that the control is in place.",
         };

@@ -11,10 +11,11 @@ use crate::domain::{
     AnalysisPolicy, AnalysisResult, AnalysisRun, Architecture, ArchitectureElement, Asset,
     AuditEvent, AuthUser, BoundaryMembership, CandidateHit, ControlImplementation,
     ControlVerification, DataFlow, DataObject, Evidence, Finding, ModelComment, ModelReference,
-    Permission, Project, RemediationTask, Report, RequirementCoverage, RequirementCoverageRow,
-    RequirementCoverageSummary, Risk, RiskTreatment, RiskTreatmentCoverage, RiskView,
-    RuleException, SecurityRequirement, TenantCtx, Threat, ThreatCandidate, ThreatModel,
-    ThreatScenario, TreatmentCoverage, TreatmentCoverageSummary, TrustBoundary, ValidationIssue,
+    Permission, Project, RemediationTask, RemodelSignal, RemodelSignals, Report,
+    RequirementCoverage, RequirementCoverageRow, RequirementCoverageSummary, Risk, RiskTreatment,
+    RiskTreatmentCoverage, RiskView, RuleException, SecurityRequirement, TenantCtx, Threat,
+    ThreatCandidate, ThreatModel, ThreatScenario, TreatmentCoverage, TreatmentCoverageSummary,
+    TrustBoundary, ValidationIssue,
 };
 use crate::engines::{self, gate as gate_engine, report as report_engine, risk as risk_engine};
 use crate::error::{AppError, AppResult};
@@ -233,7 +234,15 @@ pub struct LinkControlThreat {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct VerifyControl {
     pub result: String,
+    #[serde(default)]
     pub notes: Option<String>,
+    /// How it was checked: `code_review`, `unit_test`, `security_test`, `sast`, `dast`,
+    /// `pen_test`, or `manual`. Recorded so a report can say how, not only that.
+    #[serde(default)]
+    pub method: Option<String>,
+    /// What the verifier actually did, e.g. the request pair and the expected status.
+    #[serde(default)]
+    pub procedure: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -3572,8 +3581,16 @@ pub async fn run_analysis_job(
         .execute(&state.pool)
         .await?;
     }
+    // Record the workspace revision this analysis read, so a later change can be reported as a
+    // reason to model again instead of silently making the model stale.
+    let analyzed_revision: Option<String> = sqlx::query_scalar(
+        "SELECT id FROM model_revisions WHERE model_id=? ORDER BY revision_number DESC LIMIT 1",
+    )
+    .bind(model_id)
+    .fetch_optional(&state.pool)
+    .await?;
     sqlx::query(
-        "UPDATE analysis_runs SET status='succeeded', summary_json=?, rule_pack_version=?, completed_at=? WHERE id=?",
+        "UPDATE analysis_runs SET status='succeeded', summary_json=?, rule_pack_version=?, revision_id=?, completed_at=? WHERE id=?",
     )
         .bind(
             json!({
@@ -3585,6 +3602,7 @@ pub async fn run_analysis_job(
             .to_string(),
         )
     .bind(&pack_version)
+    .bind(&analyzed_revision)
     .bind(now())
     .bind(run_id)
     .execute(&state.pool)
@@ -5731,6 +5749,262 @@ pub async fn requirement_coverage(
     })
 }
 
+/// Why the model may need modelling again: the workspace has moved on since the last analysis.
+///
+/// The platform already re-runs the rules on a schedule or on a save, but nothing said *what*
+/// changed. This compares the revision the last successful analysis read against the current one
+/// and names the changes the modelling flow cares about, so a team can decide to re-model rather
+/// than discover the drift later. It is advisory: nothing is blocked.
+pub async fn remodel_signals(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<RemodelSignals> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    let current: Option<(String, String)> = sqlx::query_as(
+        "SELECT id, snapshot_json FROM model_revisions WHERE model_id=? ORDER BY revision_number DESC LIMIT 1",
+    )
+    .bind(model_id)
+    .fetch_optional(pool)
+    .await?;
+    let analyzed_id: Option<String> = sqlx::query_scalar(
+        "SELECT revision_id FROM analysis_runs
+         WHERE model_id=? AND organization_id=? AND status='succeeded' AND revision_id IS NOT NULL
+         ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some((current_id, current_json)) = current else {
+        return Ok(RemodelSignals {
+            analyzed_revision: analyzed_id,
+            current_revision: None,
+            signals: Vec::new(),
+        });
+    };
+    let analyzed_json: Option<String> = match analyzed_id.as_deref() {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT snapshot_json FROM model_revisions WHERE id=? AND model_id=?",
+            )
+            .bind(id)
+            .bind(model_id)
+            .fetch_optional(pool)
+            .await?
+        }
+        None => None,
+    };
+    let Some(analyzed_json) = analyzed_json else {
+        // Nothing has been analysed yet, so there is no baseline to drift from.
+        return Ok(RemodelSignals {
+            analyzed_revision: None,
+            current_revision: Some(current_id),
+            signals: Vec::new(),
+        });
+    };
+    let before = CanonicalModel::from_json(&analyzed_json).map_err(|err| {
+        AppError::Internal(format!("stored revision is not a canonical model: {err}"))
+    })?;
+    let after = CanonicalModel::from_json(&current_json).map_err(|err| {
+        AppError::Internal(format!("stored revision is not a canonical model: {err}"))
+    })?;
+    // Inventory is not part of an architecture save, so a revision snapshot cannot be the
+    // baseline for it. The live rows are compared against the ones the analysis actually read.
+    let live_assets: Vec<Value> = sqlx::query_as::<_, Asset>(
+        "SELECT * FROM assets WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|asset| {
+        json!({
+            "id": asset.id,
+            "name": asset.name,
+            "classification": asset.classification,
+            "asset_class": asset.asset_class,
+            "confidentiality": asset.confidentiality,
+            "integrity": asset.integrity,
+            "availability": asset.availability,
+        })
+    })
+    .collect();
+    let live_data: Vec<Value> = sqlx::query_as::<_, DataObject>(
+        "SELECT * FROM data_objects WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|row| {
+        json!({
+            "id": row.id,
+            "name": row.name,
+            "classification": row.classification,
+            "sensitivity": row.sensitivity,
+            "asset_class": row.asset_class,
+            "confidentiality": row.confidentiality,
+            "integrity": row.integrity,
+            "availability": row.availability,
+        })
+    })
+    .collect();
+    let mut signals = Vec::new();
+
+    let before_elements: std::collections::HashSet<&str> =
+        before.elements.iter().map(|el| el.id.as_str()).collect();
+    for element in after
+        .elements
+        .iter()
+        .filter(|element| !before_elements.contains(element.id.as_str()))
+    {
+        if element
+            .properties
+            .get("internet_exposed")
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            signals.push(RemodelSignal {
+                kind: "new_internet_entry".into(),
+                detail: format!("`{}` is a new internet-facing component", element.name),
+                subject_id: element.id.clone(),
+            });
+        }
+    }
+
+    // Authentication or authorization recorded differently is the change `docs/03` calls out as
+    // a reason to model again, so a flip in either direction is a signal.
+    let before_props: std::collections::HashMap<&str, &Value> = before
+        .elements
+        .iter()
+        .map(|element| (element.id.as_str(), &element.properties))
+        .collect();
+    for element in &after.elements {
+        let Some(previous) = before_props.get(element.id.as_str()) else {
+            continue;
+        };
+        for key in ["authentication", "authorization"] {
+            if previous.get(key) != element.properties.get(key) {
+                signals.push(RemodelSignal {
+                    kind: "auth_change".into(),
+                    detail: format!("`{}` changed its {} input", element.name, key),
+                    subject_id: element.id.clone(),
+                });
+            }
+        }
+    }
+
+    let record_ids = |items: &[Value]| -> std::collections::HashSet<String> {
+        items
+            .iter()
+            .filter_map(|item| item.get("id").and_then(Value::as_str))
+            .map(str::to_string)
+            .collect()
+    };
+    let before_data = record_ids(&before.data);
+    for record in &live_data {
+        let Some(id) = record.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if before_data.contains(id) {
+            continue;
+        }
+        let name = record
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_string();
+        if is_sensitive_record(record) {
+            signals.push(RemodelSignal {
+                kind: "new_sensitive_data".into(),
+                detail: format!("`{name}` is newly recorded at sensitivity or high CIA"),
+                subject_id: id.to_string(),
+            });
+        }
+    }
+    let before_assets = record_ids(&before.assets);
+    for record in &live_assets {
+        let Some(id) = record.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if before_assets.contains(id) {
+            continue;
+        }
+        let name = record
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_string();
+        let class = record.get("asset_class").and_then(Value::as_str);
+        match class {
+            Some("credential" | "key" | "privilege") => signals.push(RemodelSignal {
+                kind: "new_credential".into(),
+                detail: format!("`{name}` is a new {} asset", class.unwrap_or("credential")),
+                subject_id: id.to_string(),
+            }),
+            Some("third_party") => signals.push(RemodelSignal {
+                kind: "new_third_party".into(),
+                detail: format!("`{name}` is a new third-party dependency"),
+                subject_id: id.to_string(),
+            }),
+            _ => {
+                if is_sensitive_record(record) {
+                    signals.push(RemodelSignal {
+                        kind: "new_sensitive_data".into(),
+                        detail: format!("`{name}` is newly recorded at sensitivity or high CIA"),
+                        subject_id: id.to_string(),
+                    });
+                }
+            }
+        }
+    }
+
+    let arch = before.diff_architecture(&after);
+    let changed = arch.elements.added.len()
+        + arch.elements.removed.len()
+        + arch.elements.changed.len()
+        + arch.flows.added.len()
+        + arch.flows.removed.len()
+        + arch.flows.changed.len()
+        + arch.boundaries.added.len()
+        + arch.boundaries.removed.len()
+        + arch.boundaries.changed.len();
+    if changed > 0 && signals.is_empty() {
+        signals.push(RemodelSignal {
+            kind: "architecture_changed".into(),
+            detail: format!("{changed} architecture change(s) since the last analysis"),
+            subject_id: model_id.to_string(),
+        });
+    }
+
+    Ok(RemodelSignals {
+        analyzed_revision: analyzed_id,
+        current_revision: Some(current_id),
+        signals,
+    })
+}
+
+/// A record whose stored classification, sensitivity, or CIA expectation needs protecting.
+fn is_sensitive_record(record: &Value) -> bool {
+    const LEVELS: &[&str] = &["confidential", "restricted", "secret", "high", "critical"];
+    ["sensitivity", "classification"].into_iter().any(|key| {
+        record
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| LEVELS.contains(&value.trim().to_ascii_lowercase().as_str()))
+    }) || ["confidentiality", "integrity", "availability"]
+        .into_iter()
+        .any(|key| {
+            record
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("high"))
+        })
+}
+
 pub async fn create_risk(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -6224,15 +6498,31 @@ pub async fn verify_control(
             }
         }
     }
+    let method = body
+        .method
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(method) = method.as_deref() {
+        if !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method) {
+            return Err(AppError::Validation(format!(
+                "verification method must be one of {}",
+                crate::domain::REQUIREMENT_VERIFICATION_METHODS.join(", ")
+            )));
+        }
+    }
+    let procedure = nonempty(body.procedure.as_deref())
+        .or_else(|| nonempty(body.notes.as_deref()))
+        .or_else(|| method.clone());
     let ts = now();
     sqlx::query(
-        "INSERT INTO verifications (id, organization_id, implementation_id, result, notes, actor_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO verifications (id, organization_id, implementation_id, result, procedure, notes, actor_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(id)
     .bind(&result)
+    .bind(&procedure)
     .bind(&body.notes)
     .bind(&ctx.user_id)
     .bind(&ts)
@@ -6253,7 +6543,7 @@ pub async fn verify_control(
         Some(id),
         "verify",
         None,
-        json!({"result": result, "notes": body.notes}),
+        json!({"result": result, "method": method, "notes": body.notes}),
     )
     .await?;
     get_control(pool, ctx, id).await
@@ -6303,6 +6593,14 @@ pub async fn patch_control(
                 return Err(AppError::Validation(
                     "control status must be not_implemented, partially_implemented, implemented, verified, not_applicable, or failed"
                         .into(),
+                ));
+            }
+            // `verified` claims a control was checked, and the check is what requires the
+            // evidence. Recording it as a status would step around that gate, so it has to go
+            // through the verification endpoint.
+            if next == "verified" {
+                return Err(AppError::Validation(
+                    "record a verification result instead of setting status=verified".into(),
                 ));
             }
             next

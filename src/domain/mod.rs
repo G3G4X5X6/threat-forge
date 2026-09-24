@@ -119,6 +119,10 @@ pub struct ThreatModel {
         deserialize_with = "deserialize_analysis_policy"
     )]
     pub analysis_policy_json: String,
+    /// Who approved the model, and when. Recorded on the `in_review -> approved` transition so
+    /// the decision has an owner instead of only a status string.
+    pub approved_by: Option<String>,
+    pub approved_at: Option<String>,
     pub created_by: String,
     pub created_at: String,
     pub updated_at: String,
@@ -419,6 +423,25 @@ impl RiskView {
     pub fn new(risk: Risk, level: String) -> Self {
         Self { risk, level }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RemodelSignal {
+    /// Stable kind: `new_internet_entry`, `new_sensitive_data`, `new_credential`,
+    /// `new_third_party`, `auth_change`, `architecture_changed`.
+    pub kind: String,
+    pub detail: String,
+    /// The record the signal points at, so an interface can offer to open it.
+    pub subject_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RemodelSignals {
+    /// The revision the last successful analysis read, when one is recorded.
+    pub analyzed_revision: Option<String>,
+    /// The current workspace revision, when the model has one.
+    pub current_revision: Option<String>,
+    pub signals: Vec<RemodelSignal>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
@@ -993,6 +1016,9 @@ pub enum Permission {
     ModelRead,
     ModelWrite,
     ModelLock,
+    /// Approves a model. Separate from `model.write` so the person who drafted a model is not
+    /// automatically the person who approves it.
+    ModelApprove,
     ThreatReview,
     RiskOverride,
     ControlVerify,
@@ -1012,6 +1038,7 @@ impl Permission {
             Self::ModelRead => "model.read",
             Self::ModelWrite => "model.write",
             Self::ModelLock => "model.lock",
+            Self::ModelApprove => "model.approve",
             Self::ThreatReview => "threat.review",
             Self::RiskOverride => "risk.override",
             Self::ControlVerify => "control.verify",
@@ -1031,6 +1058,7 @@ impl Permission {
             ("model.read", "Read threat models"),
             ("model.write", "Create and update threat models"),
             ("model.lock", "Lock architecture"),
+            ("model.approve", "Approve a threat model"),
             ("threat.review", "Review threat candidates"),
             ("risk.override", "Override calculated risk"),
             ("control.verify", "Verify control implementations"),

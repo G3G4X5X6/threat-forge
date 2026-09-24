@@ -16,10 +16,13 @@ use threat_forge::engines::rule::{
 
 /// Rule ids that stored candidates, exceptions and fingerprints already depend on.
 const EXPECTED_RULE_IDS: &[&str] = &[
+    "api.cross-tenant-access",
     "api.deprecated-version-exposed",
     "api.excessive-data-exposure",
+    "api.function-authorization-missing",
     "api.missing-authentication",
     "api.missing-authorization",
+    "api.object-authorization-missing",
     "api.ssrf-user-url-fetch",
     "api.unrestricted-resource-consumption",
     "api.unsafe-third-party-consumption",
@@ -99,6 +102,24 @@ fn cases() -> Vec<Case> {
             positive: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}, authorization: {required: false}}")]),
             // Authorization defaults to required, so leaving it unset must not fire.
             negative: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}}")]),
+        },
+        // --- Business logic: object-level, function-level and tenant authorization --------
+        Case {
+            rule: "api.object-authorization-missing",
+            positive: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}, authorization: {required: true, object_level: false}}")]),
+            // An endpoint that records the ownership check is the control, not the finding.
+            negative: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}, authorization: {required: true, object_level: true}}")]),
+        },
+        Case {
+            rule: "api.function-authorization-missing",
+            positive: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}, authorization: {required: true, function_level: false}}")]),
+            negative: elements_only(&[a("api", "api_endpoint", "{internet_exposed: true, authentication: {required: true}, authorization: {required: true, function_level: true}}")]),
+        },
+        Case {
+            rule: "api.cross-tenant-access",
+            positive: elements_only(&[a("api", "api_endpoint", "{tenancy: {multi_tenant: true}, authorization: {required: false}}")]),
+            // A tenant that records authorization is not the exposure; the flag alone is not one either.
+            negative: elements_only(&[a("api", "api_endpoint", "{tenancy: {multi_tenant: true}, authorization: {required: true}}")]),
         },
         // --- OWASP API Security Top 10 (2023) --------------------------------------------
         Case {

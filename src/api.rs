@@ -100,6 +100,7 @@ const SESSION_COOKIE: &str = "tf_session";
         create_threat,
         treatment_coverage,
         release_gate,
+        remodel_signals,
         list_security_requirements,
         create_security_requirement,
         patch_security_requirement,
@@ -310,6 +311,7 @@ pub fn router(state: AppState) -> Router {
             get(treatment_coverage),
         )
         .route("/threat-models/{id}/release-gate", get(release_gate))
+        .route("/threat-models/{id}/remodel-signals", get(remodel_signals))
         .route(
             "/threat-models/{id}/security-requirements",
             get(list_security_requirements).post(create_security_requirement),
@@ -1212,6 +1214,18 @@ async fn release_gate(
     }
     Ok(Json(serde_json::to_value(
         application::release_gate(&state.pool, &ctx, &id, Some(policy)).await?,
+    )?))
+}
+
+/// Why the model may need modelling again: architecture changes since the last analysis.
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/remodel-signals")]
+async fn remodel_signals(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::remodel_signals(&state.pool, &ctx, &id).await?,
     )?))
 }
 

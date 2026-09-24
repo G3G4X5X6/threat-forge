@@ -5,6 +5,15 @@ STRIDE is the default method and is represented through the generic taxonomy/lib
 
 Method coverage is measured, not assumed: every builtin rule must fire on a positive fixture and stay silent on a negative one, and must reference a seeded threat library and control (`tests/rules.rs`). A rule whose OWASP item, CWE, or STRIDE category cannot be evidenced does not ship.
 
+## Business logic and abuse cases
+STRIDE alone reaches technical threats. Authorization that fails at the object or function level, and multi-tenant boundaries, are business-logic threats the flow calls out separately, so they have their own rules rather than being folded into `api.missing-authorization` (which only asks whether an authenticated interface records authorization at all):
+
+- `api.object-authorization-missing` (OWASP API1, CWE-639) — the endpoint records authorization but no ownership check, so a client-supplied object id is trusted.
+- `api.function-authorization-missing` (OWASP API5, CWE-285) — the endpoint records authorization but no role or entitlement check on the privileged function.
+- `api.cross-tenant-access` (OWASP API1, CWE-566) — the component serves multiple tenants and records no authorization at all.
+
+The inputs they read (`authorization.object_level`, `authorization.function_level`, `tenancy.multi_tenant`) are recorded per element in the inspector, and all three default to "not recorded", so a blank field never produces a finding.
+
 ## STRIDE
 - Spoofing
 - Tampering

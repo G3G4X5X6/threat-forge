@@ -890,6 +890,11 @@ pub async fn transition_model(
             current.status
         )));
     }
+    // Approving is a decision about someone else's model, so it needs its own authority rather
+    // than the write permission every member already holds.
+    if next == "approved" {
+        let _ = get_model_for(pool, ctx, model_id, Permission::ModelApprove).await?;
+    }
     if next == "published" {
         let canonical = super::canonical_for_model(pool, ctx, model_id).await?;
         let issues = crate::engines::validate(&canonical);
@@ -928,13 +933,30 @@ pub async fn transition_model(
             )));
         }
     }
-    sqlx::query("UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?")
+    let ts = now();
+    if next == "approved" {
+        sqlx::query(
+            "UPDATE threat_models SET status=?, approved_by=?, approved_at=?, updated_at=? WHERE id=? AND organization_id=?",
+        )
         .bind(next)
-        .bind(now())
+        .bind(&ctx.user_id)
+        .bind(&ts)
+        .bind(&ts)
         .bind(model_id)
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
+    } else {
+        sqlx::query(
+            "UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?",
+        )
+        .bind(next)
+        .bind(&ts)
+        .bind(model_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    }
     audit(
         pool,
         Some(&ctx.organization_id),
@@ -943,7 +965,11 @@ pub async fn transition_model(
         Some(model_id),
         "transition",
         None,
-        json!({"from": current.status, "to": next}),
+        json!({
+            "from": current.status,
+            "to": next,
+            "approver": if next == "approved" { Some(ctx.user_id.clone()) } else { None }
+        }),
     )
     .await?;
     get_model(pool, ctx, model_id).await
