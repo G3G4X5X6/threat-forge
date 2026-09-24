@@ -8204,6 +8204,7 @@ pub async fn generate_report(
     let remediations = v1::list_remediation(&state.pool, ctx, model_id).await?;
     let candidates = list_candidates(&state.pool, ctx, model_id).await?;
     let scenarios = list_scenarios_for_model(&state.pool, ctx, model_id).await?;
+    let requirements = list_security_requirements(&state.pool, ctx, model_id).await?;
     let analysis = list_analysis_runs(&state.pool, ctx, model_id)
         .await?
         .into_iter()
@@ -8275,6 +8276,7 @@ pub async fn generate_report(
             &exceptions,
             &references,
             &comments,
+            &requirements,
         )?,
         other => {
             return Err(AppError::Validation(format!(
@@ -10382,6 +10384,7 @@ struct FileReportRows {
     exceptions: Vec<report_engine::ReportException>,
     references: Vec<report_engine::ReportReference>,
     comments: Vec<report_engine::ReportComment>,
+    requirements: Vec<SecurityRequirement>,
 }
 
 fn json_text(value: impl Serialize) -> String {
@@ -10606,6 +10609,34 @@ impl FileReportRows {
                     related_type: row.related_type.clone(),
                 })
                 .collect(),
+            // A file carries what the export wrote: the statement, the status, and how it was
+            // verified. The links travel as ids and stay out of the report line.
+            requirements: security
+                .and_then(|block| block.requirements.as_deref())
+                .unwrap_or(&[])
+                .iter()
+                .map(|row| SecurityRequirement {
+                    id: row.id.clone(),
+                    organization_id: empty.clone(),
+                    model_id: model_id.clone(),
+                    code: row.code.clone(),
+                    title: row.title.clone(),
+                    statement: row.statement.clone(),
+                    rationale: row.rationale.clone(),
+                    status: row.status.clone(),
+                    priority: row.priority.clone(),
+                    threat_id: row.threat_id.clone(),
+                    control_implementation_id: row.control_implementation_id.clone(),
+                    element_ids_json: json_text(&row.element_ids),
+                    verification_method: row.verification_method.clone(),
+                    verification_procedure: row.verification_procedure.clone(),
+                    verified_by: None,
+                    verified_at: None,
+                    created_by: empty.clone(),
+                    created_at: empty.clone(),
+                    updated_at: empty.clone(),
+                })
+                .collect(),
         }
     }
 }
@@ -10699,6 +10730,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &rows.exceptions,
             &rows.references,
             &rows.comments,
+            &rows.requirements,
         ),
         other => Err(AppError::Validation(format!(
             "unsupported report kind: {other}"

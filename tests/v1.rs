@@ -9670,6 +9670,21 @@ async fn security_requirements_carry_the_threat_to_control_chain() {
         "{verified}"
     );
 
+    // The technical report carries the requirement with its citation and how it was verified.
+    let (status, technical) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{technical}");
+    let body = technical["body"].as_str().unwrap_or("");
+    assert!(body.contains("## Security Requirements"), "{body}");
+    assert!(body.contains("SR-001"), "{body}");
+    assert!(body.contains("security_test"), "{body}");
+
     // Coverage reports the chain, and the draft that just became verified is no longer the
     // unbacked case.
     let (status, coverage) = app

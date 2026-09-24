@@ -2,8 +2,8 @@ use minijinja::{context, Environment};
 
 use crate::canonical::CanonicalModel;
 use crate::domain::{
-    ControlImplementation, Evidence, Finding, RemediationTask, Risk, Threat, ThreatCandidate,
-    ThreatScenario,
+    ControlImplementation, Evidence, Finding, RemediationTask, Risk, SecurityRequirement, Threat,
+    ThreatCandidate, ThreatScenario,
 };
 use crate::error::{AppError, AppResult};
 
@@ -102,6 +102,7 @@ pub fn render_technical(
     exceptions: &[ReportException],
     references: &[ReportReference],
     comments: &[ReportComment],
+    requirements: &[SecurityRequirement],
 ) -> AppResult<String> {
     let remediation_rows = item_list(remediation_lines(remediations, findings), format);
     let template_name = "technical";
@@ -157,8 +158,39 @@ pub fn render_technical(
         exceptions => item_list(exception_lines(exceptions), format),
         references => item_list(reference_lines(references), format),
         comments => item_list(comment_lines(comments), format),
+        requirements => item_list(requirement_lines(requirements).into_iter(), format),
     })
     .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// One line per security requirement: the citation, the testable statement, and how it stands.
+fn requirement_lines(requirements: &[SecurityRequirement]) -> Vec<String> {
+    requirements
+        .iter()
+        .map(|requirement| {
+            let mut line = format!(
+                "{} [{}] {} — {}",
+                requirement.code, requirement.status, requirement.title, requirement.statement
+            );
+            if let Some(method) = requirement
+                .verification_method
+                .as_deref()
+                .map(str::trim)
+                .filter(|method| !method.is_empty())
+            {
+                line.push_str(&format!(" (verified by {method})"));
+            }
+            if let Some(procedure) = requirement
+                .verification_procedure
+                .as_deref()
+                .map(str::trim)
+                .filter(|procedure| !procedure.is_empty())
+            {
+                line.push_str(&format!(": {procedure}"));
+            }
+            line
+        })
+        .collect()
 }
 
 /// The gate's view of a report's risk rows when the caller did not hand one over. The level is
@@ -1078,6 +1110,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -1110,6 +1143,7 @@ boundaries:
             "stride@1.0.0",
             ReportFormat::Markdown,
             None,
+            &[],
             &[],
             &[],
             &[],
@@ -1182,6 +1216,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         let threats = body.split("## Candidates").next().unwrap_or(&body);
@@ -1245,6 +1280,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(body.contains("<!DOCTYPE html>"), "{body}");
@@ -1288,6 +1324,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(!body.contains("<svg"), "{body}");
@@ -1312,6 +1349,7 @@ boundaries:
             "n/a",
             ReportFormat::Markdown,
             None,
+            &[],
             &[],
             &[],
             &[],
@@ -1386,6 +1424,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(
@@ -1440,6 +1479,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(
@@ -1490,6 +1530,7 @@ boundaries:
             &[],
             &[],
             &[scenario],
+            &[],
             &[],
             &[],
             &[],
@@ -1553,6 +1594,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(
@@ -1584,6 +1626,7 @@ boundaries:
             &[],
             &[],
             &[],
+            &[],
         )
         .unwrap();
         assert!(
@@ -1604,6 +1647,7 @@ boundaries:
             "n/a",
             ReportFormat::Markdown,
             None,
+            &[],
             &[],
             &[],
             &[],

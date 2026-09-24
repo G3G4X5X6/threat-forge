@@ -53,6 +53,9 @@
 ## Controls and Verification
 {{controls}}
 
+## Security Requirements
+{{requirements}}
+
 ## Evidence
 {{evidence}}
 
