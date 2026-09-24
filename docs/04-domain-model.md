@@ -43,6 +43,13 @@ Fields: `code` (`SR-###`, unique per model), `title`, `statement`, `rationale`, 
 
 Accepting a threat candidate writes a draft requirement beside the control implementation the rule recommends, so the threat has something testable to answer. `GET /threat-models/{id}/requirements-coverage` derives the chain from the rows that exist -- the requirement's own links plus the control's verifications and evidence -- and marks a requirement `unsatisfied` when no control is linked or none of them has passed verification. The export and revision snapshots carry the collection under `security.requirements`, and restoring one writes it back with links to records that are in the file; an older snapshot without the collection leaves stored requirements alone.
 
+## Asset
+An inventory object on a model: `id`, `model_id`, `name`, `description`, `classification`, `asset_class`, `confidentiality`/`integrity`/`availability`, `properties_json` (including `element_ids`, the architecture the asset is linked to), `created_at`, `updated_at`.
+
+`asset_class` is one of `data`, `service`, `credential`, `privilege`, `key`, `infrastructure`, `third_party`, and the three CIA axes are `low`/`medium`/`high`; an unknown value is refused rather than stored. The classes exist because the modelling flow's asset-identification step distinguishes them: a credential is not merely readable data, it is a key, and a privilege is not a credential (`docs/03`). Data objects carry the same class and CIA columns alongside `classification` and `sensitivity`.
+
+Analyze exposes these to rules as derived scalars (`docs/11`): a `credential`, `key`, or `privilege` class or a `high` CIA expectation counts toward `handles_restricted_data`, and each element reports `holds_credential`, `holds_privilege`, and `asset_classes`.
+
 ## ThreatScenarioA Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk

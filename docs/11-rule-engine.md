@@ -32,6 +32,17 @@ Each rule scope may set `max_depth` (default 3, clamped to 1–3). Analyze walks
 
 Element rule inputs are booleans on `element` or the element's `properties`. A control that a well-built interface is expected to have (`csrf_protection`, `secure_cookies`, `mtls`, `authorization.required`, `request_size_limit`, `response_filtering`, `url_allowlist`, `response_validation`, `readonly_rootfs`) defaults to `true`, so its rule fires only when the modeler records the control as missing. A risk indicator (`internet_exposed`, `public`, `privileged`, `host_network`, `mass_assignment`, `audit_logging`, `rate_limiting`, `fetches_user_url`, `third_party_api`, `debug_errors`, `cors_wildcard`, `run_as_root`) defaults to `false`, so nothing is inferred from a blank field. Both directions follow the same principle: a rule never invents a conclusion the model did not record.
 
+## Inventory-derived inputs
+The asset and data inventory is part of the evaluation context, so a rule can ask what a component holds as well as how it is built. The expression language has no array indexing and no functions, so the platform derives scalars rather than exposing lists:
+
+- `element.handles_restricted_data` -- a linked (or flow-carried) record is classified `confidential`/`restricted`/`secret`/`high`, has a `high` CIA expectation, or is a `credential`, `key`, or `privilege`. Both data objects and assets feed this.
+- `element.holds_credential` -- the element holds an asset of class `credential` or `key`.
+- `element.holds_privilege` -- the element holds an asset of class `privilege`.
+- `element.asset_classes` -- the classes present, for a rule that only needs to know one exists.
+- Reachability walks carry the same derived values for every node they visit.
+
+A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.
+
 `stride.disclosure-reachable-restricted-data` fires when an internet-exposed process, application, API, or microservice does not itself hold restricted data but can reach some within that depth. Accepting it records control `isolate-restricted-data`. It uses library `reachable-restricted-data` and does not invent an ATT&CK technique. A direct link on the exposed element remains `stride.disclosure-restricted-data` only.
 
 ## Execution

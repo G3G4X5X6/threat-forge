@@ -4876,8 +4876,10 @@ function AssetsData({ modelId }: { modelId: string }) {
   }, [selectedId]);
   const [assetName, setAssetName] = useState("");
   const [assetClass, setAssetClass] = useState("confidential");
+  const [assetKind, setAssetKind] = useState("data");
   const [dataName, setDataName] = useState("");
   const [dataSensitivity, setDataSensitivity] = useState("high");
+  const [dataKind, setDataKind] = useState("data");
   const [linkByAsset, setLinkByAsset] = useState<Record<string, string>>({});
   const [linkByData, setLinkByData] = useState<Record<string, string>>({});
   const assets = useQuery({ queryKey: ["assets", modelId], queryFn: () => client.assets(modelId) });
@@ -4895,6 +4897,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       client.createAsset(modelId, {
         name: assetName.trim(),
         classification: assetClass.trim() || undefined,
+        asset_class: assetKind,
       }),
     onSuccess: () => {
       setAssetName("");
@@ -4908,7 +4911,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       client.createDataObject(modelId, {
         name: dataName.trim(),
         sensitivity: dataSensitivity.trim() || undefined,
-        classification: "business",
+        asset_class: dataKind,
       }),
     onSuccess: () => {
       setDataName("");
@@ -4942,6 +4945,19 @@ function AssetsData({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
+  // Class and CIA are edited on an existing row, not only at creation.
+  const patchAsset = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      client.patchAsset(id, body),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets", modelId] }),
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const patchData = useMutation({
+    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+      client.patchDataObject(id, body),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: ["data-objects", modelId] }),
+    onError: (err: Error) => toast(err.message, "error"),
+  });
   const linkData = useMutation({
     mutationFn: ({ id, elementIds }: { id: string; elementIds: string[] }) =>
       client.patchDataObject(id, { element_ids: elementIds }),
@@ -4969,6 +4985,19 @@ function AssetsData({ modelId }: { modelId: string }) {
             aria-label="Asset name"
           />
           <select
+            value={assetKind}
+            onChange={(e) => setAssetKind(e.target.value)}
+            aria-label="Asset class"
+          >
+            {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
+              (value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ),
+            )}
+          </select>
+          <select
             value={assetClass}
             onChange={(e) => setAssetClass(e.target.value)}
             aria-label="Asset classification"
@@ -4994,7 +5023,9 @@ function AssetsData({ modelId }: { modelId: string }) {
             <thead>
               <tr>
                 <th scope="col">Name</th>
+                <th scope="col">Class</th>
                 <th scope="col">Classification</th>
+                <th scope="col">CIA</th>
                 <th scope="col">Linked elements</th>
                 <th scope="col"></th>
               </tr>
@@ -5002,7 +5033,7 @@ function AssetsData({ modelId }: { modelId: string }) {
             <tbody>
               {(assets.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={4} className="empty-row">No assets yet. Record what you are protecting.</td>
+                  <td colSpan={6} className="empty-row">No assets yet. Record what you are protecting.</td>
                 </tr>
               )}
               {(assets.data ?? []).map((row) => {
@@ -5019,7 +5050,45 @@ function AssetsData({ modelId }: { modelId: string }) {
                     data-selected={selectedId === assetId ? "true" : undefined}
                   >
                     <td>{String(row.name)}</td>
+                    <td>
+                      <select
+                        aria-label={`Class of ${String(row.name)}`}
+                        value={String(row.asset_class ?? "")}
+                        onChange={(e) =>
+                          patchAsset.mutate({ id: assetId, body: { asset_class: e.target.value } })
+                        }
+                      >
+                        <option value="">unset</option>
+                        {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
+                          (value) => (
+                            <option key={value} value={value}>
+                              {value}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </td>
                     <td className="mono">{String(row.classification ?? "—")}</td>
+                    <td>
+                      <div className="row-sm">
+                        {(["confidentiality", "integrity", "availability"] as const).map((axis) => (
+                          <select
+                            key={axis}
+                            aria-label={`${axis} of ${String(row.name)}`}
+                            title={axis}
+                            value={String(row[axis] ?? "")}
+                            onChange={(e) =>
+                              patchAsset.mutate({ id: assetId, body: { [axis]: e.target.value } })
+                            }
+                          >
+                            <option value="">—</option>
+                            <option value="low">low</option>
+                            <option value="medium">medium</option>
+                            <option value="high">high</option>
+                          </select>
+                        ))}
+                      </div>
+                    </td>
                     <td>
                       <div className="stack-sm">
                         <span className="mono">{linkedNames || "—"}</span>
@@ -5104,6 +5173,19 @@ function AssetsData({ modelId }: { modelId: string }) {
             aria-label="Data object name"
           />
           <select
+            value={dataKind}
+            onChange={(e) => setDataKind(e.target.value)}
+            aria-label="Data object class"
+          >
+            {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
+              (value) => (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              ),
+            )}
+          </select>
+          <select
             value={dataSensitivity}
             onChange={(e) => setDataSensitivity(e.target.value)}
             aria-label="Data sensitivity"
@@ -5132,7 +5214,9 @@ function AssetsData({ modelId }: { modelId: string }) {
             <thead>
               <tr>
                 <th scope="col">Name</th>
+                <th scope="col">Class</th>
                 <th scope="col">Sensitivity</th>
+                <th scope="col">CIA</th>
                 <th scope="col">Linked elements</th>
                 <th scope="col"></th>
               </tr>
@@ -5140,7 +5224,7 @@ function AssetsData({ modelId }: { modelId: string }) {
             <tbody>
               {(dataObjects.data ?? []).length === 0 && (
                 <tr>
-                  <td colSpan={4} className="empty-row">No data objects yet. Name the data categories at risk.</td>
+                  <td colSpan={6} className="empty-row">No data objects yet. Name the data categories at risk.</td>
                 </tr>
               )}
               {(dataObjects.data ?? []).map((row) => {
@@ -5157,7 +5241,45 @@ function AssetsData({ modelId }: { modelId: string }) {
                     data-selected={selectedId === dataId ? "true" : undefined}
                   >
                     <td>{String(row.name)}</td>
+                    <td>
+                      <select
+                        aria-label={`Class of ${String(row.name)}`}
+                        value={String(row.asset_class ?? "")}
+                        onChange={(e) =>
+                          patchData.mutate({ id: dataId, body: { asset_class: e.target.value } })
+                        }
+                      >
+                        <option value="">unset</option>
+                        {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
+                          (value) => (
+                            <option key={value} value={value}>
+                              {value}
+                            </option>
+                          ),
+                        )}
+                      </select>
+                    </td>
                     <td className="mono">{String(row.sensitivity ?? "—")}</td>
+                    <td>
+                      <div className="row-sm">
+                        {(["confidentiality", "integrity", "availability"] as const).map((axis) => (
+                          <select
+                            key={axis}
+                            aria-label={`${axis} of ${String(row.name)}`}
+                            title={axis}
+                            value={String(row[axis] ?? "")}
+                            onChange={(e) =>
+                              patchData.mutate({ id: dataId, body: { [axis]: e.target.value } })
+                            }
+                          >
+                            <option value="">—</option>
+                            <option value="low">low</option>
+                            <option value="medium">medium</option>
+                            <option value="high">high</option>
+                          </select>
+                        ))}
+                      </div>
+                    </td>
                     <td>
                       <div className="stack-sm">
                         <span className="mono">{linkedNames || "—"}</span>

@@ -506,7 +506,18 @@ export const client = {
       body: JSON.stringify(body),
     }),
   deleteReference: (id: string) => api<void>(`/references/${id}`, { method: "DELETE" }),  assets: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/assets`),
-  createAsset: (modelId: string, body: { name: string; description?: string; classification?: string }) =>
+  createAsset: (
+    modelId: string,
+    body: {
+      name: string;
+      description?: string;
+      classification?: string;
+      asset_class?: string;
+      confidentiality?: string;
+      integrity?: string;
+      availability?: string;
+    },
+  ) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/assets`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -514,12 +525,28 @@ export const client = {
   deleteAsset: (id: string) => api<void>(`/assets/${id}`, { method: "DELETE" }),
   patchAsset: (
     id: string,
-    body: { description?: string; classification?: string; element_ids?: string[] },
+    body: {
+      description?: string;
+      classification?: string;
+      asset_class?: string;
+      confidentiality?: string;
+      integrity?: string;
+      availability?: string;
+      element_ids?: string[];
+    },
   ) => api<Record<string, unknown>>(`/assets/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   dataObjects: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/data-objects`),
   createDataObject: (
     modelId: string,
-    body: { name: string; classification?: string; sensitivity?: string },
+    body: {
+      name: string;
+      classification?: string;
+      sensitivity?: string;
+      asset_class?: string;
+      confidentiality?: string;
+      integrity?: string;
+      availability?: string;
+    },
   ) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/data-objects`, {
       method: "POST",
@@ -528,7 +555,15 @@ export const client = {
   deleteDataObject: (id: string) => api<void>(`/data-objects/${id}`, { method: "DELETE" }),
   patchDataObject: (
     id: string,
-    body: { classification?: string; sensitivity?: string; element_ids?: string[] },
+    body: {
+      classification?: string;
+      sensitivity?: string;
+      asset_class?: string;
+      confidentiality?: string;
+      integrity?: string;
+      availability?: string;
+      element_ids?: string[];
+    },
   ) =>
     api<Record<string, unknown>>(`/data-objects/${id}`, {
       method: "PATCH",

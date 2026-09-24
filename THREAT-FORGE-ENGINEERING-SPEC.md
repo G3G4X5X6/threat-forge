@@ -341,6 +341,13 @@ Fields: `code` (`SR-###`, unique per model), `title`, `statement`, `rationale`, 
 
 Accepting a threat candidate writes a draft requirement beside the control implementation the rule recommends, so the threat has something testable to answer. `GET /threat-models/{id}/requirements-coverage` derives the chain from the rows that exist -- the requirement's own links plus the control's verifications and evidence -- and marks a requirement `unsatisfied` when no control is linked or none of them has passed verification. The export and revision snapshots carry the collection under `security.requirements`, and restoring one writes it back with links to records that are in the file; an older snapshot without the collection leaves stored requirements alone.
 
+## Asset
+An inventory object on a model: `id`, `model_id`, `name`, `description`, `classification`, `asset_class`, `confidentiality`/`integrity`/`availability`, `properties_json` (including `element_ids`, the architecture the asset is linked to), `created_at`, `updated_at`.
+
+`asset_class` is one of `data`, `service`, `credential`, `privilege`, `key`, `infrastructure`, `third_party`, and the three CIA axes are `low`/`medium`/`high`; an unknown value is refused rather than stored. The classes exist because the modelling flow's asset-identification step distinguishes them: a credential is not merely readable data, it is a key, and a privilege is not a credential (`docs/03`). Data objects carry the same class and CIA columns alongside `classification` and `sensitivity`.
+
+Analyze exposes these to rules as derived scalars (`docs/11`): a `credential`, `key`, or `privilege` class or a `high` CIA expectation counts toward `handles_restricted_data`, and each element reports `holds_credential`, `holds_privilege`, and `asset_classes`.
+
 ## ThreatScenarioA Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk
@@ -761,6 +768,17 @@ Controlled context includes element, source, target, incoming/outgoing flows, bo
 Each rule scope may set `max_depth` (default 3, clamped to 1–3). Analyze walks directed flows upstream and downstream from the matched element, stops at that depth, and does not follow cycles. The element context records `traversal.nodes` (`id`, `name`, `type`, `depth`, `direction`, linked data/assets/boundaries) and `reaches_restricted_data` when any reached node, other than the element itself, is linked to confidential, restricted, secret, or high data, or sits on a flow whose `data_ids` reference such a record. The element's own `handles_restricted_data` flag stays limited to inventory linked directly to that element, so a flow-carried record does not pretend the element stores it. Expressions only read that recorded context. There is no arbitrary database access and no free-form graph query language.
 
 Element rule inputs are booleans on `element` or the element's `properties`. A control that a well-built interface is expected to have (`csrf_protection`, `secure_cookies`, `mtls`, `authorization.required`, `request_size_limit`, `response_filtering`, `url_allowlist`, `response_validation`, `readonly_rootfs`) defaults to `true`, so its rule fires only when the modeler records the control as missing. A risk indicator (`internet_exposed`, `public`, `privileged`, `host_network`, `mass_assignment`, `audit_logging`, `rate_limiting`, `fetches_user_url`, `third_party_api`, `debug_errors`, `cors_wildcard`, `run_as_root`) defaults to `false`, so nothing is inferred from a blank field. Both directions follow the same principle: a rule never invents a conclusion the model did not record.
+
+## Inventory-derived inputs
+The asset and data inventory is part of the evaluation context, so a rule can ask what a component holds as well as how it is built. The expression language has no array indexing and no functions, so the platform derives scalars rather than exposing lists:
+
+- `element.handles_restricted_data` -- a linked (or flow-carried) record is classified `confidential`/`restricted`/`secret`/`high`, has a `high` CIA expectation, or is a `credential`, `key`, or `privilege`. Both data objects and assets feed this.
+- `element.holds_credential` -- the element holds an asset of class `credential` or `key`.
+- `element.holds_privilege` -- the element holds an asset of class `privilege`.
+- `element.asset_classes` -- the classes present, for a rule that only needs to know one exists.
+- Reachability walks carry the same derived values for every node they visit.
+
+A credential is not merely readable data and a privilege is not a credential (`docs/03` names them separately), which is why the classes exist instead of folding everything into `classification`.
 
 `stride.disclosure-reachable-restricted-data` fires when an internet-exposed process, application, API, or microservice does not itself hold restricted data but can reach some within that depth. Accepting it records control `isolate-restricted-data`. It uses library `reachable-restricted-data` and does not invent an ATT&CK technique. A direct link on the exposed element remains `stride.disclosure-restricted-data` only.
 

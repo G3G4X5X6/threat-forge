@@ -15,10 +15,48 @@
     "elements": {"type": "array", "items": {"$ref": "#/$defs/element"}},
     "flows": {"type": "array", "items": {"$ref": "#/$defs/flow"}},
     "boundaries": {"type": "array", "items": {"$ref": "#/$defs/boundary"}},
-    "assets": {"type": "array", "items": {"type": "object"}},
-    "data": {"type": "array", "items": {"type": "object"}}
+    "assets": {"type": "array", "items": {"$ref": "#/$defs/asset"}},
+    "data": {"type": "array", "items": {"$ref": "#/$defs/dataObject"}}
   },
   "$defs": {
+    "asset": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "classification": {"type": "string"},
+        "asset_class": {
+          "type": "string",
+          "enum": ["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"]
+        },
+        "confidentiality": {"type": "string", "enum": ["low", "medium", "high"]},
+        "integrity": {"type": "string", "enum": ["low", "medium", "high"]},
+        "availability": {"type": "string", "enum": ["low", "medium", "high"]},
+        "element_ids": {"type": "array", "items": {"type": "string"}},
+        "properties": {"type": "object"}
+      }
+    },
+    "dataObject": {
+      "type": "object",
+      "required": ["id", "name"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "classification": {"type": "string"},
+        "sensitivity": {"type": "string"},
+        "asset_class": {
+          "type": "string",
+          "enum": ["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"]
+        },
+        "confidentiality": {"type": "string", "enum": ["low", "medium", "high"]},
+        "integrity": {"type": "string", "enum": ["low", "medium", "high"]},
+        "availability": {"type": "string", "enum": ["low", "medium", "high"]},
+        "element_ids": {"type": "array", "items": {"type": "string"}},
+        "properties": {"type": "object"}
+      }
+    },
     "element": {
       "type": "object",
       "required": ["id", "type", "name"],
