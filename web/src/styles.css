@@ -598,7 +598,15 @@ select:disabled {
 .rename-row .btn {
   padding: 0 var(--control-pad-x);
 }
+/* A link that reads as a link without shouting: used for a model name in a list and for a value
+   inside a clickable table row, where it is a button but should not look like one. */
 .model-name-link {
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   color: inherit;
   text-decoration: underline;
   text-decoration-color: transparent;
@@ -607,6 +615,10 @@ select:disabled {
 .model-name-link:hover {
   color: var(--patina);
   text-decoration-color: var(--patina);
+}
+.model-name-link:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
 }
 
 /* --- Field widths -----------------------------------------------------

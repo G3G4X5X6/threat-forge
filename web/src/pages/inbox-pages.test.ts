@@ -322,6 +322,14 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain("gateScoreUnit");
     expect(workspace).toContain("activeRiskMethod");
   });
+
+  it("opens a risk's scenario from the risk table", () => {
+    // A scenario is a record of its own, and the table only named it: the reader had to find it by
+    // hand on another tab.
+    expect(workspace).toContain("scenarioTitleForRisk");
+    expect(workspace).toContain('setTab("scenarios")');
+    expect(workspace).toContain("model-name-link");
+  });
 });
 
 describe("Workspace libraries catalog", () => {

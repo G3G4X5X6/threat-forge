@@ -1617,9 +1617,9 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
 function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario"; empty: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const setSelectedId = useUi((s) => s.setSelectedId);
   const [filter, setFilter] = useState("");
   const selectedId = useUi((s) => s.selectedId);
-  const setSelectedId = useUi((s) => s.setSelectedId);
   const queryKey = kind === "threat" ? "threats" : "scenarios";
   const loader = kind === "threat" ? client.threats : client.scenarios;
   const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
@@ -2596,6 +2596,7 @@ function Risks({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const setTab = useUi((s) => s.setTab);
   const q = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
   const riskModels = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
   const coverage = useQuery({
@@ -2992,7 +2993,21 @@ function Risks({ modelId }: { modelId: string }) {
                       const label = scenarioTitleForRisk(r, catalog.scenarios);
                       if (label === null) return "—";
                       if (label === "missing") return "Missing";
-                      return label;
+                      // A risk's scenario is a record of its own, so the table opens it rather than
+                      // only naming it, with the scenario selected before the tab switches.
+                      return (
+                        <button
+                          className="model-name-link"
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setSelectedId(String(r.scenario_id));
+                            setTab("scenarios");
+                          }}
+                        >
+                          {label}
+                        </button>
+                      );
                     })()}
                   </td>
                   <td className="kicker">
