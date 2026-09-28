@@ -497,6 +497,23 @@ fn score_text_for(method: &str, score: i64) -> String {
     }
 }
 
+/// The vector behind a CVSS risk's total, if it has one.
+///
+/// A base score on its own is not checkable: a reader with a CVSS calculator can reproduce `9.8`
+/// from its vector and cannot from the number alone, so a report that states the score without the
+/// vector is asking to be taken on trust. Derived from the stored metrics — the same metrics the
+/// score came from — so it cannot drift from them.
+fn risk_vector(risk: &Risk) -> Option<String> {
+    let raw = risk
+        .override_breakdown_json
+        .as_deref()
+        .or(Some(risk.calculated_breakdown_json.as_str()))?;
+    match serde_json::from_str::<crate::engines::risk::RiskBreakdown>(raw).ok()? {
+        crate::engines::risk::RiskBreakdown::Cvss31(metrics) => metrics.vector().ok(),
+        _ => None,
+    }
+}
+
 fn risk_lines<'a>(
     risks: &'a [Risk],
     scenarios: &'a [ThreatScenario],
@@ -508,6 +525,9 @@ fn risk_lines<'a>(
             risk_score_text(risk),
             risk.status
         );
+        if let Some(vector) = risk_vector(risk) {
+            line.push_str(&format!(" — {vector}"));
+        }
         // A re-scored risk carries its first total in the report too: a reader comparing releases
         // needs to know the current number was reached from another one, not recorded that way.
         if let (Some(method), Some(original)) =
@@ -1629,9 +1649,10 @@ boundaries:
         )
         .unwrap();
         assert!(
-            body.contains("Insider abuse score=9.8 status=open (first scored dread 26)"),
+            body.contains("Insider abuse score=9.8 status=open"),
             "{body}"
         );
+        assert!(body.contains("(first scored dread 26)"), "{body}");
 
         // A CVSS original prints in tenths too, so the note does not mix two scales.
         let mut cvss_first = risk();
@@ -1699,9 +1720,78 @@ boundaries:
             body.contains("Remote code execution score=9.8 status=open"),
             "{body}"
         );
+        // The vector travels with the score: a reader with a CVSS calculator can reproduce the
+        // number from it and cannot from the number alone.
+        assert!(
+            body.contains("— CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+            "{body}"
+        );
         assert!(
             !body.contains("score=98"),
             "the tenths total must not leak into the report: {body}"
+        );
+
+        // An override's vector is the one behind the final score, and a non-CVSS risk has none.
+        let mut overridden = cvss.clone();
+        overridden.override_breakdown_json = Some(
+            r#"{"method":"cvss_31","attack_vector":"local","attack_complexity":"high","privileges_required":"high","user_interaction":"required","scope":"unchanged","confidentiality":"low","integrity":"low","availability":"low"}"#
+                .into(),
+        );
+        overridden.override_score = Some(38);
+        overridden.final_score = 38;
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[overridden],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains("— CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L"),
+            "{body}"
+        );
+        assert!(!body.contains("AV:N/AC:L/PR:N/UI:N"), "{body}");
+
+        let dread_body = render_technical(
+            &model(),
+            &[threat()],
+            &[risk()],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            !dread_body.contains("CVSS:3.1"),
+            "a DREAD risk has no vector to print: {dread_body}"
         );
 
         // The executive summary takes the same care with its top risks.

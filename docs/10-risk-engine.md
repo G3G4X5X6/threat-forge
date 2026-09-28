@@ -28,7 +28,8 @@ their vectors. The severity ladder is the specification's table: `0.0-3.9 low`, 
 The stored `calculated_score` is the base score in tenths (`round(base * 10)`, so 9.8 is 98), which
 keeps the score column integral and the ladder comparable with the other methods. The breakdown
 keeps the exact metric values, and the risk payload carries the canonical vector string
-(`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`). A vector with no impact sub-score is 0.0 whatever
+(`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`) — as does the report line, so a reader can
+reproduce the score rather than take it on trust. A vector with no impact sub-score is 0.0 whatever
 the exploitability metrics say, as the specification requires.
 
 ### Likelihood × Impact

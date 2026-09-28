@@ -8670,6 +8670,27 @@ async fn cvss_scoring_drives_risk_records_overrides_and_the_release_gate() {
         .await;
     assert_eq!(status, StatusCode::OK, "{cleared}");
     assert_eq!(cleared["allowed"], true, "{cleared}");
+
+    // A report states the vector behind a CVSS total, so a reader can reproduce the score instead
+    // of taking the number on trust. The override's vector is the one behind the final score.
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(
+        body.contains("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L"),
+        "{body}"
+    );
+    assert!(
+        body.contains("score=3.8"),
+        "the override's total prints on the CVSS scale: {body}"
+    );
 }
 
 #[tokio::test]
