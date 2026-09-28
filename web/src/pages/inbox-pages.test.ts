@@ -275,6 +275,17 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain("openBlocker");
     expect(workspace).toContain("release blocker");
   });
+
+  it("can score a stale risk again after the organization changes its model", () => {
+    // An override keeps the risk's own method, so a risk left on the old method cannot be
+    // overridden at all: the inspector has to offer re-scoring with any visible model.
+    expect(workspace).toContain("rescoreRisk");
+    expect(workspace).toContain("rescoreShape");
+    expect(workspace).toContain("riskModelsById");
+    expect(workspace).toContain('aria-label="Model to score this risk again with"');
+    expect(workspace).toContain("Score again");
+    expect(workspace).toContain("cannot be overridden until it is scored again");
+  });
 });
 
 describe("Workspace libraries catalog", () => {

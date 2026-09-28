@@ -3158,6 +3158,26 @@ pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppRe
     Ok(json.map(|j| RiskModelDef::parse(&j)).unwrap_or_default())
 }
 
+/// The definition of one model the organization can see, for a caller that names a model rather
+/// than taking the default. A global model is visible to every organization; another tenant's is
+/// not, and answers as not found rather than as a permission error, so an id cannot be probed.
+pub async fn risk_model_def(
+    pool: &SqlitePool,
+    organization_id: &str,
+    id: &str,
+) -> AppResult<RiskModelDef> {
+    let json: Option<String> = sqlx::query_scalar(
+        "SELECT definition_json FROM risk_models
+         WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+    )
+    .bind(id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    json.map(|json| RiskModelDef::parse(&json))
+        .ok_or_else(|| AppError::NotFound("risk_model".into()))
+}
+
 /// Label recorded on analysis runs, e.g. `Default DREAD@1.0.0`.
 pub async fn default_risk_model_version(
     pool: &SqlitePool,

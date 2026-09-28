@@ -371,7 +371,7 @@ Analyze exposes these to rules as derived scalars (`docs/11`): a `credential`, `
 ## ThreatScenarioA Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk
-Stores which method scored it (`scoring_method`: `dread`, `cvss_31`, or `matrix`), the breakdown that method's score came from (`calculated_breakdown_json`), and the score itself (`calculated_score`), with an optional override breakdown/final score, each with reason, actor and timestamp. A risk carries one score history: the breakdown is the input the total came from, so the three methods store the same shape and differ only in what a breakdown contains. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status. A treatment does not name a control: the mitigating controls of a risk are derived through the threat it came from (`control_implementations.threat_id` plus any `threat_controls` link), which is the relationship the platform already models (see Risk Engine, Treatment coverage).
+Stores which method scored it (`scoring_method`: `dread`, `cvss_31`, or `matrix`), the breakdown that method's score came from (`calculated_breakdown_json`), and the score itself (`calculated_score`), with an optional override breakdown/final score, each with reason, actor and timestamp. A risk carries one score history: the breakdown is the input the total came from, so the three methods store the same shape and differ only in what a breakdown contains. Re-scoring a risk onto another method (`POST /risks/{id}/rescore`) moves the `calculated_*` columns and keeps the first score in `original_*`, so an organization can change its default model without rewriting history. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status. A treatment does not name a control: the mitigating controls of a risk are derived through the threat it came from (`control_implementations.threat_id` plus any `threat_controls` link), which is the relationship the platform already models (see Risk Engine, Treatment coverage).
 
 ## Finding
 Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects. Scanner SARIF import creates Findings (`source=sarif`) and Evidence; it does not create Threats. Optional unique component match (name or id) is stored on the evidence JSON as `element_id` / `element_name`. `fingerprint` deduplicates re-imports per organization+model.
@@ -485,7 +485,7 @@ data_objects
 threat_candidates (includes `assignee`)
 threats
 threat_scenarios
-risks (scoring_method plus the calculated/override breakdown JSON and their scores)
+risks (scoring_method plus the calculated/override breakdown JSON and their scores; `original_*` holds the first score once a risk is re-scored)
 risk_treatments
 controls
 control_implementations
@@ -575,7 +575,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - The palette lists the rule packs the current kit will run on Analyze (same mapping as the backend profile selector).
 - Each kit states its modeling method on the palette (SDL walks STRIDE per process; Web/API flags exposure, authentication, authorization, CSRF, and cookies; Cloud places workloads, stores, and queues in VPC/Cluster and flags encryption at rest, public data, privileged pods, and host network; Services flags unauthenticated mesh calls and missing mTLS). Every kit tells the modeler to link restricted data before Analyze. The kit pack list includes `attack` so it matches Analyze.
 - Review shows candidate evidence plus an explanation of evaluated rule conditions, the recorded actual values, linked data/asset/boundary citations, the owning project name when Analyze recorded one, stored recommendation text, and the recorded rule pack version. Pending rows can be assigned, re-severitied, and bulk accepted/rejected/suppressed; reject and suppress still require a reason. The same tab records a model rule exception (rule id, reason, optional RFC3339 expiry) so later Analyze runs skip that rule until the exception is removed or expires.
-- Risks inspector records treatment strategy/notes (including **reject**) and scoring overrides with required reasons; it also advances documented lifecycle status (`open` / `in_review` / `treatment_planned` / `mitigated` / `verified` / `accepted` / `false_positive` / `rejected` / `deferred`) and shows treatment history. Risks scores with whichever method the active model declares: the tab renders the five DREAD factors with the live total and band, two Likelihood × Impact axis selects, or the eight CVSS v3.1 base metric selects with the vector they assemble and a field that reads a pasted vector into them, then records the risk (`POST /threat-models/{id}/risks`) with that breakdown and an optional scenario; the override form starts from the risk's own recorded breakdown. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS score in tenths), calculated total, final total with its band, status, and how many controls mitigate the risk through its parent threat (and how many are verified), marking a `mitigate` treatment with no control behind it as unbacked; a "only the ones blocking the release" view — the open rows at the gate's own `high` threshold, so a settled acceptance is not counted — and a scoring-method filter narrow it, since a model that switched default methods holds rows from more than one, and the count of what is shown sits beside them. The inspector repeats that derived state above the treatment controls. The table and inspector name that scenario, or say it is missing when the id does not resolve. Controls inspector records implementation status/owner, additional threat links, catalog objective/guidance/verification/evidence requirements, and pass/partial/fail verification with notes. Pass is refused in the inspector when the catalog requires evidence and none is linked to that control. The same inspector lists verification history from `GET /controls/{id}/verifications`.
+- Risks inspector records treatment strategy/notes (including **reject**) and scoring overrides with required reasons; it also advances documented lifecycle status (`open` / `in_review` / `treatment_planned` / `mitigated` / `verified` / `accepted` / `false_positive` / `rejected` / `deferred`) and shows treatment history. Risks scores with whichever method the active model declares: the tab renders the five DREAD factors with the live total and band, two Likelihood × Impact axis selects, or the eight CVSS v3.1 base metric selects with the vector they assemble and a field that reads a pasted vector into them, then records the risk (`POST /threat-models/{id}/risks`) with that breakdown and an optional scenario; the override form starts from the risk's own recorded breakdown, and when the risk's method differs from the active model's the inspector says so and offers to score it again with any visible model (showing what it was first scored with). The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS score in tenths), calculated total, final total with its band, status, and how many controls mitigate the risk through its parent threat (and how many are verified), marking a `mitigate` treatment with no control behind it as unbacked; a "only the ones blocking the release" view — the open rows at the gate's own `high` threshold, so a settled acceptance is not counted — and a scoring-method filter narrow it, since a model that switched default methods holds rows from more than one, and the count of what is shown sits beside them. The inspector repeats that derived state above the treatment controls. The table and inspector name that scenario, or say it is missing when the id does not resolve. Controls inspector records implementation status/owner, additional threat links, catalog objective/guidance/verification/evidence requirements, and pass/partial/fail verification with notes. Pass is refused in the inspector when the catalog requires evidence and none is linked to that control. The same inspector lists verification history from `GET /controls/{id}/verifications`.
 - Remediation inspector updates status (`open` / `in_progress` / `done` / `cancelled`), assignee, and due date.
 - Threats tab has a **Record threat** form above the table for a threat the rules did not find (title, severity, optional STRIDE and description); it posts without a `library_id`, so no scenario or risk is invented. The inspector's origin line says the threat was recorded by hand and that no rule explanation exists.
 - The shared record inspector (Threats, Scenarios, Risks, Controls, Findings, Remediation) ends with a **Remove <kind>** action, and the Evidence tab has a **Remove** action beside Download. A refused removal surfaces the API's message, so the analyst is told which dependents still reference the record.
@@ -772,6 +772,8 @@ calculated_score
 override_breakdown_json
 override_score
 final_score
+original_scoring_method / original_breakdown_json / original_score (the first score, after a re-score)
+rescored_by / rescored_at
 override_reason
 overridden_by
 overridden_at
@@ -817,6 +819,28 @@ value is rejected rather than silently clamped. `override_direction` records `up
 **downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an
 escalation is recorded with the same shape so the two directions stay comparable. The audit event
 carries the reason, the direction, and the method.
+
+## Re-scoring
+An override deliberately keeps the risk's own method, so a model change used to leave existing
+risks un-editable: a DREAD risk could not be overridden at all while the organization scored with
+CVSS, and the only way forward was to record a second risk and delete the first.
+
+`POST /risks/{id}/rescore` (`risk.override`) is the explicit way to move a risk onto another
+method. It takes a `breakdown`, an optional `risk_model_id` (omitted means the active organization
+default), and an optional `keep_override`.
+
+The **first** re-score records the old method, breakdown, and total in `original_scoring_method` /
+`original_breakdown_json` / `original_score`, and later ones leave those alone — so `original_*`
+always means "the first score", not "the previous one", and the promise that calculated values are
+immutable history survives. Those columns are null until the first re-score, which is exactly what
+"never re-scored" means, so an existing row needs no backfill. `rescored_by` / `rescored_at` record
+the latest pass, and the audit event carries both methods and both totals.
+
+An override is kept when it was made in the re-scored method; an override made in another method is
+discarded and reported in `cleared_override_reason`, because carrying a figure from one scale onto
+another would compare two different things. Asking to keep it across methods is a `400` rather than
+a silent choice in either direction. The inspector offers the action whenever the risk's method and
+the active model's differ, and shows what the risk was first scored with.
 
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
@@ -1091,6 +1115,8 @@ Three scoring methods coexist, chosen per risk model: **DREAD** (five factors, e
 `POST /risk-models` (`admin`) stores a definition naming the method (`{"method": "dread" | "cvss_31" | "matrix"}`) and normalizes it before writing: the method's own factors and axes are filled in where they are missing or unusable, and a missing ladder becomes the method's default. A definition that names no method is read as DREAD.
 
 `POST /risk-models/{id}/default` (`admin`) points the organization at any model it can see, including a global one: selecting a global row copies it into the organization rather than editing the shared fallback, so one tenant's choice never changes another's. Setting a default clears the previous organization default, leaving exactly one at a time. Audit action is `set_default` on resource `risk_model`, with `copied_from_global` recording which path was taken.
+
+`POST /risks/{id}/rescore` (`risk.override`) scores an existing risk again, which is how a risk moves onto another method after the organization changes its default model. Body: `breakdown`, optional `risk_model_id` (omitted means the active organization default), optional `keep_override`. The first re-score records the old method, breakdown, and total in `original_scoring_method` / `original_breakdown_json` / `original_score` — which stay null until then, so they mean "never re-scored" rather than "same as calculated" — and later ones leave them alone. An override belongs to the method it was made with: an override made in the same method is kept, one made in another is discarded and reported in `cleared_override_reason`, and asking to keep it across methods is a `400` rather than a silent choice. Audit action is `rescore` on resource `risk`, carrying both scores and methods. The response is `{risk, scoring_method, previous_score, previous_method, first_rescore, cleared_override_reason?}`.
 
 `POST /threat-models/{id}/risk-score-preview` (`model.read`) answers what the active model makes of a submitted `breakdown` — `{scoring_method, score, level, vector?, breakdown}` — without recording anything, so a form can show the score before it saves. It refuses a breakdown for another method or an out-of-range value exactly as `POST /risks` does, and writes no audit event.
 

@@ -190,6 +190,7 @@ const SESSION_COOKIE: &str = "tf_session";
         password_reset_confirm,
         password_reset_request,
         patch_asset,
+        rescore_risk,
         patch_data_object,
         patch_finding,
         patch_model,
@@ -471,6 +472,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/risks/{id}", delete(delete_risk))
         .route("/risks/{id}/override", post(override_risk))
+        .route("/risks/{id}/rescore", post(rescore_risk))
         .route("/risks/{id}/treat", post(treat_risk))
         .route(
             "/risks/{id}/status",
@@ -1949,6 +1951,40 @@ async fn delete_risk(
 ) -> AppResult<StatusCode> {
     application::delete_risk(&state.pool, &ctx, &id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Scores an existing risk again, which is how a risk moves onto another method after the
+/// organization changes its default model.
+#[utoipa::path(post, path = "/api/v1/risks/{id}/rescore")]
+async fn rescore_risk(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<RescoreRisk>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::rescore_risk(
+            &state.pool,
+            &ctx,
+            &id,
+            body.risk_model_id.as_deref(),
+            &body.breakdown,
+            body.keep_override.unwrap_or(false),
+        )
+        .await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+struct RescoreRisk {
+    breakdown: crate::engines::risk::RiskBreakdown,
+    /// The model to score with. Omitted means the organization's active default.
+    #[serde(default)]
+    risk_model_id: Option<String>,
+    /// Keep an override that was made with the risk's old method. Refused when the methods differ,
+    /// because the two scales are not comparable.
+    #[serde(default)]
+    keep_override: Option<bool>,
 }
 
 #[utoipa::path(post, path = "/api/v1/risks/{id}/treat")]

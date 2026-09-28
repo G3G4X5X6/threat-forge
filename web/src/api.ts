@@ -719,6 +719,18 @@ export const client = {
     }),
   overrideRisk: (id: string, body: { breakdown: RiskBreakdown; reason: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
+  /** Scores a risk again, which is how it moves onto another method after a model change. */
+  rescoreRisk: (
+    id: string,
+    body: { breakdown: RiskBreakdown; risk_model_id?: string; keep_override?: boolean },
+  ) =>
+    api<Record<string, unknown>>(`/risks/${id}/rescore`, { method: "POST", body: JSON.stringify(body) }),
+  /** What the active model makes of a breakdown, without recording a risk. */
+  riskScorePreview: (modelId: string, body: { breakdown: RiskBreakdown }) =>
+    api<Record<string, unknown>>(`/threat-models/${modelId}/risk-score-preview`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   treatRisk: (id: string, body: { strategy: string; notes?: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
   patchRiskStatus: (id: string, body: { status: string; notes?: string }) =>

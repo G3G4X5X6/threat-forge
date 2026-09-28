@@ -8567,6 +8567,189 @@ async fn cvss_scoring_drives_risk_records_overrides_and_the_release_gate() {
 }
 
 #[tokio::test]
+async fn a_risk_can_be_scored_again_after_the_organization_changes_its_model() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Rescore").await;
+    let risks = format!("/api/v1/threat-models/{model_id}/risks");
+
+    // A DREAD risk exists while DREAD is the organization default.
+    let (status, risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({"title": "Insider abuse", "breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    assert_eq!(risk["calculated_score"], 30, "{risk}");
+    assert!(
+        risk["original_score"].is_null(),
+        "a first-pass risk has no history yet: {risk}"
+    );
+    // The seeded DREAD model, so re-scoring back onto it can name the model explicitly.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let dread_model_id = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Default DREAD")
+        .expect("the seeded DREAD model")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // The organization switches to CVSS. Overriding is now refused, which is why re-scoring has to
+    // exist: an override keeps the risk's own method.
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Rescore CVSS", "definition": {"method": "cvss_31"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, refused) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({"breakdown": dread(20), "reason": "still DREAD"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // Re-scoring onto CVSS records the first score as history and keeps the original intact.
+    let (status, rescored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rescored}");
+    assert_eq!(rescored["first_rescore"], true, "{rescored}");
+    assert_eq!(rescored["previous_score"], 30, "{rescored}");
+    assert_eq!(rescored["previous_method"], "dread", "{rescored}");
+    assert_eq!(rescored["scoring_method"], "cvss_31", "{rescored}");
+    let view = &rescored["risk"];
+    assert_eq!(view["calculated_score"], 98, "{rescored}");
+    assert_eq!(view["final_score"], 98, "{rescored}");
+    assert_eq!(view["level"], "critical", "{rescored}");
+    assert_eq!(view["original_scoring_method"], "dread", "{rescored}");
+    assert_eq!(view["original_score"], 30, "{rescored}");
+    assert!(view["rescored_by"].is_string(), "{rescored}");
+
+    // A second re-score changes the current numbers and leaves the original alone.
+    let (status, again) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["first_rescore"], false, "{again}");
+    assert_eq!(again["previous_score"], 98, "{again}");
+    assert_eq!(again["risk"]["calculated_score"], 61, "{again}");
+    assert_eq!(
+        again["risk"]["original_score"], 30,
+        "the original is the first score, not the previous one: {again}"
+    );
+
+    // Re-scoring within the risk's own method keeps an override, which still belongs to it.
+    let (status, overridden) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "breakdown": cvss("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L"),
+                "reason": "Local foothold is separately controlled"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{overridden}");
+    assert_eq!(overridden["override_score"], 38, "{overridden}");
+    let (status, same_method) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{same_method}");
+    assert_eq!(same_method["risk"]["override_score"], 38, "{same_method}");
+    assert_eq!(same_method["risk"]["final_score"], 38, "{same_method}");
+    assert!(
+        same_method["cleared_override_reason"].is_null(),
+        "an override in the same method is kept: {same_method}"
+    );
+
+    // Re-scoring onto another method cannot keep it: the two scales are not comparable. Asking to
+    // keep it is refused, and not asking discards it and says so.
+    let (status, refused_keep) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": dread(20), "keep_override": true, "risk_model_id": dread_model_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused_keep}");
+    assert!(
+        refused_keep["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("cannot be kept"),
+        "{refused_keep}"
+    );
+    let (status, dropped) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": dread(20), "risk_model_id": dread_model_id})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{dropped}");
+    assert_eq!(dropped["risk"]["scoring_method"], "dread", "{dropped}");
+    assert_eq!(dropped["risk"]["final_score"], 20, "{dropped}");
+    assert!(
+        dropped["risk"]["override_score"].is_null(),
+        "the cross-method override is gone: {dropped}"
+    );
+    assert_eq!(
+        dropped["cleared_override_reason"], "Local foothold is separately controlled",
+        "the discarded figure is reported, not silently dropped: {dropped}"
+    );
+    assert_eq!(
+        dropped["risk"]["original_score"], 30,
+        "re-scoring never rewrites the original: {dropped}"
+    );
+
+    // A model the organization cannot see is not found rather than accepted.
+    let (status, unknown) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": dread(20), "risk_model_id": "no-such-model"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+}
+
+#[tokio::test]
 async fn a_score_preview_answers_without_recording_a_risk() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

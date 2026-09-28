@@ -404,6 +404,17 @@ pub struct Risk {
     pub override_score: Option<i64>,
     /// The total the ladder reads: the override's when there is one, otherwise the calculated one.
     pub final_score: i64,
+    /// The method the risk was first scored with, set only once it has been re-scored: `null`
+    /// means these numbers are still the first ones, so `calculated_*` is the original.
+    pub original_scoring_method: Option<String>,
+    /// The breakdown behind `original_score`.
+    pub original_breakdown_json: Option<String>,
+    /// The total the risk was first scored with, kept when a re-score overwrites `calculated_*`.
+    pub original_score: Option<i64>,
+    /// Who last re-scored the risk, and when, so a reader can tell a reviewed figure from a first
+    /// pass without consulting the audit log.
+    pub rescored_by: Option<String>,
+    pub rescored_at: Option<String>,
     pub override_reason: Option<String>,
     pub overridden_by: Option<String>,
     pub overridden_at: Option<String>,

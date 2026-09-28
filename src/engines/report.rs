@@ -1034,6 +1034,11 @@ boundaries:
             overridden_by: None,
             overridden_at: None,
             override_direction: None,
+            original_scoring_method: None,
+            original_breakdown_json: None,
+            original_score: None,
+            rescored_by: None,
+            rescored_at: None,
             created_at: "now".into(),
             updated_at: "now".into(),
         }

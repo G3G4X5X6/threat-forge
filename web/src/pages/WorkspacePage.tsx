@@ -2477,6 +2477,15 @@ function Risks({ modelId }: { modelId: string }) {
   const [statusNotes, setStatusNotes] = useState("");
   const [overrideBreakdown, setOverrideBreakdown] = useState<RiskBreakdown | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
+  const [rescoreModelId, setRescoreModelId] = useState("");
+  const [rescoreBreakdown, setRescoreBreakdown] = useState<RiskBreakdown | null>(null);
+  // Every visible model, so a risk can be scored again with one other than the active default.
+  const modelChoices = useMemo(() => riskModelsById(riskModels.data), [riskModels.data]);
+  const rescoreShape = modelChoices.find((choice) => choice.id === rescoreModelId)?.shape ?? model;
+  const defaultRescoreModelId = useMemo(() => {
+    const active = modelChoices.find((choice) => choice.shape.label === model.label);
+    return active?.id ?? modelChoices[modelChoices.length - 1]?.id ?? "";
+  }, [modelChoices, model.label]);
   const [newTitle, setNewTitle] = useState("");
   const [newBreakdown, setNewBreakdown] = useState<RiskBreakdown | null>(null);
   const [newScenario, setNewScenario] = useState("");
@@ -2508,6 +2517,13 @@ function Risks({ modelId }: { modelId: string }) {
     setOverrideBreakdown(recordedBreakdown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected?.id, recordedKey]);
+  // The re-score opens on the organization's active model, which is the one a stale risk most
+  // often has to be brought onto.
+  useEffect(() => {
+    setRescoreModelId((prev) =>
+      modelChoices.some((choice) => choice.id === prev) ? prev : defaultRescoreModelId,
+    );
+  }, [modelChoices, defaultRescoreModelId]);
   const treat = useMutation({
     mutationFn: ({
       id,
@@ -2544,6 +2560,25 @@ function Risks({ modelId }: { modelId: string }) {
     queryFn: () => client.riskTreatments(String(selected?.id)),
     enabled: Boolean(selected?.id),
   });
+  const rescore = useMutation({
+    mutationFn: (id: string) =>
+      client.rescoreRisk(id, {
+        breakdown: rescoreBreakdown ?? blankBreakdown(rescoreShape),
+        risk_model_id: rescoreModelId || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      setRescoreBreakdown(null);
+      const cleared = row["cleared_override_reason"];
+      toast(
+        cleared
+          ? "Risk scored again; the previous override was discarded because it belonged to another method"
+          : "Risk scored again; the first score is kept as history",
+      );
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
   const create = useMutation({
     mutationFn: () =>
       client.createRisk(modelId, {
@@ -2566,8 +2601,7 @@ function Risks({ modelId }: { modelId: string }) {
       client.overrideRisk(id, {
         breakdown: overrideBreakdown ?? blankBreakdown(model),
         reason: overrideReason.trim(),
-      }),
-    onSuccess: () => {
+      }),    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setOverrideReason("");
@@ -2864,13 +2898,65 @@ function Risks({ modelId }: { modelId: string }) {
                   ))}
                 </ol>
               ) : null}
-              <hr className="rule" />
-              <p className="kicker">
-                Override uses {model.label}
-                {selected.breakdown?.method !== model.method
-                  ? ` — this risk was scored with ${String(selected.scoring_method)}, so it is overridden with that method`
-                  : ""}
-              </p>
+          <label className="field-tight">
+            <span className="kicker">Score again with</span>
+            <select
+              aria-label="Model to score this risk again with"
+              value={rescoreModelId}
+              onChange={(e) => {
+                setRescoreModelId(e.target.value);
+                setRescoreBreakdown(null);
+              }}
+            >
+              {modelChoices.map((choice) => (
+                <option key={choice.id} value={choice.id}>
+                  {choice.shape.label} ({methodLabel(choice.shape.method)})
+                </option>
+              ))}
+            </select>
+          </label>
+          {rescoreShape ? (
+            <ScoringForm
+              shape={rescoreShape}
+              value={rescoreBreakdown ?? blankBreakdown(rescoreShape)}
+              label={`Re-score with ${rescoreShape.label}`}
+              onChange={setRescoreBreakdown}
+            />
+          ) : null}
+          {selected.original_score !== null && selected.original_score !== undefined ? (
+            <p className="kicker">
+              First scored with {String(selected.original_scoring_method)} at{" "}
+              {riskScoreText(String(selected.original_scoring_method), Number(selected.original_score))}
+              {selected.rescored_at ? `; re-scored ${formatDateTime(String(selected.rescored_at))}` : ""}
+            </p>
+          ) : null}
+          <button
+            className="btn"
+            type="button"
+            disabled={rescore.isPending || !rescoreBreakdown}
+            onClick={() => {
+              if (!rescoreBreakdown) {
+                toast("Pick a breakdown to score with");
+                return;
+              }
+              rescore.mutate(String(selected.id));
+            }}
+          >
+            Score again
+          </button>
+          {selected.breakdown?.method !== model.method ? (
+            <p className="kicker">
+              This risk was scored with {String(selected.scoring_method)} while the active model
+              scores with {model.method}, so it cannot be overridden until it is scored again.
+            </p>
+          ) : null}
+          <hr className="rule" />
+          <p className="kicker">
+            Override uses {model.label}
+            {selected.breakdown?.method !== model.method
+              ? ` — this risk was scored with ${String(selected.scoring_method)}, so it is overridden with that method`
+              : ""}
+          </p>
               <ScoringForm
                 shape={
                   selected.breakdown?.method === model.method
@@ -3784,6 +3870,20 @@ function parseRiskModel(models: Array<Record<string, unknown>> | undefined): Ris
     bands: bands.length ? bands : defaultBands(method),
     label: `${String(chosen.name)}@${String(chosen.version)}`,
   };
+}
+
+/// The shape of every risk model the organization can see, keyed by id, so an interface can offer
+/// to score with one and render that model's own form.
+function riskModelsById(
+  models: Array<Record<string, unknown>> | undefined,
+): Array<{ id: string; shape: RiskModelShape }> {
+  if (!models?.length) return [];
+  return models
+    .map((row) => ({
+      id: String(row.id ?? ""),
+      shape: parseRiskModel([row]),
+    }))
+    .filter((row) => row.id.length > 0);
 }
 
 /// The factor keys as a human reads them: `affected_users` is "Affected users".

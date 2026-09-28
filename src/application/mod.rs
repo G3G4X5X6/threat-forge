@@ -6285,6 +6285,153 @@ async fn get_risk(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Ris
         .ok_or_else(|| AppError::NotFound("risk".into()))
 }
 
+/// What a re-score did, so the caller can say so without re-reading the audit log.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RiskRescore {
+    pub risk: RiskView,
+    /// The method the risk is scored with now.
+    pub scoring_method: risk_engine::RiskMethod,
+    /// The total it held before this call.
+    pub previous_score: i64,
+    /// The method it held before this call.
+    pub previous_method: risk_engine::RiskMethod,
+    /// Whether this was the risk's first re-score, which is when `original_*` is recorded.
+    pub first_rescore: bool,
+    /// Set when an override was discarded because it belonged to another method and the caller did
+    /// not ask to keep it. Clearing it is reported rather than silent: the analyst's figure is gone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cleared_override_reason: Option<String>,
+}
+
+/// Scores an existing risk again under the given model, keeping the first score as history.
+///
+/// This is what makes a model change survivable. An override deliberately keeps the risk's own
+/// method — comparing a DREAD sum with a CVSS base score is meaningless — so once an organization
+/// switches default models its existing risks cannot be overridden at all. Re-scoring is the
+/// explicit, audited way to bring a risk onto another method.
+///
+/// The first re-score records the old method, breakdown, and total in `original_*`; later ones
+/// leave it alone, so `original_*` always means the same thing. An override belongs to the method
+/// it was made with, so re-scoring into another method clears it — unless the caller asks to keep
+/// it, which is refused when the methods differ rather than silently kept or silently dropped.
+pub async fn rescore_risk(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    target: Option<&str>,
+    submitted: &risk_engine::RiskBreakdown,
+    keep_override: bool,
+) -> AppResult<RiskRescore> {
+    let current = get_risk(pool, ctx, id).await?;
+    // Changing which numbers a risk carries is the same authority as changing them by hand.
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::RiskOverride).await?;
+    let def = match target.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(target) => v1::risk_model_def(pool, &ctx.organization_id, target).await?,
+        None => v1::default_risk_def(pool, &ctx.organization_id).await?,
+    };
+    let scored = score_risk_breakdown(&def, submitted)?;
+    let previous_method = risk_engine::RiskMethod::from_key(&current.scoring_method);
+    let previous_score = current.calculated_score;
+
+    // An override was made with the risk's own method; carrying it onto another one would compare
+    // two scales.
+    let override_belongs_to_another_method =
+        current.override_score.is_some() && previous_method != scored.breakdown.method();
+    if override_belongs_to_another_method && keep_override {
+        return Err(AppError::Validation(format!(
+            "the existing override was made with `{}` and cannot be kept on a `{}` score; discard it or re-score within `{}`",
+            previous_method.as_str(),
+            scored.breakdown.method().as_str(),
+            previous_method.as_str()
+        )));
+    }
+    let cleared_override_reason = if override_belongs_to_another_method {
+        current.override_reason.clone()
+    } else {
+        None
+    };
+
+    let breakdown_json = risk_breakdown_json(&scored.breakdown)?;
+    let ts = now();
+    let first_rescore = current.original_score.is_none();
+    if first_rescore {
+        // The first re-score is what preserves the original, so it is written before the calculated
+        // columns are overwritten.
+        sqlx::query(
+            "UPDATE risks SET original_scoring_method=?, original_breakdown_json=?, original_score=? WHERE id=? AND organization_id=?",
+        )
+        .bind(&current.scoring_method)
+        .bind(&current.calculated_breakdown_json)
+        .bind(current.calculated_score)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    }
+    // An override that survives (same method, or the caller kept it) stays the final score.
+    let keep = current.override_score.is_some() && !override_belongs_to_another_method;
+    let (override_breakdown, override_score, override_reason, overridden_by, overridden_at) =
+        if keep {
+            (
+                current.override_breakdown_json.clone(),
+                current.override_score,
+                current.override_reason.clone(),
+                current.overridden_by.clone(),
+                current.overridden_at.clone(),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
+    let final_score = override_score.unwrap_or(scored.score);
+    sqlx::query(
+        "UPDATE risks SET scoring_method=?, calculated_breakdown_json=?, calculated_score=?, override_breakdown_json=?, override_score=?, override_reason=?, overridden_by=?, overridden_at=?, override_direction=CASE WHEN ? IS NULL THEN NULL ELSE override_direction END, final_score=?, rescored_by=?, rescored_at=?, updated_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(scored.breakdown.method().as_str())
+    .bind(&breakdown_json)
+    .bind(scored.score)
+    .bind(&override_breakdown)
+    .bind(override_score)
+    .bind(&override_reason)
+    .bind(&overridden_by)
+    .bind(&overridden_at)
+    .bind(override_score)
+    .bind(final_score)
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .bind(&ts)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(id),
+        "rescore",
+        None,
+        json!({
+            "from_method": previous_method.as_str(),
+            "from_score": previous_score,
+            "to_method": scored.breakdown.method().as_str(),
+            "to_score": scored.score,
+            "first_rescore": first_rescore,
+            // Reported so the audit explains where an analyst's figure went.
+            "cleared_override": cleared_override_reason,
+        }),
+    )
+    .await?;
+    Ok(RiskRescore {
+        risk: risk_view(pool, ctx, id).await?,
+        scoring_method: scored.breakdown.method(),
+        previous_score,
+        previous_method,
+        first_rescore,
+        cleared_override_reason,
+    })
+}
+
 pub async fn treat_risk(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -10604,6 +10751,13 @@ impl FileReportRows {
                     overridden_by: None,
                     overridden_at: None,
                     override_direction: None,
+                    // A file carries no re-score history; it is a snapshot, not a record of who
+                    // changed what.
+                    original_scoring_method: None,
+                    original_breakdown_json: None,
+                    original_score: None,
+                    rescored_by: None,
+                    rescored_at: None,
                     created_at: empty.clone(),
                     updated_at: empty.clone(),
                 })

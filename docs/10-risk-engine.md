@@ -79,6 +79,8 @@ calculated_score
 override_breakdown_json
 override_score
 final_score
+original_scoring_method / original_breakdown_json / original_score (the first score, after a re-score)
+rescored_by / rescored_at
 override_reason
 overridden_by
 overridden_at
@@ -124,6 +126,28 @@ value is rejected rather than silently clamped. `override_direction` records `up
 **downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an
 escalation is recorded with the same shape so the two directions stay comparable. The audit event
 carries the reason, the direction, and the method.
+
+## Re-scoring
+An override deliberately keeps the risk's own method, so a model change used to leave existing
+risks un-editable: a DREAD risk could not be overridden at all while the organization scored with
+CVSS, and the only way forward was to record a second risk and delete the first.
+
+`POST /risks/{id}/rescore` (`risk.override`) is the explicit way to move a risk onto another
+method. It takes a `breakdown`, an optional `risk_model_id` (omitted means the active organization
+default), and an optional `keep_override`.
+
+The **first** re-score records the old method, breakdown, and total in `original_scoring_method` /
+`original_breakdown_json` / `original_score`, and later ones leave those alone — so `original_*`
+always means "the first score", not "the previous one", and the promise that calculated values are
+immutable history survives. Those columns are null until the first re-score, which is exactly what
+"never re-scored" means, so an existing row needs no backfill. `rescored_by` / `rescored_at` record
+the latest pass, and the audit event carries both methods and both totals.
+
+An override is kept when it was made in the re-scored method; an override made in another method is
+discarded and reported in `cleared_override_reason`, because carrying a figure from one scale onto
+another would compare two different things. Asking to keep it across methods is a `400` rather than
+a silent choice in either direction. The inspector offers the action whenever the risk's method and
+the active model's differ, and shows what the risk was first scored with.
 
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.

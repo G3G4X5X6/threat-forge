@@ -31,7 +31,7 @@ data_objects
 threat_candidates (includes `assignee`)
 threats
 threat_scenarios
-risks (scoring_method plus the calculated/override breakdown JSON and their scores)
+risks (scoring_method plus the calculated/override breakdown JSON and their scores; `original_*` holds the first score once a risk is re-scored)
 risk_treatments
 controls
 control_implementations
