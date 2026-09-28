@@ -36,6 +36,8 @@ function RiskModelsPanel() {
   const toast = useUi((s) => s.toast);
   const models = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
   const [asDefault, setAsDefault] = useState(true);
+  const [renamingId, setRenamingId] = useState("");
+  const [renameDraft, setRenameDraft] = useState("");
   const create = useMutation({
     mutationFn: ({ method, name }: { method: RiskMethod; name: string }) =>
       client.createRiskModel({
@@ -58,6 +60,23 @@ function RiskModelsPanel() {
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
       toast(`${String(row.name)} is now the organization default`);
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const rename = useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) => client.renameRiskModel(id, name),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["risk-models"] });
+      setRenamingId("");
+      toast("Risk model renamed");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const remove = useMutation({
+    mutationFn: (id: string) => client.deleteRiskModel(id),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["risk-models"] });
+      toast("Risk model removed");
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
@@ -129,29 +148,96 @@ function RiskModelsPanel() {
             )}
             {(models.data ?? []).map((m) => {
               const method = parseMethod(String(m.definition_json ?? m.definition ?? ""));
+              const id = String(m.id);
+              const owned = Boolean(m.organization_id);
               return (
-                <tr key={String(m.id)}>
+                <tr key={id}>
                   <td>{methodLabel(method)}</td>
-                  <td>{String(m.name)}</td>
+                  <td>
+                    {renamingId === id ? (
+                      <input
+                        className="search filter-input"
+                        aria-label="Risk model name"
+                        value={renameDraft}
+                        autoFocus
+                        onChange={(event) => setRenameDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter" && renameDraft.trim()) {
+                            rename.mutate({ id, name: renameDraft.trim() });
+                          }
+                          if (event.key === "Escape") setRenamingId("");
+                        }}
+                      />
+                    ) : (
+                      String(m.name)
+                    )}
+                  </td>
                   <td>{String(m.version)}</td>
-                  <td>{m.organization_id ? "organization" : "global"}</td>
+                  <td>{owned ? "organization" : "global"}</td>
                   <td>
                     {m.is_default
-                      ? m.organization_id
+                      ? owned
                         ? "organization default"
                         : "global fallback"
                       : "no"}
                   </td>
-                  <td>
-                    {m.is_default ? null : (
-                      <button
-                        className="btn"
-                        type="button"
-                        disabled={setDefault.isPending}
-                        onClick={() => setDefault.mutate(String(m.id))}
-                      >
-                        {setDefault.isPending ? "Setting…" : "Set default"}
-                      </button>
+                  <td className="table-actions">
+                    {renamingId === id ? (
+                      <>
+                        <button
+                          className="btn btn-primary"
+                          type="button"
+                          disabled={rename.isPending || !renameDraft.trim()}
+                          onClick={() => rename.mutate({ id, name: renameDraft.trim() })}
+                        >
+                          {rename.isPending ? "Saving…" : "Save name"}
+                        </button>
+                        <button className="btn" type="button" onClick={() => setRenamingId("")}>
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        {m.is_default ? null : (
+                          <button
+                            className="btn"
+                            type="button"
+                            disabled={setDefault.isPending}
+                            onClick={() => setDefault.mutate(id)}
+                          >
+                            {setDefault.isPending ? "Setting…" : "Set default"}
+                          </button>
+                        )}
+                        {/* A global row is shared, so only an organization's own can be renamed or
+                            removed; promoting a global one copies it first. */}
+                        {owned ? (
+                          <>
+                            <button
+                              className="btn"
+                              type="button"
+                              onClick={() => {
+                                setRenamingId(id);
+                                setRenameDraft(String(m.name));
+                              }}
+                            >
+                              Rename
+                            </button>
+                            <button
+                              className="btn"
+                              type="button"
+                              disabled={remove.isPending || m.is_default === true}
+                              title={
+                                m.is_default === true
+                                  ? "The organization default cannot be removed; point the default at another model first"
+                                  : undefined
+                              }
+                              onClick={() => remove.mutate(id)}
+                            >
+                              Remove
+                            </button>
+                          </>
+                        ) : null}
+                      </>
                     )}
                   </td>
                 </tr>

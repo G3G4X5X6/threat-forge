@@ -178,7 +178,10 @@ Admin → Risk models lists every model with its method, scope, and which one is
 create buttons add an organization model for one of the three methods (DREAD, CVSS v3.1,
 Likelihood × Impact) and can set it as the organization default in the same step; any row can be
 promoted afterwards, including a seeded global one — selecting a global model copies it into the
-organization, so the shared fallback is never edited.
+organization, so the shared fallback is never edited. An organization's own model can be renamed
+(a mistyped name is not permanent) and removed, except while it is the organization default: every
+risk's band is read against that model, so removing it would quietly move the organization to the
+fallback.
 
 Workspace Risks renders the active model's own form: five DREAD factors with the live total and the
 band it reads as, two axis selects for the matrix, or the eight CVSS base metric selects with the

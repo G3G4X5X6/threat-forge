@@ -193,6 +193,8 @@ const SESSION_COOKIE: &str = "tf_session";
         password_reset_request,
         patch_asset,
         rescore_risk,
+        rename_risk_model,
+        delete_risk_model,
         patch_data_object,
         patch_finding,
         patch_model,
@@ -388,6 +390,10 @@ pub fn router(state: AppState) -> Router {
             get(list_risk_models).post(create_risk_model),
         )
         .route("/risk-models/{id}/default", post(set_default_risk_model))
+        .route(
+            "/risk-models/{id}",
+            axum::routing::patch(rename_risk_model).delete(delete_risk_model),
+        )
         .route(
             "/projects/{id}/members",
             get(list_project_members).post(add_project_member),
@@ -2972,6 +2978,33 @@ async fn set_default_risk_model(
     Ok(Json(serde_json::to_value(
         application::v1::set_default_risk_model(&state.pool, &ctx, &id).await?,
     )?))
+}
+
+#[utoipa::path(patch, path = "/api/v1/risk-models/{id}")]
+async fn rename_risk_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<RenameRiskModel>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::rename_risk_model(&state.pool, &ctx, &id, &body.name).await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+struct RenameRiskModel {
+    name: String,
+}
+
+#[utoipa::path(delete, path = "/api/v1/risk-models/{id}")]
+async fn delete_risk_model(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<StatusCode> {
+    application::v1::delete_risk_model(&state.pool, &ctx, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[utoipa::path(get, path = "/api/v1/projects/{id}/members")]

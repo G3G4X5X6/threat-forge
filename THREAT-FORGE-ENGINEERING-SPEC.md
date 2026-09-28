@@ -871,7 +871,10 @@ Admin → Risk models lists every model with its method, scope, and which one is
 create buttons add an organization model for one of the three methods (DREAD, CVSS v3.1,
 Likelihood × Impact) and can set it as the organization default in the same step; any row can be
 promoted afterwards, including a seeded global one — selecting a global model copies it into the
-organization, so the shared fallback is never edited.
+organization, so the shared fallback is never edited. An organization's own model can be renamed
+(a mistyped name is not permanent) and removed, except while it is the organization default: every
+risk's band is read against that model, so removing it would quietly move the organization to the
+fallback.
 
 Workspace Risks renders the active model's own form: five DREAD factors with the live total and the
 band it reads as, two axis selects for the matrix, or the eight CVSS base metric selects with the
@@ -1122,7 +1125,7 @@ Three scoring methods coexist, chosen per risk model: **DREAD** (five factors, e
 
 `POST /risk-models` (`admin`) stores a definition naming the method (`{"method": "dread" | "cvss_31" | "matrix"}`) and normalizes it before writing: the method's own factors and axes are filled in where they are missing or unusable, and a missing ladder becomes the method's default. A definition that names no method is read as DREAD.
 
-`POST /risk-models/{id}/default` (`admin`) points the organization at any model it can see, including a global one: selecting a global row copies it into the organization rather than editing the shared fallback, so one tenant's choice never changes another's. Setting a default clears the previous organization default, leaving exactly one at a time. Audit action is `set_default` on resource `risk_model`, with `copied_from_global` recording which path was taken.
+`POST /risk-models/{id}/default` (`admin`) points the organization at any model it can see, including a global one: selecting a global row copies it into the organization rather than editing the shared fallback, so one tenant's choice never changes another's. Setting a default clears the previous organization default, leaving exactly one at a time. Audit action is `set_default` on resource `risk_model`, with `copied_from_global` recording which path was taken. `PATCH /risk-models/{id}` (`admin`) renames an organization's own model, and `DELETE /risk-models/{id}` (`admin`) removes it — refused for a global row (shared with every tenant) and for the organization default (every risk's band is read against it, so removing it would silently move the organization to the fallback). A model belonging to another organization answers `404`, so an id cannot be probed.
 
 `POST /risks/{id}/rescore` (`risk.override`) scores an existing risk again, which is how a risk moves onto another method after the organization changes its default model. Body: `breakdown`, optional `risk_model_id` (omitted means the active organization default), optional `keep_override`. The first re-score records the old method, breakdown, and total in `original_scoring_method` / `original_breakdown_json` / `original_score` — which stay null until then, so they mean "never re-scored" rather than "same as calculated" — and later ones leave them alone. An override belongs to the method it was made with: an override made in the same method is kept, one made in another is discarded and reported in `cleared_override_reason`, and asking to keep it across methods is a `400` rather than a silent choice. Audit action is `rescore` on resource `risk`, carrying both scores and methods. The response is `{risk, scoring_method, previous_score, previous_method, first_rescore, cleared_override_reason?}`. A canonical export carries the same history (`original_scoring_method`, `original_breakdown`, `original_score`, `rescored_by`, `rescored_at`) and imports it back, validating the original against its own method.
 

@@ -1017,6 +1017,14 @@ export const client = {
     api<Record<string, unknown>>("/risk-models", { method: "POST", body: JSON.stringify(body) }),
   setDefaultRiskModel: (id: string) =>
     api<Record<string, unknown>>(`/risk-models/${id}/default`, { method: "POST" }),
+  /** Renames an organization's own risk model (a global one is copied first, then renamed). */
+  renameRiskModel: (id: string, name: string) =>
+    api<Record<string, unknown>>(`/risk-models/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
+    }),
+  /** Removes an organization's own risk model. The organization default is refused. */
+  deleteRiskModel: (id: string) => api<void>(`/risk-models/${id}`, { method: "DELETE" }),
   /** The model's own release policy, and whether it is the model's or the platform default. */
   gatePolicy: (modelId: string) =>
     api<{ policy: Record<string, unknown>; is_custom: boolean; updated_at?: string | null }>(

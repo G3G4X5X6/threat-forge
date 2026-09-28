@@ -3412,6 +3412,109 @@ pub async fn set_default_risk_model(
         .map_err(AppError::from)
 }
 
+/// Renames an organization's own risk model, so a mistyped name is not permanent.
+///
+/// A global row is shared with every tenant, so `400` rather than editing it: the interface
+/// promotes a global model by copying it, and the copy is what gets renamed.
+pub async fn rename_risk_model(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    id: &str,
+    name: &str,
+) -> AppResult<RiskModel> {
+    ctx.require(Permission::Admin)?;
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(AppError::Validation("risk model name is required".into()));
+    }
+    let existing = sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
+    if existing.organization_id.is_none() {
+        return Err(AppError::Validation(
+            "a global risk model cannot be renamed; select it to copy it into the organization first"
+                .into(),
+        ));
+    }
+    // Tenant context is checked at object level: the row exists, but it may belong to someone else.
+    if existing.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
+        return Err(AppError::NotFound("risk_model".into()));
+    }
+    sqlx::query("UPDATE risk_models SET name=? WHERE id=? AND organization_id=?")
+        .bind(name)
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk_model",
+        Some(id),
+        "rename",
+        None,
+        json!({"from": existing.name, "to": name}),
+    )
+    .await?;
+    sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from)
+}
+
+/// Removes an organization's own risk model.
+///
+/// A model that is the organization default is refused rather than deleted: the default is what
+/// every risk's band is read against, and removing it would silently move the organization to the
+/// global fallback. Point the default somewhere else first.
+pub async fn delete_risk_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    ctx.require(Permission::Admin)?;
+    let existing = sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=?")
+        .bind(id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
+    if existing.organization_id.is_none() {
+        return Err(AppError::Validation(
+            "a global risk model cannot be deleted".into(),
+        ));
+    }
+    if existing.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
+        return Err(AppError::NotFound("risk_model".into()));
+    }
+    if existing.is_default {
+        return Err(AppError::Validation(
+            "this risk model is the organization default; point the default at another model first"
+                .into(),
+        ));
+    }
+    let removed = sqlx::query("DELETE FROM risk_models WHERE id=? AND organization_id=?")
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+    if removed.rows_affected() == 0 {
+        return Err(AppError::NotFound("risk_model".into()));
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk_model",
+        Some(id),
+        "delete",
+        None,
+        json!({"name": existing.name, "version": existing.version}),
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn list_project_members(
     pool: &SqlitePool,
     ctx: &TenantCtx,

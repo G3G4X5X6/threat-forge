@@ -9156,6 +9156,159 @@ async fn a_score_preview_answers_without_recording_a_risk() {
 }
 
 #[tokio::test]
+async fn an_organization_risk_model_can_be_renamed_and_removed() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    let (status, created) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Standrad DREAD", "definition": {"method": "dread"}})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+    assert_eq!(created["is_default"], false, "{created}");
+
+    // A mistyped name is not permanent.
+    let (status, renamed) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risk-models/{id}"),
+            Some(json!({"name": "Standard DREAD"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["name"], "Standard DREAD", "{renamed}");
+    let (_, listed) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == id && row["name"] == "Standard DREAD"),
+        "{listed}"
+    );
+
+    // An empty name is refused rather than stored as a blank row.
+    let (status, blank) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risk-models/{id}"),
+            Some(json!({"name": "   "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+
+    // The seeded global models are shared with every tenant, so they are refused rather than
+    // edited. The interface promotes one by copying it, and the copy is what can be renamed.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let global_id = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["organization_id"].is_null())
+        .expect("a seeded global model")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, global_rename) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risk-models/{global_id}"),
+            Some(json!({"name": "Mine now"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{global_rename}");
+    let (status, global_delete) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/risk-models/{global_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{global_delete}");
+
+    // A model the organization cannot see is not found, so an id cannot be probed.
+    let (status, unknown) = app
+        .json(
+            "PATCH",
+            "/api/v1/risk-models/no-such-model",
+            Some(json!({"name": "Ghost"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{unknown}");
+
+    // A model that is the organization default is refused rather than removed: every risk's band
+    // is read against it, so deleting it would silently move the organization to the fallback.
+    let (status, promoted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{id}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{promoted}");
+    assert_eq!(promoted["is_default"], true, "{promoted}");
+    let (status, refused) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/risk-models/{id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("organization default"),
+        "{refused}"
+    );
+
+    // Pointing the default elsewhere makes it removable.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{global_id}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, removed) = app
+        .json(
+            "DELETE",
+            &format!("/api/v1/risk-models/{id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{removed}");
+    let (_, after) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    assert!(
+        !after.as_array().unwrap().iter().any(|row| row["id"] == id),
+        "{after}"
+    );
+}
+
+#[tokio::test]
 async fn a_global_risk_model_can_be_selected_as_the_organization_default() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
