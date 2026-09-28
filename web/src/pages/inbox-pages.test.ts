@@ -237,6 +237,20 @@ describe("Workspace ATT&CK matrix", () => {
   });
 });
 
+describe("Workspace risk scoring", () => {
+  it("offers a form per scoring method rather than a single likelihood/impact pair", () => {
+    // DREAD, CVSS v3.1 and Likelihood x Impact all score risks; the tab renders whichever the
+    // active model declares and submits that method's breakdown.
+    expect(workspace).toContain("ScoringForm");
+    expect(workspace).toContain("riskBreakdownValid");
+    expect(workspace).toContain("blankBreakdown");
+    expect(workspace).toContain("CVSS31_METRICS");
+    expect(workspace).toContain("breakdownSummary");
+    expect(workspace).toContain("DREAD_FACTORS");
+    expect(workspace).not.toContain("RiskMatrix");
+  });
+});
+
 describe("Workspace libraries catalog", () => {
   it("shows catalog evidence requirements before adding a control", () => {
     expect(workspace).toContain("Control catalog");

@@ -3,8 +3,17 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
-import type { AuthUser, Candidate, EntityDiff, ImportDraft, Issue } from "../api";
-import { client } from "../api";
+import type {
+  AuthUser,
+  Candidate,
+  EntityDiff,
+  ImportDraft,
+  Issue,
+  RiskBreakdown,
+  RiskMethod,
+  RiskModelShape,
+} from "../api";
+import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
 import { cellClass, filterAttackTechniques, navigatorDownloadName } from "../lib/attack";
 import {
@@ -20,7 +29,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, riskOverrideValid, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -2415,17 +2424,15 @@ function Risks({ modelId }: { modelId: string }) {
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
   const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
-  const axes = useMemo(() => parseRiskAxes(riskModels.data), [riskModels.data]);
+  const model = useMemo(() => parseRiskModel(riskModels.data), [riskModels.data]);
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
   const [status, setStatus] = useState<(typeof RISK_STATUSES)[number]>("open");
   const [treatNotes, setTreatNotes] = useState("");
   const [statusNotes, setStatusNotes] = useState("");
-  const [likelihood, setLikelihood] = useState(2);
-  const [impact, setImpact] = useState(2);
+  const [overrideBreakdown, setOverrideBreakdown] = useState<RiskBreakdown | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
   const [newTitle, setNewTitle] = useState("");
-  const [newLikelihood, setNewLikelihood] = useState(2);
-  const [newImpact, setNewImpact] = useState(2);
+  const [newBreakdown, setNewBreakdown] = useState<RiskBreakdown | null>(null);
   const [newScenario, setNewScenario] = useState("");
   const riskEdit = useRecordSnapshot(selected, `${selected?.id ?? ""}|${selected?.status ?? ""}`);
   useEffect(() => {
@@ -2435,12 +2442,26 @@ function Risks({ modelId }: { modelId: string }) {
       setStatus(next as (typeof RISK_STATUSES)[number]);
     }
   }, [riskEdit]);
+  // A model that changes method or shape re-seeds the new-risk form rather than leaving a
+  // breakdown the active model cannot score.
+  const shapeKey = `${model.method}|${model.factors.join(",")}|${model.likelihood.join(",")}|${model.impact.join(",")}`;
   useEffect(() => {
-    setLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
-    setImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
-    setNewLikelihood((prev) => (axes.likelihood.includes(prev) ? prev : (axes.likelihood[0] ?? 1)));
-    setNewImpact((prev) => (axes.impact.includes(prev) ? prev : (axes.impact[0] ?? 1)));
-  }, [axes.likelihood, axes.impact]);
+    setNewBreakdown(blankBreakdown(model));
+    void shapeKey;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shapeKey]);
+  // An override starts from the risk's own recorded breakdown, so saving it unchanged is a no-op
+  // rather than a silent rescore.
+  const recordedBreakdown = selected?.breakdown;
+  const recordedKey = recordedBreakdown ? JSON.stringify(recordedBreakdown) : "";
+  useEffect(() => {
+    if (!recordedBreakdown) {
+      setOverrideBreakdown(null);
+      return;
+    }
+    setOverrideBreakdown(recordedBreakdown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selected?.id, recordedKey]);
   const treat = useMutation({
     mutationFn: ({
       id,
@@ -2481,8 +2502,7 @@ function Risks({ modelId }: { modelId: string }) {
     mutationFn: () =>
       client.createRisk(modelId, {
         title: newTitle.trim(),
-        likelihood: newLikelihood,
-        impact: newImpact,
+        breakdown: newBreakdown ?? blankBreakdown(model),
         scenario_id: newScenario || undefined,
       }),
     onSuccess: (row) => {
@@ -2498,8 +2518,7 @@ function Risks({ modelId }: { modelId: string }) {
   const override = useMutation({
     mutationFn: (id: string) =>
       client.overrideRisk(id, {
-        likelihood,
-        impact,
+        breakdown: overrideBreakdown ?? blankBreakdown(model),
         reason: overrideReason.trim(),
       }),
     onSuccess: () => {
@@ -2516,13 +2535,22 @@ function Risks({ modelId }: { modelId: string }) {
   return (
     <div className="workspace-body">
       <div className="page">
-        <RiskMatrix items={rows} axes={axes} label={axes.label} />
+        <ScoringForm
+          shape={model}
+          value={newBreakdown ?? blankBreakdown(model)}
+          label={`New risk scored with ${model.label}`}
+          onChange={setNewBreakdown}
+        />
         <form
           className="row toolbar toolbar-end"
           onSubmit={(e) => {
             e.preventDefault();
             if (!newTitle.trim()) {
               toast("Risk title is required");
+              return;
+            }
+            if (!newBreakdown || !riskBreakdownValid(newBreakdown)) {
+              toast(`A complete ${model.method} breakdown is required`);
               return;
             }
             create.mutate();
@@ -2536,34 +2564,6 @@ function Risks({ modelId }: { modelId: string }) {
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder="Residual risk"
             />
-          </label>
-          <label className="field-tight">
-            <span className="kicker">Likelihood</span>
-            <select
-              aria-label="Risk likelihood"
-              value={newLikelihood}
-              onChange={(e) => setNewLikelihood(Number(e.target.value))}
-            >
-              {axes.likelihood.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="field-tight">
-            <span className="kicker">Impact</span>
-            <select
-              aria-label="Risk impact"
-              value={newImpact}
-              onChange={(e) => setNewImpact(Number(e.target.value))}
-            >
-              {axes.impact.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
           </label>
           <label className="field-tight">
             <span className="kicker">Scenario</span>
@@ -2580,7 +2580,11 @@ function Risks({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <button className="btn" type="submit" disabled={create.isPending}>
+          <button
+            className="btn"
+            type="submit"
+            disabled={create.isPending || !newBreakdown || !riskBreakdownValid(newBreakdown)}
+          >
             Record risk
           </button>
         </form>
@@ -2590,6 +2594,7 @@ function Risks({ modelId }: { modelId: string }) {
               <tr>
                 <th scope="col">Risk</th>
                 <th scope="col">Scenario</th>
+                <th scope="col">Breakdown</th>
                 <th scope="col">Calculated</th>
                 <th scope="col">Final</th>
                 <th scope="col">Status</th>
@@ -2599,14 +2604,14 @@ function Risks({ modelId }: { modelId: string }) {
             <tbody>
               {q.isLoading && (
                 <tr>
-                  <td colSpan={6} className="empty-row">
+                  <td colSpan={7} className="empty-row">
                     <span className="busy" role="status" aria-busy="true">Loading risks…</span>
                   </td>
                 </tr>
               )}
               {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
                 <tr>
-                  <td colSpan={6} className="empty-row">No risks yet. Accept a candidate or record a scored risk.</td>
+                  <td colSpan={7} className="empty-row">No risks yet. Accept a candidate or record a scored risk.</td>
                 </tr>
               )}
               {rows.map((r) => (
@@ -2625,9 +2630,15 @@ function Risks({ modelId }: { modelId: string }) {
                       return label;
                     })()}
                   </td>
-                  <td>{String(r.calculated_score)}</td>
+                  <td className="kicker">
+                    {breakdownSummary(r.breakdown)}
+                    {r.override_score != null ? " (override)" : ""}
+                  </td>
+                  <td>{riskScoreText(String(r.scoring_method), Number(r.calculated_score))}</td>
                   <td>
-                    {`${String(r.final_score)}${r.level ? ` (${String(r.level)})` : ""}`}
+                    {`${riskScoreText(String(r.scoring_method), Number(r.final_score))}${
+                      r.level ? ` (${String(r.level)})` : ""
+                    }`}
                   </td>
                   <td>{prettyStatus(String(r.status))}</td>
                   <td>
@@ -2758,37 +2769,22 @@ function Risks({ modelId }: { modelId: string }) {
                 </ol>
               ) : null}
               <hr className="rule" />
-              <p className="kicker">Override uses {axes.label}</p>
-              <div className="row">
-                <label className="field-tight">
-                  <span className="kicker">Likelihood</span>
-                  <select
-                    aria-label="Override likelihood"
-                    value={likelihood}
-                    onChange={(e) => setLikelihood(Number(e.target.value))}
-                  >
-                    {axes.likelihood.map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="field-tight">
-                  <span className="kicker">Impact</span>
-                  <select
-                    aria-label="Override impact"
-                    value={impact}
-                    onChange={(e) => setImpact(Number(e.target.value))}
-                  >
-                    {axes.impact.map((n) => (
-                      <option key={n} value={n}>
-                        {n}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+              <p className="kicker">
+                Override uses {model.label}
+                {selected.breakdown?.method !== model.method
+                  ? ` — this risk was scored with ${String(selected.scoring_method)}, so it is overridden with that method`
+                  : ""}
+              </p>
+              <ScoringForm
+                shape={
+                  selected.breakdown?.method === model.method
+                    ? model
+                    : { ...model, method: selected.breakdown?.method ?? model.method }
+                }
+                value={overrideBreakdown ?? selected.breakdown ?? blankBreakdown(model)}
+                label="Override breakdown"
+                onChange={setOverrideBreakdown}
+              />
               <label className="field-tight">
                 <span className="kicker">Override reason</span>
                 <textarea
@@ -2802,10 +2798,21 @@ function Risks({ modelId }: { modelId: string }) {
               <button
                 className="btn"
                 type="button"
-                disabled={override.isPending || !riskOverrideValid(likelihood, impact, overrideReason)}
+                disabled={
+                  override.isPending ||
+                  !overrideBreakdown ||
+                  !riskOverrideValid(overrideBreakdown, overrideReason) ||
+                  selected.breakdown?.method !== model.method
+                }
                 onClick={() => {
-                  if (!riskOverrideValid(likelihood, impact, overrideReason)) {
-                    toast("Override needs likelihood, impact, and a reason");
+                  if (selected.breakdown?.method !== model.method) {
+                    toast(
+                      `This risk was scored with ${String(selected.scoring_method)}; the active model scores with ${model.method}`,
+                    );
+                    return;
+                  }
+                  if (!overrideBreakdown || !riskOverrideValid(overrideBreakdown, overrideReason)) {
+                    toast("Override needs a complete breakdown and a reason");
                     return;
                   }
                   override.mutate(String(selected.id));
@@ -3626,89 +3633,354 @@ function Audit({ modelId }: { modelId: string }) {
   );
 }
 
-function parseRiskAxes(models: Array<Record<string, unknown>> | undefined): {
-  likelihood: number[];
-  impact: number[];
-  label: string;
-} {
-  const fallback = {
+// The active risk model's method, factor set, axes, and ladder. A stored definition that cannot
+// score with its own method falls back to the platform defaults, matching what the server does
+// when it normalizes a definition.
+function parseRiskModel(models: Array<Record<string, unknown>> | undefined): RiskModelShape {
+  const fallback: RiskModelShape = {
+    method: "dread",
+    factors: [...DREAD_FACTORS],
     likelihood: [1, 2, 3, 4, 5],
     impact: [1, 2, 3, 4, 5],
-    label: "Default 5x5@1.0.0",
+    bands: DREAD_BANDS,
+    label: "Default DREAD@1.0.0",
   };
   if (!models?.length) return fallback;
   const orgDefault = models.find((m) => m.is_default && m.organization_id);
   const anyDefault = models.find((m) => m.is_default);
   const chosen = orgDefault ?? anyDefault ?? models[0];
   if (!chosen) return fallback;
-  let def: { likelihood?: unknown; impact?: unknown } = {};
+  let def: Record<string, unknown> = {};
   const raw = chosen.definition_json ?? chosen.definition;
   if (typeof raw === "string") {
     try {
-      def = JSON.parse(raw) as { likelihood?: unknown; impact?: unknown };
+      def = JSON.parse(raw) as Record<string, unknown>;
     } catch {
       return fallback;
     }
   } else if (raw && typeof raw === "object") {
-    def = raw as { likelihood?: unknown; impact?: unknown };
+    def = raw as Record<string, unknown>;
   }
-  const likelihood = Array.isArray(def.likelihood)
-    ? def.likelihood.map(Number).filter((n) => Number.isFinite(n))
-    : fallback.likelihood;
-  const impact = Array.isArray(def.impact)
-    ? def.impact.map(Number).filter((n) => Number.isFinite(n))
-    : fallback.impact;
-  if (!likelihood.length || !impact.length) return fallback;
+  const method: RiskMethod =
+    def.method === "cvss_31" || def.method === "matrix" || def.method === "dread"
+      ? def.method
+      : "dread";
+  const factors = Array.isArray(def.factors)
+    ? def.factors.filter((factor): factor is string => typeof factor === "string")
+    : fallback.factors;
+  const axis = (value: unknown, fallbackAxis: number[]): number[] => {
+    const parsed = Array.isArray(value)
+      ? value.map(Number).filter((n) => Number.isFinite(n))
+      : [];
+    return parsed.length ? parsed : fallbackAxis;
+  };
+  const bands = Array.isArray(def.bands)
+    ? def.bands
+        .map((band) => band as { max?: unknown; level?: unknown })
+        .filter((band) => Number.isFinite(Number(band.max)) && typeof band.level === "string")
+        .map((band) => ({ max: Number(band.max), level: String(band.level) }))
+    : [];
   return {
-    likelihood,
-    impact,
+    method,
+    factors: factors.length ? factors : fallback.factors,
+    likelihood: axis(def.likelihood, fallback.likelihood),
+    impact: axis(def.impact, fallback.impact),
+    bands: bands.length ? bands : defaultBands(method),
     label: `${String(chosen.name)}@${String(chosen.version)}`,
   };
 }
 
-function RiskMatrix({
-  items,
-  axes,
+/// The factor keys as a human reads them: `affected_users` is "Affected users".
+function factorLabel(factor: string): string {
+  const words = factor.replace(/_/g, " ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/// A metric key as a human reads it: `attack_vector` is "Attack vector".
+function metricLabel(key: string): string {
+  return factorLabel(key);
+}
+
+const DREAD_FACTOR_RANGE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/// The platform's own ladders, used when the API has not answered yet or a model carries none.
+/// The server always normalizes a stored definition, so these are a preview fallback only.
+const DREAD_BANDS = [
+  { max: 14, level: "low" },
+  { max: 24, level: "medium" },
+  { max: 30, level: "high" },
+  { max: Number.MAX_SAFE_INTEGER, level: "critical" },
+];
+const MATRIX_BANDS = [
+  { max: 5, level: "low" },
+  { max: 10, level: "medium" },
+  { max: 15, level: "high" },
+  { max: Number.MAX_SAFE_INTEGER, level: "critical" },
+];
+const CVSS_BANDS = [
+  { max: 39, level: "low" },
+  { max: 69, level: "medium" },
+  { max: 89, level: "high" },
+  { max: Number.MAX_SAFE_INTEGER, level: "critical" },
+];
+
+/// The ladder a method falls back to, mirroring the engine's own defaults.
+function defaultBands(method: RiskMethod): Array<{ max: number; level: string }> {
+  switch (method) {
+    case "matrix":
+      return MATRIX_BANDS;
+    case "cvss_31":
+      return CVSS_BANDS;
+    case "dread":
+      return DREAD_BANDS;
+  }
+}
+
+/// A blank breakdown for a method, seeded with the middle of each range so the form opens on a
+/// scorable value rather than an invalid one.
+function blankBreakdown(shape: RiskModelShape): RiskBreakdown {
+  switch (shape.method) {
+    case "dread":
+      return {
+        method: "dread",
+        factors: shape.factors.map((factor) => ({ factor, value: 5 })),
+      };
+    case "matrix":
+      return {
+        method: "matrix",
+        likelihood: shape.likelihood[Math.floor(shape.likelihood.length / 2)] ?? 1,
+        impact: shape.impact[Math.floor(shape.impact.length / 2)] ?? 1,
+      };
+    case "cvss_31":
+      return {
+        method: "cvss_31",
+        attack_vector: "network",
+        attack_complexity: "low",
+        privileges_required: "none",
+        user_interaction: "none",
+        scope: "unchanged",
+        confidentiality: "high",
+        integrity: "high",
+        availability: "high",
+      };
+  }
+}
+
+/// The band a preview reads as for a method whose score is not the DREAD total. A CVSS base score
+/// is tenths, which is what the ladder counts; a matrix total is the product of the axes.
+function breakdownTotal(breakdown: RiskBreakdown): number {
+  switch (breakdown.method) {
+    case "matrix":
+      return breakdown.likelihood * breakdown.impact;
+    case "cvss_31":
+      return 0;
+    case "dread":
+      return riskBreakdownTotal(breakdown);
+  }
+}
+
+/// The current selections of a form, whatever method they belong to: keyed by factor name for
+/// DREAD, `likelihood`/`impact` for the matrix, and metric key for CVSS.
+function breakdownValues(value: RiskBreakdown): Record<string, string> {
+  switch (value.method) {
+    case "dread":
+      return Object.fromEntries(value.factors.map((row) => [row.factor, String(row.value)]));
+    case "matrix":
+      return { likelihood: String(value.likelihood), impact: String(value.impact) };
+    case "cvss_31":
+      return Object.fromEntries(
+        CVSS31_METRICS.map(([key]) => [key, String(value[key] ?? "")]),
+      );
+  }
+}
+
+/// Turns the form's selections back into the breakdown its method submits.
+function valuesToBreakdown(
+  method: RiskMethod,
+  shape: RiskModelShape,
+  values: Record<string, string>,
+): RiskBreakdown {
+  switch (method) {
+    case "dread":
+      return {
+        method: "dread",
+        factors: shape.factors.map((factor) => ({
+          factor,
+          value: Number(values[factor] ?? 5),
+        })),
+      };
+    case "matrix":
+      return {
+        method: "matrix",
+        likelihood: Number(values.likelihood ?? shape.likelihood[0] ?? 1),
+        impact: Number(values.impact ?? shape.impact[0] ?? 1),
+      };
+    case "cvss_31":
+      return {
+        method: "cvss_31",
+        ...Object.fromEntries(CVSS31_METRICS.map(([key]) => [key, values[key] ?? ""])),
+      };
+  }
+}
+
+/// The controls for one method's scores, driven by the model's own factor set or axes so the form
+/// always matches what the server will accept.
+function scoringControls(
+  method: RiskMethod,
+  shape: RiskModelShape,
+  values: Record<string, string>,
+  setValue: (key: string, value: string) => void,
+  setAll: (value: string) => void,
+): ReactNode {
+  switch (method) {
+    case "dread":
+      return (
+        <div className="row row-wrap">
+          {shape.factors.map((factor) => (
+            <label className="field-tight" key={factor}>
+              <span className="kicker">{factorLabel(factor)}</span>
+              <select
+                aria-label={`Risk ${factor}`}
+                value={values[factor] ?? "5"}
+                onChange={(e) => setValue(factor, e.target.value)}
+              >
+                {DREAD_FACTOR_RANGE.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <label className="field-tight">
+            <span className="kicker">Set all</span>
+            <select
+              aria-label="Set every risk factor"
+              value={values[shape.factors[0]] ?? "5"}
+              onChange={(e) => setAll(e.target.value)}
+            >
+              {DREAD_FACTOR_RANGE.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      );
+    case "matrix":
+      return (
+        <div className="row">
+          <label className="field-tight">
+            <span className="kicker">Likelihood</span>
+            <select
+              aria-label="Risk likelihood"
+              value={values.likelihood ?? String(shape.likelihood[0] ?? 1)}
+              onChange={(e) => setValue("likelihood", e.target.value)}
+            >
+              {shape.likelihood.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field-tight">
+            <span className="kicker">Impact</span>
+            <select
+              aria-label="Risk impact"
+              value={values.impact ?? String(shape.impact[0] ?? 1)}
+              onChange={(e) => setValue("impact", e.target.value)}
+            >
+              {shape.impact.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      );
+    case "cvss_31":
+      return (
+        <div className="row row-wrap">
+          {CVSS31_METRICS.map(([key, abbreviation, metricValues]) => (
+            <label className="field-tight" key={key}>
+              <span className="kicker">
+                {abbreviation} · {metricLabel(key)}
+              </span>
+              <select
+                aria-label={`CVSS ${key}`}
+                value={values[key] ?? metricValues[0]}
+                onChange={(e) => setValue(key, e.target.value)}
+              >
+                {metricValues.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ))}
+        </div>
+      );
+  }
+}
+
+/// A scoring form for the active model's method. DREAD and the matrix show the total they will
+/// store; CVSS shows the vector, because the base score is the engine's arithmetic to make.
+///
+/// The model's method drives the form. A value in another method is rendered as that method's blank
+/// (through `toValue`), so no combination of model and stored risk can leave the form empty with no
+/// way to submit.
+function ScoringForm({
+  shape,
+  value,
   label,
+  onChange,
 }: {
-  items: Array<Record<string, unknown>>;
-  axes: { likelihood: number[]; impact: number[] };
+  shape: RiskModelShape;
+  value: RiskBreakdown;
   label: string;
+  onChange: (next: RiskBreakdown) => void;
 }) {
-  const likelihood = axes.likelihood;
-  const impact = [...axes.impact].reverse();
-  const cells = impact.map((impactValue) =>
-    likelihood.map(
-      (likelihoodValue) =>
-        items.filter(
-          (r) =>
-            Number(r.final_likelihood ?? r.calculated_likelihood) === likelihoodValue &&
-            Number(r.final_impact ?? r.calculated_impact) === impactValue,
-        ).length,
-    ),
-  );
+  const active = value.method === shape.method ? value : blankBreakdown(shape);
+  const values = breakdownValues(active);
+  const total = breakdownTotal(active);
+  const preview =
+    active.method === "cvss_31"
+      ? breakdownSummary(active)
+      : `score ${riskScoreText(active.method, total)} (${riskLevelFor(total, shape.bands)})`;
+  const setValue = (key: string, next: string) =>
+    onChange(valuesToBreakdown(shape.method, shape, { ...values, [key]: next }));
+  const setAll = (next: string) =>
+    onChange(
+      valuesToBreakdown(
+        shape.method,
+        shape,
+        Object.fromEntries(shape.factors.map((factor) => [factor, next])),
+      ),
+    );
   return (
-    <div>
+    <div className="stack-sm">
       <p className="kicker">
-        {label}: cell counts use the final score after any override. Likelihood increases right; impact increases
-        up.
+        {label}: {describedMethod(shape.method)} — {preview}
       </p>
-      <div
-        className="matrix"
-        role="img"
-        aria-label={`Risk matrix ${label}`}
-        style={{ gridTemplateColumns: `repeat(${likelihood.length}, 40px)` }}
-      >
-        {cells.flatMap((row, y) =>
-          row.map((count, x) => (
-            <div key={`${x}-${y}`} className={`matrix-cell ${count ? "hot" : ""}`}>
-              {count || ""}
-            </div>
-          )),
-        )}
-      </div>
+      {scoringControls(shape.method, shape, values, setValue, setAll)}
     </div>
   );
+}
+
+/// How a method reads to a person, for the form's caption.
+function describedMethod(method: RiskMethod): string {
+  switch (method) {
+    case "dread":
+      return "five factors, each 1–10, summed";
+    case "matrix":
+      return "likelihood x impact";
+    case "cvss_31":
+      return "the eight CVSS v3.1 base metrics";
+  }
 }
 
 function Remediation({ modelId }: { modelId: string }) {

@@ -131,7 +131,7 @@ pub fn render_technical(
         analysis => context! {
             id => analysis_id.unwrap_or("n/a"),
             rule_pack_version => rule_pack_version,
-            risk_model_version => "5x5@1.0.0",
+            risk_model_version => "DREAD@1.0.0",
         },
         architecture => context! {
             summary => architecture_summary(model),
@@ -194,8 +194,9 @@ fn requirement_lines(requirements: &[SecurityRequirement]) -> Vec<String> {
 }
 
 /// The gate's view of a report's risk rows when the caller did not hand one over. The level is
-/// resolved against the default 5x5 ladder, which is the numeric threshold this rule used before
-/// the gate owned it; a caller with an active model passes its own decision instead.
+/// resolved against the built-in DREAD ladder, which is what an offline file can be scored
+/// against: a file carries no risk model, so a caller with an active model passes its own
+/// decision instead.
 fn gate_risks(risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
     let def = crate::engines::risk::RiskModelDef::default();
     risks
@@ -278,6 +279,7 @@ pub fn render_executive(
     } else {
         String::new()
     };
+    let def = crate::engines::risk::RiskModelDef::default();
     tmpl.render(context! {
         posture => posture,
         risk_overview => format!(
@@ -287,9 +289,11 @@ pub fn render_executive(
             open_high_findings
         ),
         top_risks => item_list(risks.iter().take(5).map(|r| {
+            let scored = crate::engines::risk::risk_level(&def, r.final_score);
+            let total = risk_score_text(r);
             match r.threat_id.as_deref().and_then(|id| evidence_for_threat(id, threats, evidence)) {
-                Some(text) => format!("{} (score {}) — {}", r.title, r.final_score, text),
-                None => format!("{} (score {})", r.title, r.final_score),
+                Some(text) => format!("{} (score {}, {}) — {}", r.title, total, scored, text),
+                None => format!("{} (score {}, {})", r.title, total, scored),
             }
         }), format),
         control_coverage => format!("{}/{} controls implemented or verified", verified, controls.len()),
@@ -470,6 +474,16 @@ fn control_line(
     line
 }
 
+/// A risk's total as a reader expects it. A CVSS risk stores tenths of the published base score, so
+/// it prints as `9.8` rather than `98`; the other methods' totals are already integers.
+fn risk_score_text(risk: &Risk) -> String {
+    if risk.scoring_method == "cvss_31" {
+        format!("{:.1}", risk.final_score as f64 / 10.0)
+    } else {
+        risk.final_score.to_string()
+    }
+}
+
 fn risk_lines<'a>(
     risks: &'a [Risk],
     scenarios: &'a [ThreatScenario],
@@ -477,7 +491,9 @@ fn risk_lines<'a>(
     risks.iter().map(move |risk| {
         let mut line = format!(
             "{} score={} status={}",
-            risk.title, risk.final_score, risk.status
+            risk.title,
+            risk_score_text(risk),
+            risk.status
         );
         if let Some(id) = risk
             .scenario_id
@@ -1008,15 +1024,12 @@ boundaries:
             scenario_id: None,
             title: "Missing auth".into(),
             status: "open".into(),
-            calculated_likelihood: 4,
-            calculated_impact: 4,
-            calculated_score: 16,
-            override_likelihood: None,
-            override_impact: None,
+            scoring_method: "dread".into(),
+            calculated_breakdown_json: r#"{"method":"dread","factors":[{"factor":"damage","value":6},{"factor":"reproducibility","value":5},{"factor":"exploitability","value":5},{"factor":"affected_users","value":5},{"factor":"discoverability","value":4}]}"#.into(),
+            calculated_score: 25,
+            override_breakdown_json: None,
             override_score: None,
-            final_likelihood: 4,
-            final_impact: 4,
-            final_score: 16,
+            final_score: 25,
             override_reason: None,
             overridden_by: None,
             overridden_at: None,
@@ -1500,7 +1513,7 @@ boundaries:
         let mut scored = risk();
         scored.title = "Stolen session".into();
         scored.scenario_id = Some("s1".into());
-        scored.final_score = 20;
+        scored.final_score = 30;
         let scenario = ThreatScenario {
             id: "s1".into(),
             organization_id: "org".into(),
@@ -1538,14 +1551,75 @@ boundaries:
         .unwrap();
         assert!(
             body.contains(
-                "Stolen session score=20 status=open — scenario Insider copies the token"
+                "Stolen session score=30 status=open — scenario Insider copies the token"
             ),
             "{body}"
         );
         assert!(
-            body.contains("Orphan score score=16 status=open — scenario missing"),
+            body.contains("Orphan score score=25 status=open — scenario missing"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn a_cvss_risk_prints_its_published_base_score_rather_than_its_tenths() {
+        // The stored total is tenths (98 = 9.8), and the report is for a reader: printing 98 would
+        // report a score the method cannot produce.
+        let mut cvss = risk();
+        cvss.title = "Remote code execution".into();
+        cvss.scoring_method = "cvss_31".into();
+        cvss.calculated_breakdown_json = r#"{"method":"cvss_31","attack_vector":"network","attack_complexity":"low","privileges_required":"none","user_interaction":"none","scope":"unchanged","confidentiality":"high","integrity":"high","availability":"high"}"#.into();
+        cvss.calculated_score = 98;
+        cvss.final_score = 98;
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[cvss.clone()],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains("Remote code execution score=9.8 status=open"),
+            "{body}"
+        );
+        assert!(
+            !body.contains("score=98"),
+            "the tenths total must not leak into the report: {body}"
+        );
+
+        // The executive summary takes the same care with its top risks.
+        let executive = render_executive(
+            &model(),
+            &[threat()],
+            &[cvss],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(executive.contains("(score 9.8, critical)"), "{executive}");
     }
 
     #[test]

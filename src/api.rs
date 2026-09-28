@@ -1201,7 +1201,7 @@ async fn release_gate(
         policy.fail_on_level = level;
     }
     if let Some(score) = q.fail_on_risk_score {
-        policy.fail_on_risk_score = score;
+        policy.fail_on_risk_score = Some(score);
     }
     if let Some(severity) = q.fail_on_finding_severity {
         policy.fail_on_finding_severity = severity;

@@ -21,7 +21,7 @@
 - Deterministic Threat Engine with Built-in + YAML (built-in expression DSL) + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.
-- Risk model: default 5×5, configurable and multiple models.
+- Risk model: three selectable scoring methods — DREAD (default; five factors, each 1–10, summed), CVSS v3.1 (the eight base metrics), and Likelihood × Impact — each with an organization-configurable ladder and organization default.
 - Risk override with original calculated values preserved.
 - Control verification and implementation evidence.
 - Import/export, technical/executive reports, dashboard, CLI, REST and SSE.

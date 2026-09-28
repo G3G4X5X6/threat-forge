@@ -1,3 +1,6 @@
+import { CVSS31_METRICS, DREAD_FACTORS } from "../api";
+import type { RiskBreakdown } from "../api";
+
 export function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
@@ -113,16 +116,102 @@ export function reviewReasonValid(action: "accept" | "reject" | "suppress", reas
   return reason.trim().length > 0;
 }
 
-export function riskOverrideValid(likelihood: number, impact: number, reason: string): boolean {
-  return (
-    Number.isInteger(likelihood) &&
-    Number.isInteger(impact) &&
-    likelihood >= 1 &&
-    likelihood <= 5 &&
-    impact >= 1 &&
-    impact <= 5 &&
-    reason.trim().length > 0
+/** Whether a submitted breakdown can be scored, per method, and the override has a reason. */
+export function riskOverrideValid(breakdown: RiskBreakdown, reason: string): boolean {
+  return riskBreakdownValid(breakdown) && reason.trim().length > 0;
+}
+
+/** Whether a submitted breakdown is complete and inside its own method's ranges. */
+export function riskBreakdownValid(breakdown: RiskBreakdown): boolean {
+  switch (breakdown.method) {
+    case "dread": {
+      const values = breakdown.factors;
+      return (
+        values.length === DREAD_FACTORS.length &&
+        DREAD_FACTORS.every((factor) => values.some((row) => row.factor === factor)) &&
+        values.every(
+          (row) => Number.isInteger(row.value) && row.value >= 1 && row.value <= 10,
+        ) &&
+        new Set(values.map((row) => row.factor)).size === DREAD_FACTORS.length
+      );
+    }
+    case "matrix":
+      // The axes belong to the model, which the client has; the engine re-checks them and rejects
+      // rather than clamps.
+      return (
+        Number.isInteger(breakdown.likelihood) &&
+        Number.isInteger(breakdown.impact) &&
+        breakdown.likelihood >= 1 &&
+        breakdown.impact >= 1
+      );
+    case "cvss_31":
+      // The metric keys are the server's; a client only checks that each one carries a value, so a
+      // new metric does not have to be mirrored here before it can be submitted. The ranges are the
+      // engine's to enforce, and it rejects rather than clamps.
+      return CVSS31_METRICS.every(([key]) => String(breakdown[key] ?? "").length > 0);
+  }
+}
+
+/** The DREAD total a breakdown adds up to, for previewing the band before it is saved. */
+export function riskBreakdownTotal(breakdown: RiskBreakdown): number {
+  if (breakdown.method !== "dread") return 0;
+  return breakdown.factors.reduce(
+    (total, row) => total + (Number.isFinite(row.value) ? row.value : 0),
+    0,
   );
+}
+
+/** The band a total reads as under the active ladder. The last band is open-ended. */
+export function riskLevelFor(total: number, bands: Array<{ max: number; level: string }>): string {
+  const ladder = bands.length
+    ? bands
+    : [
+        { max: 14, level: "low" },
+        { max: 24, level: "medium" },
+        { max: 30, level: "high" },
+        { max: Number.MAX_SAFE_INTEGER, level: "critical" },
+      ];
+  return ladder.find((band) => total <= band.max)?.level ?? ladder[ladder.length - 1].level;
+}
+
+/**
+ * How a stored breakdown reads in a table cell or a report line:
+ * `D8 R6 E7 A5 X4` for DREAD, `L4 x I3` for the matrix, `AV:N/AC:L/...` for CVSS.
+ */
+export function breakdownSummary(breakdown: RiskBreakdown | undefined): string {
+  if (!breakdown) return "—";
+  switch (breakdown.method) {
+    case "dread":
+      return breakdown.factors
+        .map((row) => `${row.factor.charAt(0).toUpperCase()}${row.value}`)
+        .join(" ");
+    case "matrix":
+      return `L${breakdown.likelihood} x I${breakdown.impact}`;
+    case "cvss_31":
+      return CVSS31_METRICS.map(
+        ([key, abbreviation]) => `${abbreviation}:${cvssCode(key, String(breakdown[key] ?? ""))}`,
+      ).join("/");
+  }
+}
+
+/** The single-letter vector code for a metric value, so a CVSS breakdown reads as a vector. */
+export function cvssCode(key: string, value: string): string {
+  const codes: Record<string, Record<string, string>> = {
+    attack_vector: { network: "N", adjacent: "A", local: "L", physical: "P" },
+    attack_complexity: { low: "L", high: "H" },
+    privileges_required: { none: "N", low: "L", high: "H" },
+    user_interaction: { none: "N", required: "R" },
+    scope: { unchanged: "U", changed: "C" },
+    confidentiality: { none: "N", low: "L", high: "H" },
+    integrity: { none: "N", low: "L", high: "H" },
+    availability: { none: "N", low: "L", high: "H" },
+  };
+  return codes[key]?.[value] ?? "?";
+}
+
+/** A stored row's score as a reader expects it: a CVSS base score is in tenths. */
+export function riskScoreText(method: string, score: number): string {
+  return method === "cvss_31" ? (score / 10).toFixed(1) : String(score);
 }
 
 export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer", "reject"] as const;

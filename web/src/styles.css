@@ -505,27 +505,6 @@ select:disabled {
   color: var(--ink);
   border-bottom-color: var(--patina);
 }
-.matrix {
-  display: grid;
-  grid-template-columns: repeat(5, 40px);
-  gap: 1px;
-  background: var(--ink);
-  width: max-content;
-  padding: 1px;
-}
-.matrix-cell {
-  width: 40px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  font-size: var(--text-xs);
-  background: var(--sheet);
-}
-.matrix-cell.hot {
-  background: var(--oxide);
-  color: var(--accent-ink);
-}
-
 .page {
   padding: var(--space-9) var(--space-9) 48px;
   display: grid;

@@ -12,7 +12,7 @@ use crate::domain::{
     TeamMemberView, TenantCtx, User,
 };
 use crate::engines::attack::{embedded_slim_json, load_embedded_slim, SlimAttackCatalog};
-use crate::engines::risk::{self, RiskModelDef};
+use crate::engines::risk::RiskModelDef;
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now};
 
@@ -3158,7 +3158,7 @@ pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppRe
     Ok(json.map(|j| RiskModelDef::parse(&j)).unwrap_or_default())
 }
 
-/// Label recorded on analysis runs, e.g. `Default 5x5@1.0.0`.
+/// Label recorded on analysis runs, e.g. `Default DREAD@1.0.0`.
 pub async fn default_risk_model_version(
     pool: &SqlitePool,
     organization_id: &str,
@@ -3173,7 +3173,7 @@ pub async fn default_risk_model_version(
     .await?;
     Ok(row
         .map(|(name, version)| format!("{name}@{version}"))
-        .unwrap_or_else(|| "Default 5x5@1.0.0".into()))
+        .unwrap_or_else(|| "Default DREAD@1.0.0".into()))
 }
 
 pub async fn list_roles(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Role>> {
@@ -3271,14 +3271,24 @@ pub async fn create_risk_model(
     let id = new_id();
     let ts = now();
     let mut definition = serde_json::to_value(&req.definition)?;
-    // A definition without bands gets a ladder scaled to its own axes, so a 3x3 matrix can
-    // reach `critical` instead of capping out at the fixed 5x5 thresholds.
-    let mut parsed = RiskModelDef::parse(&serde_json::to_string(&definition)?);
-    if parsed.bands.is_empty() {
-        parsed.bands = risk::bands_for_axes(&parsed.likelihood, &parsed.impact);
-        if let Value::Object(map) = &mut definition {
-            map.insert("bands".into(), serde_json::to_value(&parsed.bands)?);
-        }
+    // The definition is normalized before it is stored: a damaged definition would otherwise sit in
+    // the table and be silently replaced by the built-in default on every read, so what the row
+    // says and what scores risks would disagree. Every part the method scores with is written back,
+    // including the axes a matrix falls back to.
+    let parsed = RiskModelDef::parse(&serde_json::to_string(&definition)?);
+    let normalized = parsed.normalized();
+    if let Value::Object(map) = &mut definition {
+        map.insert("method".into(), serde_json::to_value(normalized.method)?);
+        map.insert("factors".into(), serde_json::to_value(&normalized.factors)?);
+        map.insert(
+            "likelihood".into(),
+            serde_json::to_value(normalized.likelihood_axis())?,
+        );
+        map.insert(
+            "impact".into(),
+            serde_json::to_value(normalized.impact_axis())?,
+        );
+        map.insert("bands".into(), serde_json::to_value(&normalized.bands)?);
     }
     let definition = serde_json::to_string(&definition)?;
     let is_default = req.is_default.unwrap_or(false);

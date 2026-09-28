@@ -42,7 +42,7 @@ export const ADMIN_SECTIONS = [
   {
     id: "risk-models",
     label: "Risk models",
-    blurb: "How this organization scores likelihood and impact.",
+    blurb: "How this organization scores DREAD: the factor set and the low–critical ladder.",
   },
   {
     id: "rules",

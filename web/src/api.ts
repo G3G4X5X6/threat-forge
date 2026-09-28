@@ -41,18 +41,72 @@ export type RiskTreatmentCoverage = {
 
 /**
  * A risk row. `level` is the band its `final_score` reads as under the active risk model, which
- * the server computes so a configured matrix (a 3x3, or one with custom bands) is labeled
- * correctly instead of being measured against a hardcoded 5x5 ladder.
+ * the server computes so a configured ladder is labeled correctly.
+ *
+ * Three scoring methods coexist: DREAD (five factors, each 1..10, summed), CVSS v3.1 (the eight
+ * base metrics, 0.0–10.0), and Likelihood × Impact (the product of two axes). `scoring_method` and
+ * `breakdown` say which one produced this row, and the breakdown is the audit history behind the
+ * total.
  */
+export type RiskFactor = { factor: string; value: number };
+
+export type RiskMethod = "dread" | "cvss_31" | "matrix";
+
+export type DreadBreakdown = { method: "dread"; factors: RiskFactor[] };
+export type MatrixBreakdown = { method: "matrix"; likelihood: number; impact: number };
+export type CvssBreakdown = { method: "cvss_31" } & Record<string, string>;
+export type RiskBreakdown = DreadBreakdown | MatrixBreakdown | CvssBreakdown;
+
 export type RiskRow = {
   id: string;
   title: string;
   status: string;
+  scoring_method: RiskMethod;
+  calculated_score: number;
   final_score: number;
+  override_score?: number | null;
   level: string;
+  breakdown: RiskBreakdown;
   threat_id: string | null;
   scenario_id?: string | null;
   [key: string]: unknown;
+};
+
+/** The five DREAD factors, in the order the platform presents them. */
+export const DREAD_FACTORS = [
+  "damage",
+  "reproducibility",
+  "exploitability",
+  "affected_users",
+  "discoverability",
+] as const;
+
+/**
+ * The eight CVSS v3.1 base metrics, in specification order: [stored key, vector abbreviation,
+ * accepted values]. The order is what makes an assembled vector string valid.
+ */
+export const CVSS31_METRICS: Array<readonly [string, string, readonly string[]]> = [
+  ["attack_vector", "AV", ["network", "adjacent", "local", "physical"]],
+  ["attack_complexity", "AC", ["low", "high"]],
+  ["privileges_required", "PR", ["none", "low", "high"]],
+  ["user_interaction", "UI", ["none", "required"]],
+  ["scope", "S", ["unchanged", "changed"]],
+  ["confidentiality", "C", ["none", "low", "high"]],
+  ["integrity", "I", ["none", "low", "high"]],
+  ["availability", "A", ["none", "low", "high"]],
+] as const;
+
+/** The score ladder an organization's active risk model carries. */
+export type RiskBand = { max: number; level: string };
+
+/** The active risk model's method, factors, and ladder. */
+export type RiskModelShape = {
+  method: RiskMethod;
+  factors: string[];
+  likelihood: number[];
+  impact: number[];
+  bands: RiskBand[];
+  label: string;
 };
 
 /** One reason the release gate refuses a model, with a stable code and the offending record. */
@@ -477,7 +531,12 @@ export const client = {
     api<TreatmentCoverage>(`/threat-models/${id}/treatment-coverage`),
   createRisk: (
     modelId: string,
-    body: { title: string; likelihood: number; impact: number; threat_id?: string; scenario_id?: string },
+    body: {
+      title: string;
+      breakdown: RiskBreakdown;
+      threat_id?: string;
+      scenario_id?: string;
+    },
   ) =>
     api<Record<string, unknown>>(`/threat-models/${modelId}/risks`, {
       method: "POST",
@@ -658,10 +717,8 @@ export const client = {
       method: "POST",
       body: JSON.stringify({ action, ids, reason }),
     }),
-  overrideRisk: (
-    id: string,
-    body: { likelihood: number; impact: number; reason: string },
-  ) => api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
+  overrideRisk: (id: string, body: { breakdown: RiskBreakdown; reason: string }) =>
+    api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
   treatRisk: (id: string, body: { strategy: string; notes?: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
   patchRiskStatus: (id: string, body: { status: string; notes?: string }) =>

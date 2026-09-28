@@ -1,29 +1,82 @@
 # Risk Engine
 
-## Default
-5×5 Likelihood × Impact (global seeded model `Default 5x5@1.0.0`).
+## Three methods
+A risk is scored with one of three methods. The **risk model** the organization points itself at
+decides which, and each scored risk records the method that produced its numbers, so a model change
+re-labels bands without changing what the stored numbers mean.
+
+| Method | `method` | Input (breakdown) | Score |
+| --- | --- | --- | --- |
+| DREAD (default) | `dread` | `damage`, `reproducibility`, `exploitability`, `affected_users`, `discoverability`, each 1–10 | the sum, 5–50 |
+| CVSS v3.1 | `cvss_31` | the eight CVSS v3.1 base metrics | the published base score, 0.0–10.0, stored in tenths |
+| Likelihood × Impact | `matrix` | `likelihood` and `impact`, each from the model's own axis | the product |
+
+The three global models are seeded as `Default DREAD@1.0.0` (the platform default),
+`CVSS v3.1 base@1.0.0`, and `Likelihood x Impact 5x5@1.0.0`. An organization stores its own model
+for a method and sets it as the organization default, which is what overrides them.
+
+### DREAD
+The five factors and the official ladder: `5-14 low`, `15-24 medium`, `25-30 high`, `31+ critical`.
+
+### CVSS v3.1
+The eight base metrics are scored with the specification's own formula (section 7.1), including the
+scope-dependent Privileges Required weights, the impact sub-score, and the Roundup to one decimal
+place. The engine's unit tests pin the specification's worked examples (9.8, 6.1, 3.8, 6.9) against
+their vectors. The severity ladder is the specification's table: `0.0-3.9 low`, `4.0-6.9 medium`,
+`7.0-8.9 high`, `9.0-10.0 critical`.
+
+The stored `calculated_score` is the base score in tenths (`round(base * 10)`, so 9.8 is 98), which
+keeps the score column integral and the ladder comparable with the other methods. The breakdown
+keeps the exact metric values, and the risk payload carries the canonical vector string
+(`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`). A vector with no impact sub-score is 0.0 whatever
+the exploitability metrics say, as the specification requires.
+
+### Likelihood × Impact
+The score is the product of the two axes. The default ladder is the classic quarters of the product
+range: a 5×5 reads `1-5 low`, `6-10 medium`, `11-15 high`, `16+ critical`, and a 3×3 scales the same
+way to `1-1 low`, `2-3 medium`, `4-6 high`, `7+ critical`, so a small matrix can still reach
+`critical`. An organization can supply its own `bands`.
 
 ## Bands
-A model carries its own **score ladder**: ascending `bands` of `{max, level}` where every score up to and including `max` reads as `level`. A definition without bands falls back to the 5×5 ladder (`1-5 low`, `6-11 medium`, `12-19 high`, `20+ critical`), so an older stored definition keeps working. `POST /risk-models` fills bands scaled to the definition's own axes when the caller does not supply them: the top of the matrix is always `critical`. Without that, a 3×3 matrix caps at 9 and could never read high or critical against the fixed 5×5 cutoffs.
+A model carries its own **score ladder**: ascending `bands` of `{max, level}` where every score up
+to and including `max` reads as `level`. A definition without bands gets its method's own default
+ladder.
 
-The band is **computed on read**, never stored: risk payloads carry `level` derived from `final_score` against the active model, so re-pointing an organization at another risk model re-labels every existing risk. A risk model whose bands are unusable (blank level, no rows) falls back to the default ladder; stored bands are sorted, de-duplicated, and their last entry is treated as open-ended so a score above every cutoff still has a level.
+The band is **computed on read**, never stored: risk payloads carry `level` derived from
+`final_score` against the active model, so re-pointing an organization at another model re-labels
+every existing risk. A ladder whose rows are unusable (blank level, no rows) falls back to the
+method's ladder; stored bands are sorted, de-duplicated, and their last entry is treated as
+open-ended so a score above every cutoff still has a level.
 
-## Extensibility
-Multiple risk models are supported. Organizations can store additional matrices and set one as the **organization default**. When present, the org default overrides the global default for:
+Because the three methods do not share a numeric scale, `level` — not a raw score — is what a gate,
+a report, or a canvas overlay compares.
 
-- Threat candidate / library accept scoring (`from_severity_with`)
-- Risk override scoring (`score_with`)
-- Analysis run `risk_model_version` label (`Name@version`)
-- Every risk's `level`
+## The definition
+`POST /risk-models` (`admin`) stores a definition naming the method:
 
-Admin: create models (optionally as default) and `POST /risk-models/{id}/default`. Workspace Risks loads `GET /risk-models` and renders the active matrix axes dynamically.
+```json
+{"method": "dread"}
+```
+
+Other methods:
+
+```json
+{"method": "cvss_31"}
+{"method": "matrix", "likelihood": [1, 2, 3, 4, 5], "impact": [1, 2, 3, 4, 5],
+ "bands": [{"max": 5, "level": "low"}, {"max": 10, "level": "medium"}, {"max": 15, "level": "high"}]}
+```
+
+The definition is **normalized before it is stored**: the method's own factors and axes are filled
+in where they are missing or unusable, and a missing ladder becomes the method's default. Storing
+what the engine would actually use keeps the row from claiming one thing while scoring another. A
+definition that names no method is read as DREAD, which is what the platform scored with before
+there was a choice.
 
 ## Risk record
-calculated_likelihood
-calculated_impact
+scoring_method
+calculated_breakdown_json
 calculated_score
-override_likelihood
-override_impact
+override_breakdown_json
 override_score
 final_score
 override_reason
@@ -31,13 +84,46 @@ overridden_by
 overridden_at
 override_direction
 level (computed, not stored)
+vector (computed from a CVSS breakdown)
 
-Original calculated values are immutable history.
+Original calculated values are immutable history. `*_breakdown_json` holds the submitted breakdown
+tagged with its method (`{"method": "dread", "factors": [...]}`, the eight CVSS metrics, or the two
+axes), so the score can always be re-derived from it.
 
-`POST /threat-models/{id}/risks` records a manual risk (`model.write`). Body: `title`, `likelihood`, `impact`, optional `threat_id` and `scenario_id`. Both axes must exist on the active risk model; the product is stored as calculated and final score with no override. A scenario must belong to this model; when `threat_id` is omitted it is copied from that scenario, and when both are set they must match. A threat without a scenario must belong to this model. The call does not create a finding or a revision. Audit action is `create` on resource `risk`.
+`POST /threat-models/{id}/risks` records a manual risk (`model.write`). Body: `title`, `breakdown`,
+optional `threat_id` and `scenario_id`. The breakdown has to match the active model's method, every
+value has to be inside that method's range, and a mismatch or an out-of-range value is a `400` that
+names the offending input rather than a clamp: a stored score always equals the breakdown the
+analyst submitted. The sum or product is stored as calculated and final score with no override. A
+scenario must belong to this model; when `threat_id` is omitted it is copied from that scenario, and
+when both are set they must match. A threat without a scenario must belong to this model. The call
+does not create a finding or a revision. Audit action is `create` on resource `risk`.
+
+## Rule-generated risks
+A rule engine knows a candidate's severity, not a full breakdown. Accepting a candidate or
+instantiating a library threat therefore derives a defensible starting point per method and records
+it as *calculated*, not as a human judgement:
+
+- **DREAD** — every factor is set to the severity's point on the 1–10 scale (critical 10, high 8,
+  medium 6, low 4, otherwise 2), so the estimate never reads lower than the severity it came from.
+- **Likelihood × Impact** — both axes take the middle of their own axis, so an accepted candidate
+  does not arrive at either end of the matrix.
+- **CVSS v3.1** — the impact metrics are ranked by severity (critical/high all High, medium
+  Confidentiality High and the rest Low, otherwise all Low) with the most exposed exploitability
+  reading (network, no privileges, no interaction).
+
+The analyst reviews the result: a rule cannot see the scenario's damage, reproducibility, or
+discoverability directly.
 
 ## Override
-`POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact`, and `reason`. Both axes must belong to the active risk model -- the same check `create_risk` makes, so an out-of-matrix value is rejected rather than silently clamped. `override_direction` records `up` or `down`: a **downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an escalation is recorded with the same shape so the two directions stay comparable. The audit event carries the reason and the direction.
+`POST /risks/{id}/override` (`risk.override`) requires `breakdown` and `reason`. The override keeps
+the risk's own method: a breakdown for another method is rejected, because scoring a DREAD sum
+against a CVSS base score would compare two different scales. Re-score the whole model instead. The
+breakdown must satisfy the active model (the same check `create_risk` makes), so an out-of-range
+value is rejected rather than silently clamped. `override_direction` records `up` or `down`: a
+**downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an
+escalation is recorded with the same shape so the two directions stay comparable. The audit event
+carries the reason, the direction, and the method.
 
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
@@ -45,7 +131,8 @@ Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle 
 **Acceptance is a risk decision**, so it needs `risk.override` rather than the plain `model.write` a treatment otherwise needs, and it requires `notes` as its justification. That holds on both paths that can record it (`treat` with `strategy=accept`, and `PATCH /risks/{id}/status` with `accepted`), so the status endpoint is not a soft way past the guard. An acceptance can carry `accept_expires_at` (its review date); omitted means it never expires. Recording a treatment is audited as action `treat` on resource `risk`.
 
 ## Residual risk
-Residual risk stays a human judgement recorded on the risk: the override is the justification, and the platform reports the state of the treatment chain rather than inventing a reduction formula.
+Residual risk stays a human judgement recorded on the risk: the override is the justification, and
+the platform reports the state of the treatment chain rather than inventing a reduction formula.
 
 ## Treatment coverage
 The documented flow runs `Risk -> Treatment -> Control -> Verification`, but a treatment records only a strategy and notes, and a control implementation links to a *threat*. Nothing joins a risk to a control directly, so "what mitigates this risk?" and "is that mitigation implemented?" had no answer.
@@ -54,5 +141,22 @@ The documented flow runs `Risk -> Treatment -> Control -> Verification`, but a t
 
 The projection is read-only and deliberately transitive: an explicit risk-control table could disagree with the threat-control relationship the platform already models and would give two ways to say the same thing. It does not change any score -- residual risk stays a human judgement recorded on the risk, so the platform reports the state of the treatment chain rather than inventing a reduction formula. Workspace shows the control count on each risk row, marks an unbacked mitigation, and repeats the derived state in the inspector.
 
-## Matrix
-Interactive matrix sized to the active model’s likelihood × impact axes, with live calculated/final score cell counts.
+## Admin and workspace
+Admin → Risk models lists every model with its method, scope, and which one is the default. The
+create buttons add an organization model for one of the three methods (DREAD, CVSS v3.1,
+Likelihood × Impact) and can set it as the organization default in the same step; any other
+organization model can be promoted later.
+
+Workspace Risks renders the active model's own form: five DREAD factors with the live total and the
+band it reads as, two axis selects for the matrix, or the eight CVSS base metric selects with the
+vector they assemble. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS
+score in tenths), calculated total, final total with its band, and status. The inspector opens the
+override on the risk's own recorded breakdown, so saving it unchanged is a no-op rather than a
+silent rescore.
+
+## Migration note
+The matrix columns are gone: `risks` carries `scoring_method`, `calculated_breakdown_json`,
+`override_breakdown_json`, and the three scores, and the request bodies take `breakdown` rather than
+`factors` or `likelihood`/`impact`. A file written before the platform carried a method is read as
+DREAD. Stored scores are never reinterpreted across methods: a risk keeps the method it was scored
+with, and only its band follows the active model's ladder.

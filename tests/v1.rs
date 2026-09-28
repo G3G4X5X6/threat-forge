@@ -179,6 +179,78 @@ impl TestApp {
     }
 }
 
+/// A DREAD breakdown whose five factors add up to `total`, spread as evenly as the 1..10 range
+/// allows. Tests that only care which band a risk lands in state the total they mean.
+fn dread(total: i64) -> Value {
+    let mut remaining = total;
+    let mut values: Vec<i64> = Vec::new();
+    for slot in 0..5 {
+        let rest = 5 - slot - 1;
+        let value = (remaining - rest).clamp(1, 10);
+        values.push(value);
+        remaining -= value;
+    }
+    json!({
+        "method": "dread",
+        "factors": [
+            {"factor": "damage", "value": values[0]},
+            {"factor": "reproducibility", "value": values[1]},
+            {"factor": "exploitability", "value": values[2]},
+            {"factor": "affected_users", "value": values[3]},
+            {"factor": "discoverability", "value": values[4]},
+        ],
+    })
+}
+
+/// A Likelihood x Impact breakdown: the product of the two axes is the score.
+fn matrix(likelihood: i64, impact: i64) -> Value {
+    json!({"method": "matrix", "likelihood": likelihood, "impact": impact})
+}
+
+/// A CVSS v3.1 breakdown. The eight base metrics are the specification's, so a test can state the
+/// vector it means and let the engine derive the base score.
+fn cvss(vector: &str) -> Value {
+    let mut value = serde_json::Map::new();
+    value.insert("method".into(), json!("cvss_31"));
+    for part in vector.split('/').skip(1) {
+        let (abbreviation, code) = part.split_once(':').expect("metric:value");
+        let key = match abbreviation {
+            "AV" => "attack_vector",
+            "AC" => "attack_complexity",
+            "PR" => "privileges_required",
+            "UI" => "user_interaction",
+            "S" => "scope",
+            "C" => "confidentiality",
+            "I" => "integrity",
+            "A" => "availability",
+            other => panic!("unknown CVSS abbreviation {other}"),
+        };
+        let metric = threat_forge::engines::risk::CVSS31_METRICS
+            .iter()
+            .find(|metric| metric.key == key)
+            .expect("known metric");
+        let stored = threat_forge::engines::risk::cvss31_value(key, code)
+            .unwrap_or_else(|| panic!("unknown code {code} for {key}"));
+        assert!(metric.values.contains(&stored));
+        value.insert(key.into(), json!(stored));
+    }
+    Value::Object(value)
+}
+
+/// A risk body with one factor deliberately out of the 1..10 range.
+fn dread_out_of_range() -> Value {
+    json!({
+        "method": "dread",
+        "factors": [
+            {"factor": "damage", "value": 11},
+            {"factor": "reproducibility", "value": 2},
+            {"factor": "exploitability", "value": 2},
+            {"factor": "affected_users", "value": 2},
+            {"factor": "discoverability", "value": 2},
+        ],
+    })
+}
+
 #[tokio::test]
 async fn v1_token_dashboard_template_and_lifecycle() {
     let mut app = TestApp::spawn().await;
@@ -305,15 +377,22 @@ async fn v1_token_dashboard_template_and_lifecycle() {
         .as_array()
         .unwrap()
         .iter()
-        .any(|m| m["name"] == "Default 5x5"));
+        .any(|m| m["name"] == "Default DREAD"));
 
     let (status, _) = app
         .json(
             "POST",
             "/api/v1/risk-models",
             Some(json!({
-                "name": "Compact 3x3",
-                "definition": {"likelihood":[1,2,3],"impact":[1,2,3]},
+                "name": "Compact DREAD",
+                "definition": {
+                    "factors": ["damage", "reproducibility", "exploitability", "affected_users", "discoverability"],
+                    "bands": [
+                        {"max": 14, "level": "low"},
+                        {"max": 30, "level": "medium"},
+                        {"max": 40, "level": "critical"}
+                    ]
+                },
                 "is_default": false
             })),
             Some(&token),
@@ -2110,16 +2189,16 @@ async fn risk_treatment_and_control_verification_accept_notes() {
             "POST",
             &format!("/api/v1/risks/{risk_id}/override"),
             Some(json!({
-                "likelihood": 2,
-                "impact": 3,
+                "breakdown": dread(5),
                 "reason": "Edge WAF plus mTLS on service mesh"
             })),
             Some(&token),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{overridden}");
-    assert_eq!(overridden["final_likelihood"], 2);
-    assert_eq!(overridden["final_impact"], 3);
+    assert_eq!(overridden["final_score"], 5, "{overridden}");
+    assert_eq!(overridden["override_score"], 5, "{overridden}");
+    assert_eq!(overridden["level"], "low", "{overridden}");
     assert_eq!(
         overridden["override_reason"],
         "Edge WAF plus mTLS on service mesh"
@@ -4397,9 +4476,15 @@ async fn org_default_risk_model_drives_override_and_analysis_version() {
             "POST",
             "/api/v1/risk-models",
             Some(json!({
-                "name": "Compact 3x3",
+                "name": "Compact DREAD",
                 "version": "1.0.0",
-                "definition": {"likelihood":[1,2,3],"impact":[1,2,3]},
+                "definition": {
+                    "factors": ["damage", "reproducibility", "exploitability", "affected_users", "discoverability"],
+                    "bands": [
+                        {"max": 5, "level": "low"},
+                        {"max": 12, "level": "critical"}
+                    ]
+                },
                 "is_default": true
             })),
             Some(&token),
@@ -4439,7 +4524,7 @@ async fn org_default_risk_model_drives_override_and_analysis_version() {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{run}");
-    assert_eq!(run["risk_model_version"], "Compact 3x3@1.0.0", "{run}");
+    assert_eq!(run["risk_model_version"], "Compact DREAD@1.0.0", "{run}");
 
     let (_, cands) = app
         .json(
@@ -4474,28 +4559,26 @@ async fn org_default_risk_model_drives_override_and_analysis_version() {
             "POST",
             &format!("/api/v1/risks/{risk_id}/override"),
             Some(json!({
-                "likelihood": 3,
-                "impact": 3,
+                "breakdown": dread(6),
                 "reason": "Validated residual risk under compact matrix"
             })),
             Some(&token),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{overridden}");
-    assert_eq!(overridden["final_score"], 9, "{overridden}");
-    assert_eq!(overridden["override_score"], 9, "{overridden}");
-    // The band comes from the model's own ladder, so a compact matrix still reads critical.
+    assert_eq!(overridden["final_score"], 6, "{overridden}");
+    assert_eq!(overridden["override_score"], 6, "{overridden}");
+    // The band comes from the model's own ladder, so a compact model still reads critical.
     assert_eq!(overridden["level"], "critical", "{overridden}");
 
-    // A value outside the active axes is rejected instead of being silently clamped to the top.
+    // A value outside the factor range is rejected instead of being silently clamped to the top.
     let (status, outside) = app
         .json(
             "POST",
             &format!("/api/v1/risks/{risk_id}/override"),
             Some(json!({
-                "likelihood": 9,
-                "impact": 9,
-                "reason": "Axis check against org default matrix"
+                "breakdown": dread_out_of_range(),
+                "reason": "Factor range check against org default model"
             })),
             Some(&token),
         )
@@ -4565,7 +4648,9 @@ async fn risk_acceptance_needs_a_reason_and_the_override_authority() {
         )
         .await;
     let risk_id = risks.as_array().unwrap()[0]["id"].as_str().unwrap();
-    assert_eq!(risks.as_array().unwrap()[0]["level"], "high", "{risks}");
+    // A rule-derived risk starts from the candidate's severity: a `high` candidate arrives at the
+    // top of the DREAD ladder, and the analyst reviews it from there.
+    assert_eq!(risks.as_array().unwrap()[0]["level"], "critical", "{risks}");
 
     // Accepting is a risk decision, so it needs a justification on either path that records it.
     let (status, bare) = app
@@ -6718,8 +6803,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
             &format!("/api/v1/threat-models/{model_id}/risks"),
             Some(json!({
                 "title": "Residual vendor risk",
-                "likelihood": 4,
-                "impact": 3
+                "breakdown": dread(12)
             })),
             Some(&token),
         )
@@ -6727,10 +6811,17 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
     assert_eq!(status, StatusCode::CREATED, "{free}");
     assert_eq!(free["title"], "Residual vendor risk");
     assert_eq!(free["status"], "open");
-    assert_eq!(free["calculated_likelihood"], 4);
-    assert_eq!(free["calculated_impact"], 3);
     assert_eq!(free["calculated_score"], 12);
     assert_eq!(free["final_score"], 12);
+    assert_eq!(free["level"], "low", "{free}");
+    // The breakdown is stored, not just the total: the score can always be re-derived from it.
+    let stored: i64 = free["breakdown"]["factors"]
+        .as_array()
+        .expect("factors")
+        .iter()
+        .map(|factor| factor["value"].as_i64().unwrap())
+        .sum();
+    assert_eq!(stored, 12, "{free}");
     assert!(free["threat_id"].is_null(), "{free}");
     assert!(free["scenario_id"].is_null(), "{free}");
     assert!(free["override_score"].is_null(), "{free}");
@@ -6739,7 +6830,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "  ", "likelihood": 1, "impact": 1})),
+            Some(json!({"title": "  ", "breakdown": dread(2)})),
             Some(&token),
         )
         .await;
@@ -6749,7 +6840,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Too high", "likelihood": 9, "impact": 1})),
+            Some(json!({"title": "Too high", "breakdown": dread_out_of_range()})),
             Some(&token),
         )
         .await;
@@ -6758,7 +6849,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
         outside["error"]["message"]
             .as_str()
             .unwrap_or("")
-            .contains("likelihood"),
+            .contains("damage"),
         "{outside}"
     );
 
@@ -6791,8 +6882,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
             Some(json!({
                 "title": "Stolen session",
                 "scenario_id": scenario_id,
-                "likelihood": 5,
-                "impact": 4
+                "breakdown": dread(20)
             })),
             Some(&token),
         )
@@ -6801,6 +6891,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
     assert_eq!(linked["threat_id"], threat_id);
     assert_eq!(linked["scenario_id"], scenario_id);
     assert_eq!(linked["calculated_score"], 20);
+    assert_eq!(linked["level"], "medium", "{linked}");
 
     let (status, mismatch) = app
         .json(
@@ -6810,8 +6901,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
                 "title": "Wrong parent",
                 "scenario_id": scenario_id,
                 "threat_id": "not-this-threat",
-                "likelihood": 1,
-                "impact": 1
+                "breakdown": dread(2)
             })),
             Some(&token),
         )
@@ -6826,8 +6916,7 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
             Some(json!({
                 "title": "Cross model",
                 "scenario_id": scenario_id,
-                "likelihood": 1,
-                "impact": 1
+                "breakdown": dread(2)
             })),
             Some(&token),
         )
@@ -8027,7 +8116,7 @@ async fn model_reference_cites_a_record_on_that_model_only() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(json!({"title": "Residual vendor risk", "breakdown": dread(7)})),
             Some(&token),
         )
         .await;
@@ -8181,11 +8270,25 @@ async fn export_round_trips_risks_and_threats() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(json!({
+                "title": "Residual vendor risk",
+                "breakdown": {
+                    "method": "dread",
+                    "factors": [
+                        {"factor": "damage", "value": 8},
+                        {"factor": "reproducibility", "value": 6},
+                        {"factor": "exploitability", "value": 7},
+                        {"factor": "affected_users", "value": 5},
+                        {"factor": "discoverability", "value": 4}
+                    ]
+                }
+            })),
             Some(&token),
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["calculated_score"], 30, "{risk}");
+    assert_eq!(risk["level"], "high", "{risk}");
 
     let (status, _, bytes) = app
         .bytes(
@@ -8198,6 +8301,7 @@ async fn export_round_trips_risks_and_threats() {
     let yaml = String::from_utf8(bytes).unwrap();
     assert!(yaml.contains("Residual vendor risk"), "{yaml}");
     assert!(yaml.contains("security:"), "{yaml}");
+    assert!(yaml.contains("calculated_breakdown"), "{yaml}");
 
     let edited = yaml.replace("Residual vendor risk", "Imported vendor risk");
     let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
@@ -8218,6 +8322,410 @@ async fn export_round_trips_risks_and_threats() {
         .map(|row| row["title"].as_str().unwrap())
         .collect();
     assert_eq!(titles, vec!["Imported vendor risk"], "{risks}");
+    // The breakdown survives the round trip, and the score is re-derived from it rather than
+    // trusted from the file.
+    let imported = &risks.as_array().unwrap()[0];
+    assert_eq!(imported["calculated_score"], 30, "{risks}");
+    let factors: Vec<i64> = imported["breakdown"]["factors"]
+        .as_array()
+        .expect("factors")
+        .iter()
+        .map(|factor| factor["value"].as_i64().unwrap())
+        .collect();
+    assert_eq!(factors, vec![8, 6, 7, 5, 4], "{risks}");
+}
+
+#[tokio::test]
+async fn a_multi_method_risk_model_can_score_its_own_breakdown() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // A stored matrix model is normalized to its own method and axes, so the organization's
+    // default scoring switches to the matrix without disturbing the other models.
+    let (status, stored) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({
+                "name": "Compact matrix",
+                "definition": {"method": "matrix", "likelihood": [1, 2, 3], "impact": [1, 2, 3]},
+                "is_default": true
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{stored}");
+    let definition: Value =
+        serde_json::from_str(stored["definition_json"].as_str().unwrap()).unwrap();
+    assert_eq!(definition["method"], "matrix", "{stored}");
+    assert_eq!(
+        definition["likelihood"].as_array().unwrap().len(),
+        3,
+        "{stored}"
+    );
+
+    let model_id = seed_project_model(&app, &token, "Fallback").await;
+
+    // A DREAD breakdown no longer matches the active model, and is refused rather than scored
+    // against a matrix it was not written for.
+    let (status, refused) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "DREAD on a matrix model", "breakdown": dread(20)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // The matrix breakdown scores 9 (3x3), and this ladder reads the top of a 3x3 as critical.
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Matrix risk", "breakdown": matrix(3, 3)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["calculated_score"], 9, "{risk}");
+    assert_eq!(risk["level"], "critical", "{risk}");
+    assert_eq!(risk["scoring_method"], "matrix", "{risk}");
+}
+
+#[tokio::test]
+async fn cvss_scoring_drives_risk_records_overrides_and_the_release_gate() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // The seeded global CVSS model exists and can be made the organization default.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let cvss_model = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "CVSS v3.1 base")
+        .expect("the seeded CVSS model")
+        .clone();
+    assert!(
+        cvss_model["definition_json"]
+            .as_str()
+            .unwrap()
+            .contains("\"method\":\"cvss_31\""),
+        "{cvss_model}"
+    );
+
+    let (status, own) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({
+                "name": "Org CVSS",
+                "definition": {"method": "cvss_31"},
+                "is_default": true
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{own}");
+    assert_eq!(own["is_default"], true, "{own}");
+
+    let model_id = seed_project_model(&app, &token, "CVSS risk").await;
+
+    // AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H is 9.8 critical in the specification.
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Remote code execution",
+                "breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["calculated_score"], 98, "{risk}");
+    assert_eq!(risk["final_score"], 98, "{risk}");
+    assert_eq!(risk["level"], "critical", "{risk}");
+    assert_eq!(risk["scoring_method"], "cvss_31", "{risk}");
+    assert_eq!(risk["breakdown"]["method"], "cvss_31", "{risk}");
+    assert_eq!(risk["breakdown"]["attack_vector"], "network", "{risk}");
+    assert_eq!(
+        risk["vector"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "{risk}"
+    );
+
+    // A lower reading scores lower and lands in its own band: 6.1 medium, from the same metrics
+    // with restricted impact and a user who must interact.
+    let (status, medium) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Reflected content",
+                "breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N")
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{medium}");
+    assert_eq!(medium["calculated_score"], 61, "{medium}");
+    assert_eq!(medium["level"], "medium", "{medium}");
+
+    // An unknown metric value is refused with the metric named.
+    let (status, bad) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Bad metric",
+                "breakdown": {
+                    "method": "cvss_31",
+                    "attack_vector": "satellite",
+                    "attack_complexity": "low",
+                    "privileges_required": "none",
+                    "user_interaction": "none",
+                    "scope": "unchanged",
+                    "confidentiality": "high",
+                    "integrity": "high",
+                    "availability": "high"
+                }
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    assert!(
+        bad["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("attack_vector"),
+        "{bad}"
+    );
+
+    // The gate reads the band, so the open critical CVSS risk blocks the release by default.
+    let (status, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    assert_eq!(gate["allowed"], false, "{gate}");
+    assert_eq!(gate["blockers"][0]["subject_id"], risk["id"], "{gate}");
+
+    // The override has to be a CVSS breakdown, and a downgrade still needs its reason.
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, bare) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "breakdown": cvss("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L"),
+                "reason": ""
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bare}");
+
+    let (status, overridden) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({
+                "breakdown": cvss("CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L"),
+                "reason": "Exploitation needs a local foothold that is separately controlled"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{overridden}");
+    assert_eq!(overridden["override_score"], 38, "{overridden}");
+    assert_eq!(overridden["final_score"], 38, "{overridden}");
+    assert_eq!(overridden["level"], "low", "{overridden}");
+    assert_eq!(overridden["override_direction"], "down", "{overridden}");
+
+    // Once every open risk reads below the threshold, the gate lets the release through.
+    let (status, cleared) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["allowed"], true, "{cleared}");
+}
+
+#[tokio::test]
+async fn the_three_scoring_methods_coexist_and_only_the_band_follows_the_default() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Three methods").await;
+    let risks = format!("/api/v1/threat-models/{model_id}/risks");
+
+    // One risk per method, each scored while its own method is the organization default.
+    let (status, dread_risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({"title": "DREAD risk", "breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{dread_risk}");
+    assert_eq!(dread_risk["scoring_method"], "dread", "{dread_risk}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "CVSS org", "definition": {"method": "cvss_31"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, cvss_risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({
+                "title": "CVSS risk",
+                "breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{cvss_risk}");
+    assert_eq!(cvss_risk["scoring_method"], "cvss_31", "{cvss_risk}");
+    assert_eq!(cvss_risk["calculated_score"], 98, "{cvss_risk}");
+
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Matrix org", "definition": {"method": "matrix"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, matrix_risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({"title": "Matrix risk", "breakdown": matrix(3, 3)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{matrix_risk}");
+    assert_eq!(matrix_risk["scoring_method"], "matrix", "{matrix_risk}");
+
+    // All three sit on the same model at once, and each keeps the method it was scored with.
+    let (status, rows) = app.json("GET", &risks, None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{rows}");
+    let by_method = |method: &str| -> Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["scoring_method"] == method)
+            .unwrap_or_else(|| panic!("no {method} risk in {rows}"))
+            .clone()
+    };
+    assert_eq!(rows.as_array().unwrap().len(), 3, "{rows}");
+    assert_eq!(by_method("dread")["calculated_score"], 30, "{rows}");
+    assert_eq!(by_method("cvss_31")["calculated_score"], 98, "{rows}");
+    assert_eq!(by_method("matrix")["calculated_score"], 9, "{rows}");
+
+    // While the matrix model is the default, its 5x5 ladder labels every row: 9 reads medium, the
+    // DREAD risk's 30 is above its top cutoff so it reads critical, and 98 is above every cutoff
+    // too. Each row's own stored total is untouched.
+    assert_eq!(by_method("matrix")["level"], "medium", "{rows}");
+    assert_eq!(by_method("dread")["level"], "critical", "{rows}");
+    assert_eq!(by_method("cvss_31")["level"], "critical", "{rows}");
+
+    // Switching back to DREAD re-reads the matrix risk against the DREAD ladder instead.
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(
+                json!({"name": "DREAD org", "definition": {"method": "dread"}, "is_default": true}),
+            ),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, reread) = app.json("GET", &risks, None, Some(&token)).await;
+    let level_of = |method: &str| -> String {
+        reread
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["scoring_method"] == method)
+            .and_then(|row| row["level"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    // The DREAD ladder is in force, so every row is re-read by it while its own numbers stay put:
+    // the DREAD risk keeps its 30 (high), the matrix risk's 9 now reads low, and the CVSS risk's
+    // 98 is above every DREAD cutoff so it stays the top band rather than being clamped.
+    assert_eq!(level_of("dread"), "high", "{reread}");
+    assert_eq!(level_of("matrix"), "low", "{reread}");
+    assert_eq!(level_of("cvss_31"), "critical", "{reread}");
+}
+
+#[tokio::test]
+async fn a_matrix_era_definition_without_axes_falls_back_to_dread() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // A definition that names no method is read as DREAD, and one that names the matrix method
+    // without its axes cannot score anything, so it is normalized to the method's own defaults.
+    let (status, stored) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({
+                "name": "Empty matrix",
+                "definition": {"method": "matrix"},
+                "is_default": true
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{stored}");
+    let definition: Value =
+        serde_json::from_str(stored["definition_json"].as_str().unwrap()).unwrap();
+    assert_eq!(definition["method"], "matrix", "{stored}");
+    assert_eq!(
+        definition["likelihood"].as_array().map(Vec::len),
+        Some(5),
+        "an unusable matrix is filled in with its own default axis: {stored}"
+    );
+
+    let model_id = seed_project_model(&app, &token, "Fallback").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Fallback risk", "breakdown": matrix(4, 4)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["calculated_score"], 16, "{risk}");
+    assert_eq!(risk["level"], "critical", "{risk}");
 }
 
 #[tokio::test]
@@ -8440,7 +8948,7 @@ async fn export_round_trips_treatments_and_verifications() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Residual vendor risk", "likelihood": 4, "impact": 3})),
+            Some(json!({"title": "Residual vendor risk", "breakdown": dread(7)})),
             Some(&token),
         )
         .await;
@@ -8664,7 +9172,7 @@ async fn snapshot_restore_rolls_back_security_records() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Baseline vendor risk", "likelihood": 2, "impact": 2})),
+            Some(json!({"title": "Baseline vendor risk", "breakdown": dread(4)})),
             Some(&token),
         )
         .await;
@@ -8684,7 +9192,7 @@ async fn snapshot_restore_rolls_back_security_records() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Later vendor risk", "likelihood": 4, "impact": 4})),
+            Some(json!({"title": "Later vendor risk", "breakdown": dread(8)})),
             Some(&token),
         )
         .await;
@@ -8776,7 +9284,7 @@ async fn snapshot_restore_rolls_back_comments() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Baseline vendor risk", "likelihood": 2, "impact": 2})),
+            Some(json!({"title": "Baseline vendor risk", "breakdown": dread(4)})),
             Some(&token),
         )
         .await;
@@ -10097,7 +10605,7 @@ async fn revision_compare_includes_review_records() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Review compare risk", "likelihood": 2, "impact": 2})),
+            Some(json!({"title": "Review compare risk", "breakdown": dread(4)})),
             Some(&token),
         )
         .await;
@@ -10206,7 +10714,7 @@ async fn revision_compare_includes_treatments_and_verifications() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Gateway exposure", "likelihood": 3, "impact": 4})),
+            Some(json!({"title": "Gateway exposure", "breakdown": dread(7)})),
             Some(&token),
         )
         .await;
@@ -10481,7 +10989,7 @@ async fn search_finds_risks_and_controls() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Gateway exposure", "likelihood": 3, "impact": 4})),
+            Some(json!({"title": "Gateway exposure", "breakdown": dread(7)})),
             Some(&token),
         )
         .await;
@@ -11060,7 +11568,7 @@ async fn search_opens_matching_comment_and_reference() {
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Residual vendor risk", "likelihood": 2, "impact": 2})),
+            Some(json!({"title": "Residual vendor risk", "breakdown": dread(4)})),
             Some(&token),
         )
         .await;
@@ -12470,7 +12978,7 @@ async fn treatment_coverage_derives_mitigating_controls_and_flags_unsupported_mi
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Replay risk", "threat_id": threat_id, "likelihood": 4, "impact": 4})),
+            Some(json!({"title": "Replay risk", "threat_id": threat_id, "breakdown": dread(8)})),
             Some(&token),
         )
         .await;
@@ -12509,7 +13017,7 @@ async fn treatment_coverage_derives_mitigating_controls_and_flags_unsupported_mi
         .json(
             "POST",
             &format!("/api/v1/threat-models/{model_id}/risks"),
-            Some(json!({"title": "Accepted risk", "threat_id": threat_id, "likelihood": 2, "impact": 2})),
+            Some(json!({"title": "Accepted risk", "threat_id": threat_id, "breakdown": dread(4)})),
             Some(&token),
         )
         .await;
@@ -12664,9 +13172,7 @@ async fn treatment_coverage_counts_controls_linked_through_the_join_table() {
             .json(
                 "POST",
                 &format!("/api/v1/threat-models/{model_id}/risks"),
-                Some(
-                    json!({"title": "Risk", "threat_id": threat_id, "likelihood": 1, "impact": 1}),
-                ),
+                Some(json!({"title": "Risk", "threat_id": threat_id, "breakdown": dread(2)})),
                 Some(&token),
             )
             .await;

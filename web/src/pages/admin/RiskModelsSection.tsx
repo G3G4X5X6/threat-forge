@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import type { RiskMethod } from "../../api";
 import { client } from "../../api";
 import QueryError from "../../components/QueryError";
 import { useUi } from "../../store";
@@ -8,22 +9,47 @@ export default function RiskModelsSection() {
   return <RiskModelsPanel />;
 }
 
+const METHODS: Array<{ method: RiskMethod; label: string; blurb: string }> = [
+  {
+    method: "dread",
+    label: "DREAD",
+    blurb: "Five factors — damage, reproducibility, exploitability, affected users, discoverability — each 1–10. The score is their sum (5–50). The platform default.",
+  },
+  {
+    method: "cvss_31",
+    label: "CVSS v3.1",
+    blurb: "The eight base metrics, scored with the published formula to a base score of 0.0–10.0.",
+  },
+  {
+    method: "matrix",
+    label: "Likelihood × Impact",
+    blurb: "Two axes, where the score is their product. A 5×5 reads 1–5 low, 6–10 medium, 11–15 high, 16+ critical.",
+  },
+];
+
+function methodLabel(method: unknown): string {
+  return METHODS.find((row) => row.method === method)?.label ?? String(method ?? "unknown");
+}
+
 function RiskModelsPanel() {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const models = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
-  const [asDefault, setAsDefault] = useState(false);
+  const [asDefault, setAsDefault] = useState(true);
   const create = useMutation({
-    mutationFn: () =>
+    mutationFn: ({ method, name }: { method: RiskMethod; name: string }) =>
       client.createRiskModel({
-        name: "Compact 3x3",
+        name,
         version: "1.0.0",
-        definition: { likelihood: [1, 2, 3], impact: [1, 2, 3] },
+        // The method is the only thing an organization has to choose: the server fills in that
+        // method's own factors/axes and default ladder when the definition leaves them out, so a
+        // custom ladder is an explicit addition rather than a requirement.
+        definition: { method },
         is_default: asDefault,
       }),
-    onSuccess: () => {
+    onSuccess: (_row, { name }) => {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
-      toast(asDefault ? "3×3 model added and set as default" : "Risk model added");
+      toast(asDefault ? `${name} added and set as default` : `${name} added`);
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
@@ -39,70 +65,116 @@ function RiskModelsPanel() {
     <section className="admin-block">
       <h2 className="display panel-title">Risk models</h2>
       <p className="kicker">
-        Organization default drives accept scoring, risk override, and analysis run version labels. Global 5×5
-        remains the fallback when no org default is set.
+        Three scoring methods are supported and can run side by side. The organization default
+        chooses which one new risks are scored with — candidate accept, risk override, and analysis
+        run version labels all follow it — and the global DREAD model remains the fallback until an
+        organization default is set.
       </p>
-      <div className="row">
-        <button className="btn btn-primary" onClick={() => create.mutate()} disabled={create.isPending}>
-          {create.isPending ? "Adding…" : "Add 3×3 model"}
-        </button>
+      <ul className="kicker">
+        {METHODS.map((row) => (
+          <li key={row.method}>
+            <strong>{row.label}</strong> — {row.blurb}
+          </li>
+        ))}
+      </ul>
+      <div className="row row-wrap">
+        {METHODS.map((row, index) => (
+          <button
+            key={row.method}
+            className={index === 0 ? "btn btn-primary" : "btn"}
+            type="button"
+            onClick={() => create.mutate({ method: row.method, name: `${row.label} (org)` })}
+            disabled={create.isPending}
+          >
+            {create.isPending ? "Adding…" : `Use ${row.label}`}
+          </button>
+        ))}
         <label className="check">
           <input
             type="checkbox"
             checked={asDefault}
             onChange={(e) => setAsDefault(e.target.checked)}
           />
-          Set as organization default on create
+          Set as organization default when created
         </label>
       </div>
       {models.isError && (
         <QueryError message={(models.error as Error).message} onRetry={() => void models.refetch()} />
       )}
       <div className="table-wrap">
-      <table className="table">
-        <thead>
-          <tr>
-            <th scope="col">Name</th>
-            <th scope="col">Version</th>
-            <th scope="col">Default</th>
-            <th scope="col" />
-          </tr>
-        </thead>
-        <tbody>
-          {models.isLoading && (
+        <table className="table">
+          <thead>
             <tr>
-              <td colSpan={4} className="empty-row">
-                <span className="busy" role="status" aria-busy="true">Loading risk models…</span>
-              </td>
+              <th scope="col">Method</th>
+              <th scope="col">Name</th>
+              <th scope="col">Version</th>
+              <th scope="col">Scope</th>
+              <th scope="col">Default</th>
+              <th scope="col" />
             </tr>
-          )}
-          {!models.isLoading && (models.data ?? []).length === 0 && (
-            <tr>
-              <td colSpan={4} className="empty-row">No risk models yet.</td>
-            </tr>
-          )}
-          {(models.data ?? []).map((m) => (
-            <tr key={String(m.id)}>
-              <td>{String(m.name)}</td>
-              <td>{String(m.version)}</td>
-              <td>{m.is_default ? "yes" : "no"}</td>
-              <td>
-                {m.organization_id && !m.is_default ? (
-                  <button
-                    className="btn"
-                    type="button"
-                    disabled={setDefault.isPending}
-                    onClick={() => setDefault.mutate(String(m.id))}
-                  >
-                    {setDefault.isPending ? "Setting…" : "Set default"}
-                  </button>
-                ) : null}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {models.isLoading && (
+              <tr>
+                <td colSpan={6} className="empty-row">
+                  <span className="busy" role="status" aria-busy="true">Loading risk models…</span>
+                </td>
+              </tr>
+            )}
+            {!models.isLoading && (models.data ?? []).length === 0 && (
+              <tr>
+                <td colSpan={6} className="empty-row">No risk models yet.</td>
+              </tr>
+            )}
+            {(models.data ?? []).map((m) => {
+              const method = parseMethod(String(m.definition_json ?? m.definition ?? ""));
+              return (
+                <tr key={String(m.id)}>
+                  <td>{methodLabel(method)}</td>
+                  <td>{String(m.name)}</td>
+                  <td>{String(m.version)}</td>
+                  <td>{m.organization_id ? "organization" : "global"}</td>
+                  <td>
+                    {m.is_default
+                      ? m.organization_id
+                        ? "organization default"
+                        : "global fallback"
+                      : "no"}
+                  </td>
+                  <td>
+                    {m.organization_id && !m.is_default ? (
+                      <button
+                        className="btn"
+                        type="button"
+                        disabled={setDefault.isPending}
+                        onClick={() => setDefault.mutate(String(m.id))}
+                      >
+                        {setDefault.isPending ? "Setting…" : "Set default"}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
       </div>
     </section>
   );
+}
+
+/// The method a stored definition names, so the table can say which one a row scores with. A
+/// definition written before the platform carried a method is the DREAD model it was.
+function parseMethod(raw: string): RiskMethod {
+  if (raw === "dread") return "dread";
+  const text = raw.trim();
+  if (!text.startsWith("{")) return "dread";
+  try {
+    const parsed = JSON.parse(text) as { method?: unknown };
+    return parsed.method === "cvss_31" || parsed.method === "matrix" || parsed.method === "dread"
+      ? parsed.method
+      : "dread";
+  } catch {
+    return "dread";
+  }
 }

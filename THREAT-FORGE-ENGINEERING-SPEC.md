@@ -221,7 +221,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Deterministic Threat Engine with Built-in + YAML (built-in expression DSL) + plugin extension.
 - Validation Engine separate from Threat Rules.
 - Analysis Run history.
-- Risk model: default 5×5, configurable and multiple models.
+- Risk model: three selectable scoring methods — DREAD (default; five factors, each 1–10, summed), CVSS v3.1 (the eight base metrics), and Likelihood × Impact — each with an organization-configurable ladder and organization default.
 - Risk override with original calculated values preserved.
 - Control verification and implementation evidence.
 - Import/export, technical/executive reports, dashboard, CLI, REST and SSE.
@@ -371,7 +371,7 @@ Analyze exposes these to rules as derived scalars (`docs/11`): a `credential`, `
 ## ThreatScenarioA Threat may have many scenarios. Accept and library instantiation create the first one. `POST /threat-models/{id}/scenarios` adds another (`threat_id` must be on that model) and does not write a revision. Each scenario can create multiple Risks.
 
 ## Risk
-Stores calculated likelihood/impact/score and optional input/final overrides, each with reason, actor and timestamp. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status. A treatment does not name a control: the mitigating controls of a risk are derived through the threat it came from (`control_implementations.threat_id` plus any `threat_controls` link), which is the relationship the platform already models (see Risk Engine, Treatment coverage).
+Stores which method scored it (`scoring_method`: `dread`, `cvss_31`, or `matrix`), the breakdown that method's score came from (`calculated_breakdown_json`), and the score itself (`calculated_score`), with an optional override breakdown/final score, each with reason, actor and timestamp. A risk carries one score history: the breakdown is the input the total came from, so the three methods store the same shape and differ only in what a breakdown contains. Manual risks are allowed via `POST /threat-models/{id}/risks` and may attach to a scenario, a threat, or neither. A scenario attachment copies the parent threat when `threat_id` is omitted. Treatment history (`risk_treatments`) records strategy plus lifecycle status. A treatment does not name a control: the mitigating controls of a risk are derived through the threat it came from (`control_implementations.threat_id` plus any `threat_controls` link), which is the relationship the platform already models (see Risk Engine, Treatment coverage).
 
 ## Finding
 Persistent unified operational view over security work. Threat/Risk/Control remain independent domain objects. Scanner SARIF import creates Findings (`source=sarif`) and Evidence; it does not create Threats. Optional unique component match (name or id) is stored on the evidence JSON as `element_id` / `element_name`. `fingerprint` deduplicates re-imports per organization+model.
@@ -485,7 +485,7 @@ data_objects
 threat_candidates (includes `assignee`)
 threats
 threat_scenarios
-risks
+risks (scoring_method plus the calculated/override breakdown JSON and their scores)
 risk_treatments
 controls
 control_implementations
@@ -543,7 +543,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Analysis Runs (More → Runs) shows history plus the model's Analysis Policy: Analyze on save, Analyze on publish, and an optional 24h/168h schedule. The same view lists the latest run's rule hits, marking rows skipped by an active exception. Automatic Analyze uses the same packs as the Analyze button and does not wait in the browser.
 - ATT&CK (More → ATT&CK) is a coverage matrix of Enterprise tactics/techniques. Candidate cells open Review; threat cells open Threats. Export Navigator downloads a layer 4.5 JSON. This is coverage, not attack-path reasoning.
 - Reports tab generates technical or executive reports as Markdown or HTML (HTML preview + download, architecture inventory including assets and data objects, **inline architecture SVG**, print CSS for PDF). Technical reports cite each finding's severity, status, and source, each control's status, owner, notes, catalog evidence requirements, control-linked evidence, and the latest verification result when one was recorded, list formal threats with the originating candidate's recorded evidence when it still resolves, list each scenario with its parent threat, actor, and description when those are recorded, and list pending candidates with stored evidence, inventory citations, and recommendation text, and list model comments with the author and body. Executive reports list the same finding lines, raise posture when an open or in-progress high or critical finding remains, and list each remediation task with its linked finding, assignee, and due date when those are recorded. A stored report can be opened again from the history table (`GET /reports/{id}`) by anyone who can read that model, then downloaded from the preview, either as its stored body or as a PDF (`GET /reports/{id}/pdf`) rendered in the server. Administration can override organization report templates.
-- Administration is one page per section under `/admin/:section` -- Organization, Users, Teams, Access (custom roles and API tokens), Catalogs (published Rule Packs and Control Packs plus plugin capability listing), Libraries (threat libraries and the taxonomy catalog), Risk models, Rules (draft, publish, and read-only simulate), Reports (report template overrides), ATT&CK (STIX catalog upload), Retention, and Audit -- with a section strip that marks the open page; `/admin` redirects to `/admin/organization` and an unknown section redirects to that same first page. Administration's Teams page states that membership grants no permissions, then shows each team's roster with a member picker, a per-member Remove, and no role picker -- a team is a grouping, not a grant. The Taxonomy catalog covers STRIDE/CWE/CAPEC/OWASP/NIST/ISO + Custom.
+- Administration is one page per section under `/admin/:section` -- Organization, Users, Teams, Access (custom roles and API tokens), Catalogs (published Rule Packs and Control Packs plus plugin capability listing), Libraries (threat libraries and the taxonomy catalog), Risk models (the three scoring methods, with any organization model promotable to the organization default), Rules (draft, publish, and read-only simulate), Reports (report template overrides), ATT&CK (STIX catalog upload), Retention, and Audit -- with a section strip that marks the open page; `/admin` redirects to `/admin/organization` and an unknown section redirects to that same first page. Administration's Teams page states that membership grants no permissions, then shows each team's roster with a member picker, a per-member Remove, and no role picker -- a team is a grouping, not a grant. The Taxonomy catalog covers STRIDE/CWE/CAPEC/OWASP/NIST/ISO + Custom.
 - Audit
 - Activity (`/models/:id` Activity tab) posts and lists model comments and merges model-scoped audit events for collaboration without real-time co-editing. A comment may point at a threat, scenario, risk, control, finding, candidate, or remediation that already exists on the model. `?selected=` highlights that comment.
 - Audit (`/models/:id` Audit tab) lists audit events for that threat model only (`GET /threat-models/{id}/audit`). Optional exact `action` and `resource_type` query parameters filter that list and `GET /audit-events`. The Audit tab exposes both filters. Model read is enough. Organization-wide `GET /audit-events` still requires `audit.read`. Administration shows the same filtered organization list when the caller holds `audit.read`.
@@ -563,7 +563,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Properties panel for components, flows and trust boundaries, including rule inputs (exposure, authentication, encryption).
 - Keyboard delete, resizable boundaries, and members that move with a dragged boundary.
 - Threat overlay marks open candidates and accepted threats on affected components and flows.
-- Risk heatmap overlay uses the highest final risk score on affected components.
+- Risk heatmap overlay uses the highest risk band (`level`) on affected components, so the active DREAD ladder is what colours the canvas.
 - Inspector lists linked Threat, Scenario, Risk and Control records and jumps to those views. Those records can also focus their affected canvas subjects.
 - STRIDE coverage on a selected component or flow is projected from open threats and candidates; empty categories stay visible as gaps.
 - Next STRIDE walks processes and stores left-to-right, preferring subjects that still have uncovered categories (Shift+W).
@@ -575,7 +575,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - The palette lists the rule packs the current kit will run on Analyze (same mapping as the backend profile selector).
 - Each kit states its modeling method on the palette (SDL walks STRIDE per process; Web/API flags exposure, authentication, authorization, CSRF, and cookies; Cloud places workloads, stores, and queues in VPC/Cluster and flags encryption at rest, public data, privileged pods, and host network; Services flags unauthenticated mesh calls and missing mTLS). Every kit tells the modeler to link restricted data before Analyze. The kit pack list includes `attack` so it matches Analyze.
 - Review shows candidate evidence plus an explanation of evaluated rule conditions, the recorded actual values, linked data/asset/boundary citations, the owning project name when Analyze recorded one, stored recommendation text, and the recorded rule pack version. Pending rows can be assigned, re-severitied, and bulk accepted/rejected/suppressed; reject and suppress still require a reason. The same tab records a model rule exception (rule id, reason, optional RFC3339 expiry) so later Analyze runs skip that rule until the exception is removed or expires.
-- Risks inspector records treatment strategy/notes (including **reject**) and scored overrides with required reasons; it also advances documented lifecycle status (`open` / `in_review` / `treatment_planned` / `mitigated` / `verified` / `accepted` / `false_positive` / `rejected` / `deferred`) and shows treatment history. The Risks tab can record a scored risk (`POST /threat-models/{id}/risks`) with likelihood, impact, and an optional scenario. Each row shows how many controls mitigate the risk through its parent threat (and how many are verified), marking a `mitigate` treatment with no control behind it as unbacked; the inspector repeats that derived state above the treatment controls. The table and inspector name that scenario, or say it is missing when the id does not resolve. Controls inspector records implementation status/owner, additional threat links, catalog objective/guidance/verification/evidence requirements, and pass/partial/fail verification with notes. Pass is refused in the inspector when the catalog requires evidence and none is linked to that control. The same inspector lists verification history from `GET /controls/{id}/verifications`.
+- Risks inspector records treatment strategy/notes (including **reject**) and scoring overrides with required reasons; it also advances documented lifecycle status (`open` / `in_review` / `treatment_planned` / `mitigated` / `verified` / `accepted` / `false_positive` / `rejected` / `deferred`) and shows treatment history. Risks scores with whichever method the active model declares: the tab renders the five DREAD factors with the live total and band, two Likelihood × Impact axis selects, or the eight CVSS v3.1 base metric selects with the vector they assemble, then records the risk (`POST /threat-models/{id}/risks`) with that breakdown and an optional scenario; the override form starts from the risk's own recorded breakdown. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS score in tenths), calculated total, final total with its band, status, and how many controls mitigate the risk through its parent threat (and how many are verified), marking a `mitigate` treatment with no control behind it as unbacked; the inspector repeats that derived state above the treatment controls. The table and inspector name that scenario, or say it is missing when the id does not resolve. Controls inspector records implementation status/owner, additional threat links, catalog objective/guidance/verification/evidence requirements, and pass/partial/fail verification with notes. Pass is refused in the inspector when the catalog requires evidence and none is linked to that control. The same inspector lists verification history from `GET /controls/{id}/verifications`.
 - Remediation inspector updates status (`open` / `in_progress` / `done` / `cancelled`), assignee, and due date.
 - Threats tab has a **Record threat** form above the table for a threat the rules did not find (title, severity, optional STRIDE and description); it posts without a `library_id`, so no scenario or risk is invented. The inspector's origin line says the threat was recorded by hand and that no rule explanation exists.
 - The shared record inspector (Threats, Scenarios, Risks, Controls, Findings, Remediation) ends with a **Remove <kind>** action, and the Evidence tab has a **Remove** action beside Download. A refused removal surfaces the API's message, so the analyst is told which dependents still reference the record.
@@ -693,30 +693,83 @@ SARIF import (`POST /threat-models/{id}/findings/import`) is not analysis. It st
 
 # Risk Engine
 
-## Default
-5×5 Likelihood × Impact (global seeded model `Default 5x5@1.0.0`).
+## Three methods
+A risk is scored with one of three methods. The **risk model** the organization points itself at
+decides which, and each scored risk records the method that produced its numbers, so a model change
+re-labels bands without changing what the stored numbers mean.
+
+| Method | `method` | Input (breakdown) | Score |
+| --- | --- | --- | --- |
+| DREAD (default) | `dread` | `damage`, `reproducibility`, `exploitability`, `affected_users`, `discoverability`, each 1–10 | the sum, 5–50 |
+| CVSS v3.1 | `cvss_31` | the eight CVSS v3.1 base metrics | the published base score, 0.0–10.0, stored in tenths |
+| Likelihood × Impact | `matrix` | `likelihood` and `impact`, each from the model's own axis | the product |
+
+The three global models are seeded as `Default DREAD@1.0.0` (the platform default),
+`CVSS v3.1 base@1.0.0`, and `Likelihood x Impact 5x5@1.0.0`. An organization stores its own model
+for a method and sets it as the organization default, which is what overrides them.
+
+### DREAD
+The five factors and the official ladder: `5-14 low`, `15-24 medium`, `25-30 high`, `31+ critical`.
+
+### CVSS v3.1
+The eight base metrics are scored with the specification's own formula (section 7.1), including the
+scope-dependent Privileges Required weights, the impact sub-score, and the Roundup to one decimal
+place. The engine's unit tests pin the specification's worked examples (9.8, 6.1, 3.8, 6.9) against
+their vectors. The severity ladder is the specification's table: `0.0-3.9 low`, `4.0-6.9 medium`,
+`7.0-8.9 high`, `9.0-10.0 critical`.
+
+The stored `calculated_score` is the base score in tenths (`round(base * 10)`, so 9.8 is 98), which
+keeps the score column integral and the ladder comparable with the other methods. The breakdown
+keeps the exact metric values, and the risk payload carries the canonical vector string
+(`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`). A vector with no impact sub-score is 0.0 whatever
+the exploitability metrics say, as the specification requires.
+
+### Likelihood × Impact
+The score is the product of the two axes. The default ladder is the classic quarters of the product
+range: a 5×5 reads `1-5 low`, `6-10 medium`, `11-15 high`, `16+ critical`, and a 3×3 scales the same
+way to `1-1 low`, `2-3 medium`, `4-6 high`, `7+ critical`, so a small matrix can still reach
+`critical`. An organization can supply its own `bands`.
 
 ## Bands
-A model carries its own **score ladder**: ascending `bands` of `{max, level}` where every score up to and including `max` reads as `level`. A definition without bands falls back to the 5×5 ladder (`1-5 low`, `6-11 medium`, `12-19 high`, `20+ critical`), so an older stored definition keeps working. `POST /risk-models` fills bands scaled to the definition's own axes when the caller does not supply them: the top of the matrix is always `critical`. Without that, a 3×3 matrix caps at 9 and could never read high or critical against the fixed 5×5 cutoffs.
+A model carries its own **score ladder**: ascending `bands` of `{max, level}` where every score up
+to and including `max` reads as `level`. A definition without bands gets its method's own default
+ladder.
 
-The band is **computed on read**, never stored: risk payloads carry `level` derived from `final_score` against the active model, so re-pointing an organization at another risk model re-labels every existing risk. A risk model whose bands are unusable (blank level, no rows) falls back to the default ladder; stored bands are sorted, de-duplicated, and their last entry is treated as open-ended so a score above every cutoff still has a level.
+The band is **computed on read**, never stored: risk payloads carry `level` derived from
+`final_score` against the active model, so re-pointing an organization at another model re-labels
+every existing risk. A ladder whose rows are unusable (blank level, no rows) falls back to the
+method's ladder; stored bands are sorted, de-duplicated, and their last entry is treated as
+open-ended so a score above every cutoff still has a level.
 
-## Extensibility
-Multiple risk models are supported. Organizations can store additional matrices and set one as the **organization default**. When present, the org default overrides the global default for:
+Because the three methods do not share a numeric scale, `level` — not a raw score — is what a gate,
+a report, or a canvas overlay compares.
 
-- Threat candidate / library accept scoring (`from_severity_with`)
-- Risk override scoring (`score_with`)
-- Analysis run `risk_model_version` label (`Name@version`)
-- Every risk's `level`
+## The definition
+`POST /risk-models` (`admin`) stores a definition naming the method:
 
-Admin: create models (optionally as default) and `POST /risk-models/{id}/default`. Workspace Risks loads `GET /risk-models` and renders the active matrix axes dynamically.
+```json
+{"method": "dread"}
+```
+
+Other methods:
+
+```json
+{"method": "cvss_31"}
+{"method": "matrix", "likelihood": [1, 2, 3, 4, 5], "impact": [1, 2, 3, 4, 5],
+ "bands": [{"max": 5, "level": "low"}, {"max": 10, "level": "medium"}, {"max": 15, "level": "high"}]}
+```
+
+The definition is **normalized before it is stored**: the method's own factors and axes are filled
+in where they are missing or unusable, and a missing ladder becomes the method's default. Storing
+what the engine would actually use keeps the row from claiming one thing while scoring another. A
+definition that names no method is read as DREAD, which is what the platform scored with before
+there was a choice.
 
 ## Risk record
-calculated_likelihood
-calculated_impact
+scoring_method
+calculated_breakdown_json
 calculated_score
-override_likelihood
-override_impact
+override_breakdown_json
 override_score
 final_score
 override_reason
@@ -724,13 +777,46 @@ overridden_by
 overridden_at
 override_direction
 level (computed, not stored)
+vector (computed from a CVSS breakdown)
 
-Original calculated values are immutable history.
+Original calculated values are immutable history. `*_breakdown_json` holds the submitted breakdown
+tagged with its method (`{"method": "dread", "factors": [...]}`, the eight CVSS metrics, or the two
+axes), so the score can always be re-derived from it.
 
-`POST /threat-models/{id}/risks` records a manual risk (`model.write`). Body: `title`, `likelihood`, `impact`, optional `threat_id` and `scenario_id`. Both axes must exist on the active risk model; the product is stored as calculated and final score with no override. A scenario must belong to this model; when `threat_id` is omitted it is copied from that scenario, and when both are set they must match. A threat without a scenario must belong to this model. The call does not create a finding or a revision. Audit action is `create` on resource `risk`.
+`POST /threat-models/{id}/risks` records a manual risk (`model.write`). Body: `title`, `breakdown`,
+optional `threat_id` and `scenario_id`. The breakdown has to match the active model's method, every
+value has to be inside that method's range, and a mismatch or an out-of-range value is a `400` that
+names the offending input rather than a clamp: a stored score always equals the breakdown the
+analyst submitted. The sum or product is stored as calculated and final score with no override. A
+scenario must belong to this model; when `threat_id` is omitted it is copied from that scenario, and
+when both are set they must match. A threat without a scenario must belong to this model. The call
+does not create a finding or a revision. Audit action is `create` on resource `risk`.
+
+## Rule-generated risks
+A rule engine knows a candidate's severity, not a full breakdown. Accepting a candidate or
+instantiating a library threat therefore derives a defensible starting point per method and records
+it as *calculated*, not as a human judgement:
+
+- **DREAD** — every factor is set to the severity's point on the 1–10 scale (critical 10, high 8,
+  medium 6, low 4, otherwise 2), so the estimate never reads lower than the severity it came from.
+- **Likelihood × Impact** — both axes take the middle of their own axis, so an accepted candidate
+  does not arrive at either end of the matrix.
+- **CVSS v3.1** — the impact metrics are ranked by severity (critical/high all High, medium
+  Confidentiality High and the rest Low, otherwise all Low) with the most exposed exploitability
+  reading (network, no privileges, no interaction).
+
+The analyst reviews the result: a rule cannot see the scenario's damage, reproducibility, or
+discoverability directly.
 
 ## Override
-`POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact`, and `reason`. Both axes must belong to the active risk model -- the same check `create_risk` makes, so an out-of-matrix value is rejected rather than silently clamped. `override_direction` records `up` or `down`: a **downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an escalation is recorded with the same shape so the two directions stay comparable. The audit event carries the reason and the direction.
+`POST /risks/{id}/override` (`risk.override`) requires `breakdown` and `reason`. The override keeps
+the risk's own method: a breakdown for another method is rejected, because scoring a DREAD sum
+against a CVSS base score would compare two different scales. Re-score the whole model instead. The
+breakdown must satisfy the active model (the same check `create_risk` makes), so an out-of-range
+value is rejected rather than silently clamped. `override_direction` records `up` or `down`: a
+**downgrade** (the override scores below `calculated_score`) requires a non-blank reason, and an
+escalation is recorded with the same shape so the two directions stay comparable. The audit event
+carries the reason, the direction, and the method.
 
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
@@ -738,7 +824,8 @@ Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle 
 **Acceptance is a risk decision**, so it needs `risk.override` rather than the plain `model.write` a treatment otherwise needs, and it requires `notes` as its justification. That holds on both paths that can record it (`treat` with `strategy=accept`, and `PATCH /risks/{id}/status` with `accepted`), so the status endpoint is not a soft way past the guard. An acceptance can carry `accept_expires_at` (its review date); omitted means it never expires. Recording a treatment is audited as action `treat` on resource `risk`.
 
 ## Residual risk
-Residual risk stays a human judgement recorded on the risk: the override is the justification, and the platform reports the state of the treatment chain rather than inventing a reduction formula.
+Residual risk stays a human judgement recorded on the risk: the override is the justification, and
+the platform reports the state of the treatment chain rather than inventing a reduction formula.
 
 ## Treatment coverage
 The documented flow runs `Risk -> Treatment -> Control -> Verification`, but a treatment records only a strategy and notes, and a control implementation links to a *threat*. Nothing joins a risk to a control directly, so "what mitigates this risk?" and "is that mitigation implemented?" had no answer.
@@ -747,8 +834,25 @@ The documented flow runs `Risk -> Treatment -> Control -> Verification`, but a t
 
 The projection is read-only and deliberately transitive: an explicit risk-control table could disagree with the threat-control relationship the platform already models and would give two ways to say the same thing. It does not change any score -- residual risk stays a human judgement recorded on the risk, so the platform reports the state of the treatment chain rather than inventing a reduction formula. Workspace shows the control count on each risk row, marks an unbacked mitigation, and repeats the derived state in the inspector.
 
-## Matrix
-Interactive matrix sized to the active model’s likelihood × impact axes, with live calculated/final score cell counts.
+## Admin and workspace
+Admin → Risk models lists every model with its method, scope, and which one is the default. The
+create buttons add an organization model for one of the three methods (DREAD, CVSS v3.1,
+Likelihood × Impact) and can set it as the organization default in the same step; any other
+organization model can be promoted later.
+
+Workspace Risks renders the active model's own form: five DREAD factors with the live total and the
+band it reads as, two axis selects for the matrix, or the eight CVSS base metric selects with the
+vector they assemble. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS
+score in tenths), calculated total, final total with its band, and status. The inspector opens the
+override on the risk's own recorded breakdown, so saving it unchanged is a no-op rather than a
+silent rescore.
+
+## Migration note
+The matrix columns are gone: `risks` carries `scoring_method`, `calculated_breakdown_json`,
+`override_breakdown_json`, and the three scores, and the request bodies take `breakdown` rather than
+`factors` or `likelihood`/`impact`. A file written before the platform carried a method is read as
+DREAD. Stored scores are never reinterpreted across methods: a risk keeps the method it was scored
+with, and only its band follows the active model's ladder.
 
 
 ---
@@ -972,9 +1076,13 @@ Auth (email/password plus a TOTP second factor: `POST /auth/login` returns `{mfa
 GET list/detail; POST create/action; PATCH update; DELETE only where semantically safe. State transitions use explicit action endpoints where ambiguity exists.
 
 ## Risk rows
-Every risk payload (the model's risk list, a created/overridden/treated risk) carries `level`: the band its `final_score` reads as under the active risk model, computed on read. Clients render the band from this field rather than deriving it from the score, so a configured matrix is labeled by its own ladder.
+Three scoring methods coexist, chosen per risk model: **DREAD** (five factors, each 1–10; the score is their sum, 5–50), **CVSS v3.1** (the eight base metrics; the published base score, 0.0–10.0, stored in tenths), and **Likelihood × Impact** (the product of two axes). Every risk payload (the model's risk list, a created/overridden/treated risk) carries `scoring_method`, `breakdown` — the stored input tagged with its method — and `level`: the band its `final_score` reads as under the active risk model, computed on read. Clients render the band from `level` rather than deriving it from the score, so a model with its own ladder is labeled by that ladder.
 
-`POST /risks/{id}/override` (`risk.override`) requires `likelihood`, `impact` and `reason`; both axes must exist on the active risk model, `override_direction` records `up` or `down`, and a downgrade (below `calculated_score`) is rejected without a reason. `POST /risks/{id}/treat` with `strategy=accept` and `PATCH /risks/{id}/status` with `accepted` both require `risk.override` plus a non-blank `notes`, and accept an optional `accept_expires_at` review date.
+`POST /threat-models/{id}/risks` (`model.write`) takes `title`, `breakdown`, and optional `threat_id`/`scenario_id`. The breakdown must match the active model's method and every value must be inside that method's range — five `factors` for DREAD, `likelihood`/`impact` for the matrix, or the eight base metrics for CVSS; a mismatch, a missing value, or an out-of-range value is a `400` naming the offending input, never a clamp.
+
+`POST /risks/{id}/override` (`risk.override`) requires `breakdown` and `reason`; the breakdown must be in the risk's own method and satisfy the active model, `override_direction` records `up` or `down`, and a downgrade (below `calculated_score`) is rejected without a reason. Overriding across methods is a `400`. `POST /risks/{id}/treat` with `strategy=accept` and `PATCH /risks/{id}/status` with `accepted` both require `risk.override` plus a non-blank `notes`, and accept an optional `accept_expires_at` review date.
+
+`POST /risk-models` (`admin`) stores a definition naming the method (`{"method": "dread" | "cvss_31" | "matrix"}`) and normalizes it before writing: the method's own factors and axes are filled in where they are missing or unusable, and a missing ladder becomes the method's default. A definition that names no method is read as DREAD.
 
 ## Release gate
 `GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
@@ -1061,7 +1169,7 @@ Built-in templates ship in `templates/report-*.md|html`. Organizations can overr
 
 ## Outputs
 Markdown and HTML are generated in-process. Technical reports carry a **Security Requirements** section listing each requirement by its `SR-###` citation, status, title, the testable statement, and the method and procedure it was verified with, so the `Threat -> Requirement -> Control -> Verification` chain is readable in the artifact a reviewer signs off. A file-based report renders the requirements the export carried; the links travel as ids and stay out of the line.
-HTML includes an inline architecture SVG (same renderer as diagram download), architecture inventories (elements, flows, boundaries, assets, and data objects) and print CSS for browser print-to-PDF. Markdown keeps the text inventory only. Flow lines include classification and CIA values when those properties are set, and omit the ones that are blank. Technical reports list each finding with its severity, status, and source, including scanner imports (`source=sarif`). Executive reports list the same finding lines so leadership sees open scanner and review findings without the full technical inventory. Posture stays acceptable only when no open high risk (score at least 12) and no open or in-progress high or critical finding remains. An open high finding alone raises posture to high findings; both together say high risks and findings remain open. Resolved findings do not raise it. Both reports list each remediation task with its status, title, linked finding title when that finding still resolves, and assignee or due date when recorded. A task whose finding id does not resolve is marked missing. An empty task list stays empty; the report does not invent a task from a finding title. They list each control with status, owner, notes, catalog evidence requirements, control-linked evidence, and the latest verification result and notes when a verification row exists. They list each formal threat with its severity and status; when the threat still points at a candidate, the line also includes that candidate's rule id, stored evidence text, inventory citations, and recommendation strings. A dangling candidate id is marked missing rather than filled in. Library threats are labeled with their library id and do not receive a rule explanation. They also list each threat scenario with the parent threat title, the actor when one is recorded, and the description when it is non-blank. A scenario whose threat id does not resolve is marked missing rather than filled in. A blank actor is omitted. Risk lines include the linked scenario title when `scenario_id` is set, or `scenario missing` when that id does not resolve. Risks with no scenario omit that suffix. They also list pending threat candidates (`status=candidate`) with severity, rule id, stored evidence text, inventory citations taken from the explanation context (owning project name when recorded, plus linked data, assets, and trust boundaries), and stored recommendation strings. Blank or non-string recommendation entries are omitted. Active rule exceptions are listed with rule id, reason, and expiry when set, so a report shows why a rule was not allowed to create a candidate. Expired exceptions are omitted. External references are listed with title, URL, and related type. Model comments are listed as author, body, and related type when the comment cites a record. Fields that are absent are omitted; the report does not invent them. Accepted, rejected, and suppressed candidates are not repeated in that section. `GET /reports/{id}` returns that stored body only when the caller can read the model; Workspace can reopen it in the preview, download the body again, or download it as a PDF (`GET /reports/{id}/pdf`, `application/pdf`). Reading a report needs `model.read`, so downloading one does too.
+HTML includes an inline architecture SVG (same renderer as diagram download), architecture inventories (elements, flows, boundaries, assets, and data objects) and print CSS for browser print-to-PDF. Markdown keeps the text inventory only. Flow lines include classification and CIA values when those properties are set, and omit the ones that are blank. Technical reports list each finding with its severity, status, and source, including scanner imports (`source=sarif`). Executive reports list the same finding lines so leadership sees open scanner and review findings without the full technical inventory. Posture stays acceptable only when no open high risk (its band reaches the gate's threshold, `high` by default) and no open or in-progress high or critical finding remains. Risk lines carry the band they read as, and each risk's total is printed the way its method states it: a CVSS risk shows its published base score (`score=9.8`, not the stored tenths), while DREAD and matrix totals are integers. An open high finding alone raises posture to high findings; both together say high risks and findings remain open. Resolved findings do not raise it. Both reports list each remediation task with its status, title, linked finding title when that finding still resolves, and assignee or due date when recorded. A task whose finding id does not resolve is marked missing. An empty task list stays empty; the report does not invent a task from a finding title. They list each control with status, owner, notes, catalog evidence requirements, control-linked evidence, and the latest verification result and notes when a verification row exists. They list each formal threat with its severity and status; when the threat still points at a candidate, the line also includes that candidate's rule id, stored evidence text, inventory citations, and recommendation strings. A dangling candidate id is marked missing rather than filled in. Library threats are labeled with their library id and do not receive a rule explanation. They also list each threat scenario with the parent threat title, the actor when one is recorded, and the description when it is non-blank. A scenario whose threat id does not resolve is marked missing rather than filled in. A blank actor is omitted. Risk lines include the linked scenario title when `scenario_id` is set, or `scenario missing` when that id does not resolve. Risks with no scenario omit that suffix. They also list pending threat candidates (`status=candidate`) with severity, rule id, stored evidence text, inventory citations taken from the explanation context (owning project name when recorded, plus linked data, assets, and trust boundaries), and stored recommendation strings. Blank or non-string recommendation entries are omitted. Active rule exceptions are listed with rule id, reason, and expiry when set, so a report shows why a rule was not allowed to create a candidate. Expired exceptions are omitted. External references are listed with title, URL, and related type. Model comments are listed as author, body, and related type when the comment cites a record. Fields that are absent are omitted; the report does not invent them. Accepted, rejected, and suppressed candidates are not repeated in that section. `GET /reports/{id}` returns that stored body only when the caller can read the model; Workspace can reopen it in the preview, download the body again, or download it as a PDF (`GET /reports/{id}/pdf`, `application/pdf`). Reading a report needs `model.read`, so downloading one does too.
 
 
 ---
@@ -1221,7 +1329,7 @@ Commands:
 - `analyze`
 - `validate`
 - `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
-- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the default 5x5 ladder)
+- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the built-in DREAD ladder and `--fail-on-level` is the portable control — `--fail-on-score` is a numeric floor for callers that want one)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
@@ -1278,7 +1386,7 @@ Do not bypass repository authorization, disable audit, write directly to DB from
 Professional threat modeling core: Canvas, architecture model, STRIDE/Core/Web/API/Cloud/Container rules, Threat Candidate review, Risk, Control/Verification, Evidence, Findings, remediation, validation, revision, audit, reports, CLI, REST/SSE, SQLite job system, plugins, single binary.
 
 ## v1.x
-Delivered: taxonomy mappings, Enterprise ATT&CK catalog + Analyze mappings + coverage matrix + Navigator export (no automatic attack-path), TOTP MFA with recovery codes, single-binary container image and an enforced CI quality gate, and a 34-rule builtin corpus covering the OWASP API Security Top 10 (2023) items the authentication, authorization and mass-assignment rules did not reach, plus container/cloud hardening (root user, writable root filesystem, unpinned image, missing network policy). The builtin packs are pinned by a rule regression matrix (`tests/rules.rs`) that requires a positive and negative fixture, a seeded threat library and control, and a loadable pack for every rule. The compressed specification is generated by `scripts/generate_spec.py` and CI fails when it drifts from its sources. The treatment chain is now answerable: `GET /threat-models/{id}/treatment-coverage` derives each risk's mitigating controls through its parent threat and flags a `mitigate` treatment with nothing behind it, so the documented `Risk -> Treatment -> Control -> Verification` step is no longer implicit. Teams are settled as an organizational roster rather than a permission scope: the vestigial role on team membership is gone, the roster is listable and removable, adding a user from another organization is rejected, and a test re-checks a viewer's permissions after they join a team so membership can never silently grant anything. The OpenAPI document now covers every registered route (171 method/path pairs, up from 68) and a test keeps it from drifting from the router again. A threat can be recorded by hand (`generated_by=manual`) when it came from neither a rule nor the library, without fabricating a scenario, risk, finding, or remediation. The seeded taxonomy catalog now carries every CWE and OWASP key the builtin threat libraries copy, so every library item can actually be instantiated. Core records have a complete lifecycle: evidence, threats, scenarios, risks, controls, findings, and remediation tasks can be removed, with reference guards that refuse to cascade into other security conclusions and an evidence guard that refuses to leave a passed verification unbacked. Findings export as a SARIF 2.1.0 log (`GET /threat-models/{id}/findings/export`) that round-trips with the importer's fingerprints, and stored reports render to native PDF (`GET /reports/{id}/pdf`).
+Risk scoring supports three methods side by side — DREAD (the default), CVSS v3.1, and the classic Likelihood × Impact matrix — chosen per risk model and recorded on every risk, so each method stores its own breakdown (five factors, the eight CVSS base metrics, or two axes) as the audit history behind its score, a risk model carries its own ladder, a definition that names no method is read as DREAD, and the release gate judges the band rather than a fixed number (`fail_on_risk_score` is now an optional caller-supplied floor). Delivered: taxonomy mappings, Enterprise ATT&CK catalog + Analyze mappings + coverage matrix + Navigator export (no automatic attack-path), TOTP MFA with recovery codes, single-binary container image and an enforced CI quality gate, and a 34-rule builtin corpus covering the OWASP API Security Top 10 (2023) items the authentication, authorization and mass-assignment rules did not reach, plus container/cloud hardening (root user, writable root filesystem, unpinned image, missing network policy). The builtin packs are pinned by a rule regression matrix (`tests/rules.rs`) that requires a positive and negative fixture, a seeded threat library and control, and a loadable pack for every rule. The compressed specification is generated by `scripts/generate_spec.py` and CI fails when it drifts from its sources. The treatment chain is now answerable: `GET /threat-models/{id}/treatment-coverage` derives each risk's mitigating controls through its parent threat and flags a `mitigate` treatment with nothing behind it, so the documented `Risk -> Treatment -> Control -> Verification` step is no longer implicit. Teams are settled as an organizational roster rather than a permission scope: the vestigial role on team membership is gone, the roster is listable and removable, adding a user from another organization is rejected, and a test re-checks a viewer's permissions after they join a team so membership can never silently grant anything. The OpenAPI document now covers every registered route (171 method/path pairs, up from 68) and a test keeps it from drifting from the router again. A threat can be recorded by hand (`generated_by=manual`) when it came from neither a rule nor the library, without fabricating a scenario, risk, finding, or remediation. The seeded taxonomy catalog now carries every CWE and OWASP key the builtin threat libraries copy, so every library item can actually be instantiated. Core records have a complete lifecycle: evidence, threats, scenarios, risks, controls, findings, and remediation tasks can be removed, with reference guards that refuse to cascade into other security conclusions and an evidence guard that refuses to leave a passed verification unbacked. Findings export as a SARIF 2.1.0 log (`GET /threat-models/{id}/findings/export`) that round-trips with the importer's fingerprints, and stored reports render to native PDF (`GET /reports/{id}/pdf`).
 
 Remaining: external format adapters, OIDC, richer integrations, and further rule depth.
 
@@ -1332,13 +1440,13 @@ OIDC was specified (per-organization providers, `user_identities` linking, PKCE,
 # Release Gate
 
 ## Why
-The platform already judged whether a model was in a releasable state, but only as report prose: the executive report counted open high risks (`final_score >= 12`) and open high findings inline and rendered a sentence. Nothing could act on that judgement, no endpoint answered "may this release ship?", and a second caller would have had to re-implement the same threshold. `src/engines/gate.rs` owns the judgement now, so the report, the publish transition and the CLI cannot disagree.
+The platform already judged whether a model was in a releasable state, but only as report prose: the executive report counted open high risks and open high findings inline and rendered a sentence. Nothing could act on that judgement, no endpoint answered "may this release ship?", and a second caller would have had to re-implement the same threshold. `src/engines/gate.rs` owns the judgement now, so the report, the publish transition and the CLI cannot disagree.
 
 ## Policy
 `GatePolicy` carries:
 
-- `fail_on_level` (default `high`): the lowest risk band that blocks, so a configured matrix is judged by its own ladder.
-- `fail_on_risk_score` (default `12`): a numeric score that blocks, kept so a row without a band is still judged.
+- `fail_on_level` (default `high`): the lowest risk band that blocks. This is the **primary** control and the method-independent one: the band travels on each risk row from the active model's ladder, so a DREAD total (5–50), a CVSS base score (0.0–10.0), and a matrix product (1–25) are each judged by their own scale.
+- `fail_on_risk_score` (no default): an optional numeric floor for callers that want one. The three scoring methods do not share a numeric scale, so a fixed number cannot be the platform default without passing weak risks on one method or blocking strong ones on another; the band is what the default decision uses.
 - `fail_on_finding_severity` (default `high`): the lowest finding severity that blocks.
 - `require_controls_verified` (default off): every control implementation must be `verified` or `not_applicable`.
 - `fail_on_expired_acceptance` (default on): an `accepted` risk whose `accept_expires_at` has passed is open work again.
@@ -1348,7 +1456,7 @@ A policy naming a severity the platform does not have is rejected rather than si
 ## Decision
 `evaluate(policy, risks, findings, controls, today)` is pure: the caller supplies the records and the date, so the engine has no database. It returns `GateDecision { allowed, posture, open_high_risks, open_high_findings, policy, blockers }`. Every blocker is reported, not just the first, and each carries a stable `code` plus the offending record id so an interface can offer to open it:
 
-- `open_high_risk` — the risk is not one of `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, and its band or score reaches the threshold.
+- `open_high_risk` — the risk is not one of `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, and its band reaches the threshold (or, when a caller set `fail_on_risk_score`, its score does).
 - `open_high_finding` — the finding is `open`/`in_progress` at or above the severity threshold.
 - `unverified_control` — only when `require_controls_verified` is set.
 - `expired_acceptance` — the risk is `accepted` and its review date is before today.
@@ -1358,8 +1466,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ## Surfaces
 - `GET /threat-models/{id}/release-gate` (`model.read`) answers with the decision. Optional query parameters override the policy fields (`fail_on_level`, `fail_on_risk_score`, `fail_on_finding_severity`, `require_controls_verified`, `fail_on_expired_acceptance`).
 - `POST /threat-models/{id}/transition` to `published` runs referential validation first, then the gate with the default policy, and refuses the transition with every blocker named. Referential integrity alone was never a release judgement: a model with an open critical risk used to publish cleanly.
-- `threat-forge gate --model <file>` answers for a canonical model file, with `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json`, and exits `1` when blocked (the existing CI convention: `0` pass, `1` blocked, `2` validation error, `3` runtime error). A file does not carry a risk model, so file mode reads scores against the default 5x5 ladder.
+- `threat-forge gate --model <file>` answers for a canonical model file, with `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json`, and exits `1` when blocked (the existing CI convention: `0` pass, `1` blocked, `2` validation error, `3` runtime error). A file carries no risk model, so file mode reads scores against the built-in DREAD ladder.
 - The executive report renders the decision the caller passes in; without one it evaluates the default policy over the rows at hand.
 
 ## Testing
-`src/engines/gate.rs` unit-tests each blocker, the settled-status exceptions, a compact matrix whose own band is `critical`, the configurable thresholds, expiry (including `fail_on_expired_acceptance: false` and a stray date on an open risk), and the policy validator. `tests/v1.rs` covers the endpoint on a clean and a blocked model, a policy query parameter, the rejected unknown severity, and the publish transition refusing a model with an accepted candidate's risk.
+`src/engines/gate.rs` unit-tests each blocker, the settled-status exceptions, a band whose ladder marks a score `critical`, the configurable thresholds, expiry (including `fail_on_expired_acceptance: false` and a stray date on an open risk), and the policy validator. `tests/v1.rs` covers the endpoint on a clean and a blocked model, a policy query parameter, the rejected unknown severity, and the publish transition refusing a model with an accepted candidate's risk.

@@ -60,9 +60,11 @@ pub struct GatePolicy {
     /// `level` names the lowest band that counts as a blocker.
     #[serde(default = "default_level")]
     pub fail_on_level: String,
-    /// Kept for callers that predate bands: a numeric score at or above this also blocks.
-    #[serde(default = "default_risk_score")]
-    pub fail_on_risk_score: i64,
+    /// A numeric score at or above this also blocks. `None` — the default — leaves the decision to
+    /// the band alone: DREAD totals run 5..50, so a fixed number cannot be the primary control
+    /// across scoring models. Callers that want a numeric floor pass one explicitly.
+    #[serde(default)]
+    pub fail_on_risk_score: Option<i64>,
     /// Fail findings at or above this severity.
     #[serde(default = "default_finding_severity")]
     pub fail_on_finding_severity: String,
@@ -83,10 +85,6 @@ fn default_level() -> String {
     "high".into()
 }
 
-fn default_risk_score() -> i64 {
-    12
-}
-
 fn default_finding_severity() -> String {
     "high".into()
 }
@@ -95,7 +93,7 @@ impl Default for GatePolicy {
     fn default() -> Self {
         Self {
             fail_on_level: default_level(),
-            fail_on_risk_score: default_risk_score(),
+            fail_on_risk_score: None,
             fail_on_finding_severity: default_finding_severity(),
             require_controls_verified: false,
             fail_on_expired_acceptance: true,
@@ -176,7 +174,9 @@ pub fn evaluate(
         let by_band = rank(&risk.level)
             .zip(rank(&policy.fail_on_level))
             .is_some_and(|(actual, threshold)| actual >= threshold);
-        let by_score = risk.final_score >= policy.fail_on_risk_score;
+        let by_score = policy
+            .fail_on_risk_score
+            .is_some_and(|threshold| risk.final_score >= threshold);
         if by_band || by_score {
             blockers.push(GateBlocker {
                 code: "open_high_risk".into(),
@@ -376,12 +376,12 @@ mod tests {
     }
 
     #[test]
-    fn a_compact_matrix_band_still_blocks() {
-        // A 3x3 model's own ladder labels its 9 critical; the gate has to honor the band even
-        // though the numeric score would pass the 5x5 threshold.
+    fn a_bands_label_blocks_even_when_the_total_would_pass_a_numeric_floor() {
+        // A model's own ladder labels this 31 critical; the gate has to honor the band, which is
+        // the method-independent control, rather than only counting the number.
         let decision = evaluate(
             &GatePolicy::default(),
-            &[risk("r1", "critical", 9, "open")],
+            &[risk("r1", "critical", 31, "open")],
             &[],
             &[],
             TODAY,

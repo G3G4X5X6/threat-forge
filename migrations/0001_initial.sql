@@ -476,6 +476,11 @@ CREATE TABLE threat_scenarios (
     FOREIGN KEY (threat_id) REFERENCES threats (id) ON DELETE CASCADE
 );
 
+-- Risk scoring supports three methods (DREAD, CVSS v3.1, Likelihood x Impact). A risk records
+-- which method scored it, plus the breakdown that method's score came from: five DREAD factors, the
+-- eight CVSS base metrics, or the two matrix axes. The breakdown is the audit history, so the score
+-- can always be re-derived from it, and a later re-pointing at another model re-labels the band
+-- without changing what the numbers mean.
 CREATE TABLE risks (
     id TEXT PRIMARY KEY,
     organization_id TEXT NOT NULL,
@@ -484,14 +489,11 @@ CREATE TABLE risks (
     scenario_id TEXT,
     title TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'open',
-    calculated_likelihood INTEGER NOT NULL,
-    calculated_impact INTEGER NOT NULL,
+    scoring_method TEXT NOT NULL DEFAULT 'dread',
+    calculated_breakdown_json TEXT NOT NULL,
     calculated_score INTEGER NOT NULL,
-    override_likelihood INTEGER,
-    override_impact INTEGER,
+    override_breakdown_json TEXT,
     override_score INTEGER,
-    final_likelihood INTEGER NOT NULL,
-    final_impact INTEGER NOT NULL,
     final_score INTEGER NOT NULL,
     override_reason TEXT,
     overridden_by TEXT,

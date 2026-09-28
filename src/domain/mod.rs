@@ -389,14 +389,20 @@ pub struct Risk {
     pub scenario_id: Option<String>,
     pub title: String,
     pub status: String,
-    pub calculated_likelihood: i64,
-    pub calculated_impact: i64,
+    /// Which scoring method produced this risk's numbers: `dread`, `cvss_31`, or `matrix`.
+    pub scoring_method: String,
+    /// The breakdown the score was calculated from, as a JSON object tagged with its method (five
+    /// DREAD factors, the eight CVSS base metrics, or the two matrix axes). Mutating this column
+    /// would rewrite history, so it is written once and only read afterwards.
+    pub calculated_breakdown_json: String,
+    /// The total in the method's own units. A CVSS risk's total is the published base score in
+    /// tenths (`98` is `9.8`); DREAD and matrix totals are the integers they always were.
     pub calculated_score: i64,
-    pub override_likelihood: Option<i64>,
-    pub override_impact: Option<i64>,
+    /// The analyst's own breakdown, when the calculated one was overridden.
+    pub override_breakdown_json: Option<String>,
+    /// The override's total, on the same scale as `calculated_score`.
     pub override_score: Option<i64>,
-    pub final_likelihood: i64,
-    pub final_impact: i64,
+    /// The total the ladder reads: the override's when there is one, otherwise the calculated one.
     pub final_score: i64,
     pub override_reason: Option<String>,
     pub overridden_by: Option<String>,
@@ -408,20 +414,47 @@ pub struct Risk {
     pub updated_at: String,
 }
 
-/// A risk plus the level its `final_score` reads as under the active risk model.
+/// A risk plus the level its `final_score` reads as under the active risk model, and the parsed
+/// breakdown behind that score.
 ///
 /// The level is computed on read instead of stored, so re-pointing an organization at another
-/// risk model re-labels every existing risk instead of leaving stale bands behind.
+/// risk model re-labels every existing risk instead of leaving stale bands behind. The breakdown
+/// is stored: it is the input the score came from, not a derived label.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct RiskView {
     #[serde(flatten)]
     pub risk: Risk,
     pub level: String,
+    /// The scoring method in force when the risk was scored, which is the method its breakdown is
+    /// in. It is not necessarily the organization's current default.
+    pub scoring_method: crate::engines::risk::RiskMethod,
+    pub breakdown: crate::engines::risk::RiskBreakdown,
+    /// The canonical vector string of a CVSS breakdown. Derived on read from the stored metrics,
+    /// and absent for the other methods.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vector: Option<String>,
 }
 
 impl RiskView {
-    pub fn new(risk: Risk, level: String) -> Self {
-        Self { risk, level }
+    pub fn new(
+        risk: Risk,
+        level: String,
+        scoring_method: crate::engines::risk::RiskMethod,
+        breakdown: crate::engines::risk::RiskBreakdown,
+    ) -> Self {
+        // The vector is not stored: it is a rendering of the metrics that are, so it cannot drift
+        // from them.
+        let vector = match &breakdown {
+            crate::engines::risk::RiskBreakdown::Cvss31(metrics) => metrics.vector().ok(),
+            _ => None,
+        };
+        Self {
+            risk,
+            level,
+            scoring_method,
+            breakdown,
+            vector,
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -99,11 +99,113 @@ describe("workspace copy helpers", () => {
     expect(candidateSeverityValid("")).toBe(false);
   });
 
-  it("requires a scored override with an explicit reason", () => {
-    expect(riskOverrideValid(2, 2, "WAF compensating control")).toBe(true);
-    expect(riskOverrideValid(0, 2, "WAF compensating control")).toBe(false);
-    expect(riskOverrideValid(2, 6, "WAF compensating control")).toBe(false);
-    expect(riskOverrideValid(2, 2, "  ")).toBe(false);
+  it("requires a complete breakdown for the row's own method, with an explicit reason", () => {
+    const dread = {
+      method: "dread" as const,
+      factors: [
+        { factor: "damage", value: 8 },
+        { factor: "reproducibility", value: 6 },
+        { factor: "exploitability", value: 7 },
+        { factor: "affected_users", value: 5 },
+        { factor: "discoverability", value: 4 },
+      ],
+    };
+    expect(riskOverrideValid(dread, "WAF compensating control")).toBe(true);
+    // Every factor stays in 1..10: the engine rejects an out-of-range value rather than clamping
+    // it, so the form does not let one be submitted.
+    expect(
+      riskOverrideValid(
+        { ...dread, factors: dread.factors.map((row) => (row.factor === "damage" ? { factor: "damage", value: 2.5 } : row)) },
+        "WAF compensating control",
+      ),
+    ).toBe(false);
+    expect(
+      riskOverrideValid(
+        { ...dread, factors: dread.factors.map((row) => (row.factor === "damage" ? { factor: "damage", value: 11 } : row)) },
+        "WAF compensating control",
+      ),
+    ).toBe(false);
+    expect(riskOverrideValid({ method: "dread", factors: dread.factors.slice(0, 4) }, "WAF")).toBe(false);
+    expect(riskOverrideValid(dread, "  ")).toBe(false);
+
+    // The other two methods are validated against their own shape, not against DREAD factors.
+    expect(riskOverrideValid({ method: "matrix", likelihood: 4, impact: 3 }, "reason")).toBe(true);
+    expect(
+      riskOverrideValid({ method: "matrix", likelihood: 4.5, impact: 3 }, "reason"),
+    ).toBe(false);
+    const cvss = {
+      method: "cvss_31" as const,
+      attack_vector: "network",
+      attack_complexity: "low",
+      privileges_required: "none",
+      user_interaction: "none",
+      scope: "unchanged",
+      confidentiality: "high",
+      integrity: "high",
+      availability: "high",
+    };
+    expect(riskOverrideValid(cvss, "reason")).toBe(true);
+    expect(riskOverrideValid({ ...cvss, scope: "" }, "reason")).toBe(false);
+  });
+
+  it("totals a DREAD breakdown and reads the band from the active ladder", () => {
+    const dread = {
+      method: "dread" as const,
+      factors: [
+        { factor: "damage", value: 8 },
+        { factor: "reproducibility", value: 6 },
+        { factor: "exploitability", value: 7 },
+        { factor: "affected_users", value: 5 },
+        { factor: "discoverability", value: 4 },
+      ],
+    };
+    expect(riskBreakdownTotal(dread)).toBe(30);
+    expect(riskLevelFor(30, [])).toBe("high");
+    expect(riskLevelFor(31, [])).toBe("critical");
+    expect(riskLevelFor(14, [])).toBe("low");
+    expect(
+      riskLevelFor(6, [
+        { max: 5, level: "low" },
+        { max: 12, level: "critical" },
+      ]),
+    ).toBe("critical");
+  });
+
+  it("renders each method's breakdown as a reader expects it", () => {
+    expect(
+      breakdownSummary({
+        method: "dread",
+        factors: [
+          { factor: "damage", value: 8 },
+          { factor: "reproducibility", value: 6 },
+          { factor: "exploitability", value: 7 },
+          { factor: "affected_users", value: 5 },
+          { factor: "discoverability", value: 4 },
+        ],
+      }),
+    ).toBe("D8 R6 E7 A5 D4");
+    expect(breakdownSummary({ method: "matrix", likelihood: 4, impact: 3 })).toBe("L4 x I3");
+    expect(
+      breakdownSummary({
+        method: "cvss_31",
+        attack_vector: "network",
+        attack_complexity: "low",
+        privileges_required: "none",
+        user_interaction: "none",
+        scope: "unchanged",
+        confidentiality: "high",
+        integrity: "high",
+        availability: "high",
+      }),
+    ).toBe("AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H");
+    expect(breakdownSummary(undefined)).toBe("—");
+  });
+
+  it("shows a CVSS base score in tenths and the other methods as integers", () => {
+    expect(riskScoreText("cvss_31", 98)).toBe("9.8");
+    expect(riskScoreText("cvss_31", 0)).toBe("0.0");
+    expect(riskScoreText("dread", 30)).toBe("30");
+    expect(riskScoreText("matrix", 16)).toBe("16");
   });
 
   it("accepts documented risk lifecycle statuses", () => {

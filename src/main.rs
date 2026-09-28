@@ -225,7 +225,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 policy.fail_on_level = level;
             }
             if let Some(score) = fail_on_score {
-                policy.fail_on_risk_score = score;
+                policy.fail_on_risk_score = Some(score);
             }
             if let Some(severity) = fail_on_severity {
                 policy.fail_on_finding_severity = severity;

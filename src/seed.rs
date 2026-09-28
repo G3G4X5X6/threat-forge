@@ -1,6 +1,7 @@
 use sqlx::SqlitePool;
 
 use crate::domain::Permission;
+use crate::engines::risk::{RiskMethod, RiskModelDef};
 use crate::engines::rule::builtin_rules;
 use crate::error::AppResult;
 use crate::ids::{new_id, now};
@@ -74,14 +75,32 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
     grant(pool, "role-member", member.into_iter()).await?;
     grant(pool, "role-viewer", viewer.into_iter()).await?;
 
-    sqlx::query(
-        "INSERT OR IGNORE INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
-         VALUES ('risk-5x5', NULL, 'Default 5x5', '1.0.0', ?, 1, ?)",
-    )
-    .bind(r#"{"likelihood":[1,2,3,4,5],"impact":[1,2,3,4,5]}"#)
-    .bind(&ts)
-    .execute(pool)
-    .await?;
+    // Three global risk models, one per scoring method. DREAD is the platform default; an
+    // organization points itself at another by storing its own model and setting it as the org
+    // default, which is what overrides these rows.
+    for (id, name, method, is_default) in [
+        ("risk-dread", "Default DREAD", RiskMethod::Dread, 1),
+        ("risk-cvss31", "CVSS v3.1 base", RiskMethod::Cvss31, 0),
+        (
+            "risk-matrix",
+            "Likelihood x Impact 5x5",
+            RiskMethod::Matrix,
+            0,
+        ),
+    ] {
+        let definition = serde_json::to_string(&RiskModelDef::for_method(method))?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
+             VALUES (?, NULL, ?, '1.0.0', ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(name)
+        .bind(&definition)
+        .bind(is_default)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+    }
 
     sqlx::query(
         "INSERT OR IGNORE INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)

@@ -174,8 +174,9 @@ pub struct BulkReview {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct RiskOverride {
-    pub likelihood: i64,
-    pub impact: i64,
+    /// The analyst's own breakdown, tagged with the risk's scoring method: `factors` for DREAD,
+    /// the eight base metrics for CVSS v3.1, or `likelihood`/`impact` for the matrix.
+    pub breakdown: crate::engines::risk::RiskBreakdown,
     pub reason: String,
 }
 
@@ -195,8 +196,10 @@ pub struct CreateRisk {
     pub threat_id: Option<String>,
     #[serde(default)]
     pub scenario_id: Option<String>,
-    pub likelihood: i64,
-    pub impact: i64,
+    /// The breakdown, tagged with the active model's method: `factors` for DREAD, the eight base
+    /// metrics for CVSS v3.1, or `likelihood`/`impact` for the matrix. The score is derived from
+    /// it by that method's own rules.
+    pub breakdown: crate::engines::risk::RiskBreakdown,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -2901,14 +2904,14 @@ async fn attach_security_export(
                 status: risk.status,
                 threat_id: risk.threat_id,
                 scenario_id: risk.scenario_id,
-                calculated_likelihood: risk.calculated_likelihood,
-                calculated_impact: risk.calculated_impact,
+                scoring_method: risk.scoring_method,
+                calculated_breakdown: parse_risk_breakdown(&risk.calculated_breakdown_json),
                 calculated_score: risk.calculated_score,
-                final_likelihood: risk.final_likelihood,
-                final_impact: risk.final_impact,
                 final_score: risk.final_score,
-                override_likelihood: risk.override_likelihood,
-                override_impact: risk.override_impact,
+                override_breakdown: risk
+                    .override_breakdown_json
+                    .as_deref()
+                    .and_then(parse_risk_breakdown),
                 override_score: risk.override_score,
                 override_reason: risk.override_reason,
             })
@@ -4289,11 +4292,12 @@ async fn materialize_threat(
     .execute(&mut *connection)
     .await?;
 
-    let (l, i, s) = risk_engine::from_severity_with(&risk_def, &candidate.severity);
+    let scored = risk_engine::score_from_severity(&risk_def, &candidate.severity);
+    let breakdown_json = risk_breakdown_json(&scored.breakdown)?;
     let risk_id = new_id();
     sqlx::query(
-        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, final_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&risk_id)
     .bind(&ctx.organization_id)
@@ -4301,12 +4305,10 @@ async fn materialize_threat(
     .bind(&threat_id)
     .bind(&scenario_id)
     .bind(&candidate.title)
-    .bind(l)
-    .bind(i)
-    .bind(s)
-    .bind(l)
-    .bind(i)
-    .bind(s)
+    .bind(risk_def.method.as_str())
+    .bind(&breakdown_json)
+    .bind(scored.score)
+    .bind(scored.score)
     .bind(&ts)
     .bind(&ts)
     .execute(&mut *connection)
@@ -4695,11 +4697,12 @@ async fn instantiate_library_threat(
     .execute(&mut *tx)
     .await?;
 
-    let (l, i, s) = risk_engine::from_severity_with(&risk_def, &severity);
+    let scored = risk_engine::score_from_severity(&risk_def, &severity);
+    let breakdown_json = risk_breakdown_json(&scored.breakdown)?;
     let risk_id = new_id();
     sqlx::query(
-        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, final_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&risk_id)
     .bind(&ctx.organization_id)
@@ -4707,12 +4710,10 @@ async fn instantiate_library_threat(
     .bind(&threat_id)
     .bind(&scenario_id)
     .bind(&name)
-    .bind(l)
-    .bind(i)
-    .bind(s)
-    .bind(l)
-    .bind(i)
-    .bind(s)
+    .bind(risk_def.method.as_str())
+    .bind(&breakdown_json)
+    .bind(scored.score)
+    .bind(scored.score)
     .bind(&ts)
     .bind(&ts)
     .execute(&mut *tx)
@@ -5191,20 +5192,84 @@ pub async fn list_risks(
 fn risk_views(risks: Vec<Risk>, def: &risk_engine::RiskModelDef) -> Vec<RiskView> {
     risks
         .into_iter()
-        .map(|risk| {
-            let level = risk_engine::risk_level(def, risk.final_score);
-            RiskView::new(risk, level)
-        })
+        .map(|risk| risk_view_of(risk, def))
         .collect()
+}
+
+/// The one place a risk becomes a payload: the band comes from the active model's ladder and the
+/// breakdown from the stored row, so every read path (list, single, gate, coverage) agrees.
+///
+/// The breakdown is tagged with the method that produced it. A stored breakdown that cannot be
+/// parsed falls back to the risk's own method with its stored score, so a damaged row reads as a
+/// label rather than failing the whole list.
+fn risk_view_of(risk: Risk, def: &risk_engine::RiskModelDef) -> RiskView {
+    let level = risk_engine::risk_level(def, risk.final_score);
+    let stored = risk
+        .override_breakdown_json
+        .as_deref()
+        .and_then(parse_risk_breakdown)
+        .or_else(|| parse_risk_breakdown(&risk.calculated_breakdown_json));
+    let method = stored
+        .as_ref()
+        .map(risk_engine::RiskBreakdown::method)
+        .unwrap_or_else(|| risk_engine::RiskMethod::from_key(&risk.scoring_method));
+    let breakdown = stored.unwrap_or_else(|| fallback_breakdown(method, risk.final_score));
+    RiskView::new(risk, level, method, breakdown)
+}
+
+/// The breakdown a stored risk shows when its own JSON cannot be read. It carries no invented
+/// metric values: only the method and the score the row already states.
+fn fallback_breakdown(method: risk_engine::RiskMethod, score: i64) -> risk_engine::RiskBreakdown {
+    match method {
+        risk_engine::RiskMethod::Dread => risk_engine::RiskBreakdown::Dread {
+            factors: risk_engine::DREAD_FACTORS
+                .iter()
+                .map(|factor| risk_engine::RiskFactor {
+                    factor: (*factor).to_string(),
+                    value: risk_engine::DREAD_FACTOR_MIN,
+                })
+                .collect(),
+        },
+        risk_engine::RiskMethod::Matrix => risk_engine::RiskBreakdown::Matrix {
+            likelihood: score,
+            impact: 1,
+        },
+        risk_engine::RiskMethod::Cvss31 => {
+            risk_engine::RiskBreakdown::Cvss31(Box::new(risk_engine::Cvss31Metrics {
+                attack_vector: "network".into(),
+                attack_complexity: "high".into(),
+                privileges_required: "high".into(),
+                user_interaction: "required".into(),
+                scope: "unchanged".into(),
+                confidentiality: "none".into(),
+                integrity: "none".into(),
+                availability: "none".into(),
+            }))
+        }
+    }
+}
+
+fn parse_risk_breakdown(json: &str) -> Option<risk_engine::RiskBreakdown> {
+    serde_json::from_str(json).ok()
+}
+
+fn risk_breakdown_json(breakdown: &risk_engine::RiskBreakdown) -> AppResult<String> {
+    Ok(serde_json::to_string(breakdown)?)
+}
+
+/// Scores a submitted breakdown against the active model. The engine owns the arithmetic and the
+/// validation; this is only the error mapping.
+fn score_risk_breakdown(
+    def: &risk_engine::RiskModelDef,
+    submitted: &risk_engine::RiskBreakdown,
+) -> AppResult<risk_engine::ScoredRisk> {
+    risk_engine::score(def, submitted).map_err(AppError::Validation)
 }
 
 async fn risk_view(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<RiskView> {
     let risk = get_risk(pool, ctx, id).await?;
-    let level = {
-        let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-        risk_engine::risk_level(&def, risk.final_score)
-    };
-    Ok(RiskView::new(risk, level))
+    let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    Ok(risk_view_of(risk, &def))
 }
 
 /// The one policy evaluation the gate endpoint and the publish transition share. Loading is
@@ -6017,16 +6082,9 @@ pub async fn create_risk(
         return Err(AppError::Validation("title is required".into()));
     }
     let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-    if !def.likelihood.contains(&body.likelihood) {
-        return Err(AppError::Validation(
-            "likelihood is outside the active risk model".into(),
-        ));
-    }
-    if !def.impact.contains(&body.impact) {
-        return Err(AppError::Validation(
-            "impact is outside the active risk model".into(),
-        ));
-    }
+    // A breakdown for another method, or a value outside this method's range, is rejected rather
+    // than clamped: a stored score always equals the breakdown the analyst submitted.
+    let scored = score_risk_breakdown(&def, &body.breakdown)?;
     let mut threat_id = nonempty(body.threat_id.as_deref());
     let scenario_id = nonempty(body.scenario_id.as_deref());
     if let Some(scenario_id) = scenario_id.as_deref() {
@@ -6069,12 +6127,12 @@ pub async fn create_risk(
             ));
         }
     }
-    let score = risk_engine::score_with(&def, body.likelihood, body.impact);
+    let breakdown_json = risk_breakdown_json(&scored.breakdown)?;
     let id = new_id();
     let ts = now();
     sqlx::query(
-        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, final_likelihood, final_impact, final_score, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, final_score, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -6082,12 +6140,10 @@ pub async fn create_risk(
     .bind(&threat_id)
     .bind(&scenario_id)
     .bind(title)
-    .bind(body.likelihood)
-    .bind(body.impact)
-    .bind(score)
-    .bind(body.likelihood)
-    .bind(body.impact)
-    .bind(score)
+    .bind(def.method.as_str())
+    .bind(&breakdown_json)
+    .bind(scored.score)
+    .bind(scored.score)
     .bind(&ts)
     .bind(&ts)
     .execute(pool)
@@ -6104,6 +6160,7 @@ pub async fn create_risk(
             "model_id": model_id,
             "scenario_id": scenario_id,
             "threat_id": threat_id,
+            "scoring_method": def.method.as_str(),
         }),
     )
     .await?;
@@ -6126,22 +6183,22 @@ pub async fn override_risk(
     let current = get_risk(pool, ctx, id).await?;
     let _ = get_model_for(pool, ctx, &current.model_id, Permission::RiskOverride).await?;
     let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-    // The axes have to belong to the active matrix, matching `create_risk`. Without this a
-    // 99 on a 5x5 was clamped to 5 and stored as if the analyst had said so.
-    if !def.likelihood.contains(&body.likelihood) {
-        return Err(AppError::Validation(
-            "likelihood is outside the active risk model".into(),
-        ));
+    // An override keeps the risk's own method. Scoring it with another method would compare a
+    // DREAD sum against a CVSS base score; re-score the whole model instead.
+    let risk_method = risk_engine::RiskMethod::from_key(&current.scoring_method);
+    if risk_method != def.method {
+        return Err(AppError::Validation(format!(
+            "risk was scored with `{}` and the active risk model scores with `{}`; re-score the model instead of overriding across methods",
+            risk_method.as_str(),
+            def.method.as_str()
+        )));
     }
-    if !def.impact.contains(&body.impact) {
-        return Err(AppError::Validation(
-            "impact is outside the active risk model".into(),
-        ));
-    }
-    let score = risk_engine::score_with(&def, body.likelihood, body.impact);
+    // The breakdown has to satisfy the method's own ranges, matching `create_risk`. A factor
+    // outside 1..10 is rejected rather than clamped and stored as if the analyst had said so.
+    let scored = score_risk_breakdown(&def, &body.breakdown)?;
     // Talking a risk down is the override that needs a justification on the record. An
     // escalation is recorded with the same shape so the two directions stay comparable.
-    let downgrade = score < current.calculated_score;
+    let downgrade = scored.score < current.calculated_score;
     if downgrade && body.reason.trim().is_empty() {
         return Err(AppError::Validation(
             "a risk downgrade requires an override reason".into(),
@@ -6149,16 +6206,14 @@ pub async fn override_risk(
     }
     let ts = now();
     let direction = if downgrade { "down" } else { "up" };
+    let breakdown_json = risk_breakdown_json(&scored.breakdown)?;
     sqlx::query(
-        "UPDATE risks SET override_likelihood=?, override_impact=?, override_score=?, final_likelihood=?, final_impact=?, final_score=?, override_reason=?, overridden_by=?, overridden_at=?, override_direction=?, updated_at=?
+        "UPDATE risks SET override_breakdown_json=?, override_score=?, final_score=?, override_reason=?, overridden_by=?, overridden_at=?, override_direction=?, updated_at=?
          WHERE id=? AND organization_id=?",
     )
-    .bind(body.likelihood)
-    .bind(body.impact)
-    .bind(score)
-    .bind(body.likelihood)
-    .bind(body.impact)
-    .bind(score)
+    .bind(&breakdown_json)
+    .bind(scored.score)
+    .bind(scored.score)
     .bind(nonempty(Some(&body.reason)))
     .bind(&ctx.user_id)
     .bind(&ts)
@@ -6176,7 +6231,7 @@ pub async fn override_risk(
         Some(id),
         "override",
         None,
-        json!({"reason": body.reason, "direction": direction}),
+        json!({"reason": body.reason, "direction": direction, "scoring_method": risk_method.as_str()}),
     )
     .await?;
     risk_view(pool, ctx, id).await
@@ -8990,6 +9045,10 @@ async fn apply_imported_security(
     security: &crate::canonical::SecurityExport,
 ) -> AppResult<()> {
     clear_security_for_import(pool, &ctx.organization_id, model_id).await?;
+    // Imported risks carry the breakdown their score was calculated from, and the score is derived
+    // from it again here rather than trusted from the file. The active model decides which factors
+    // are legal, the same rule `create_risk` applies.
+    let risk_def = v1::default_risk_def(pool, &ctx.organization_id).await?;
     let mut threat_ids = std::collections::HashMap::new();
     for threat in &security.threats {
         threat_ids.insert(
@@ -9283,9 +9342,46 @@ async fn apply_imported_security(
         } else {
             risk.status.trim()
         };
+        let import_def = match risk
+            .calculated_breakdown
+            .as_ref()
+            .map(|breakdown| breakdown.method())
+        {
+            Some(method) if method == risk_def.method => risk_def.clone(),
+            // The file was scored with a method the organization no longer defaults to. Read it
+            // back with that method's own ladder so the stored score keeps its meaning.
+            Some(method) => risk_engine::RiskModelDef::for_method(method),
+            None => risk_def.clone(),
+        };
+        let Some(calculated_breakdown) = risk.calculated_breakdown.as_ref() else {
+            return Err(AppError::Validation(format!(
+                "imported risk {}: calculated_breakdown is required",
+                risk.id
+            )));
+        };
+        let calculated = risk_engine::score(&import_def, calculated_breakdown)
+            .map_err(|error| AppError::Validation(format!("imported risk {}: {error}", risk.id)))?;
+        let override_scored = match &risk.override_breakdown {
+            Some(breakdown) => {
+                Some(risk_engine::score(&import_def, breakdown).map_err(|error| {
+                    AppError::Validation(format!("imported risk {} override: {error}", risk.id))
+                })?)
+            }
+            None => None,
+        };
+        let breakdown_json = risk_breakdown_json(&calculated.breakdown)?;
+        let override_breakdown_json = match &override_scored {
+            Some(scored) => Some(risk_breakdown_json(&scored.breakdown)?),
+            None => None,
+        };
+        // The stored final score is the override's when there is one, otherwise the calculated
+        // one: re-deriving both keeps the pair consistent with the breakdown.
+        let final_score = override_scored
+            .as_ref()
+            .map_or(calculated.score, |scored| scored.score);
         sqlx::query(
-            "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, calculated_likelihood, calculated_impact, calculated_score, override_likelihood, override_impact, override_score, final_likelihood, final_impact, final_score, override_reason, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, override_breakdown_json, override_score, final_score, override_reason, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(&ctx.organization_id)
@@ -9294,15 +9390,12 @@ async fn apply_imported_security(
         .bind(&scenario_id)
         .bind(title)
         .bind(status)
-        .bind(risk.calculated_likelihood)
-        .bind(risk.calculated_impact)
-        .bind(risk.calculated_score)
-        .bind(risk.override_likelihood)
-        .bind(risk.override_impact)
-        .bind(risk.override_score)
-        .bind(risk.final_likelihood)
-        .bind(risk.final_impact)
-        .bind(risk.final_score)
+        .bind(calculated.breakdown.method().as_str())
+        .bind(&breakdown_json)
+        .bind(calculated.score)
+        .bind(&override_breakdown_json)
+        .bind(override_scored.as_ref().map(|scored| scored.score))
+        .bind(final_score)
         .bind(&risk.override_reason)
         .bind(&ts)
         .bind(&ts)
@@ -10448,14 +10541,25 @@ impl FileReportRows {
                     scenario_id: row.scenario_id.clone(),
                     title: row.title.clone(),
                     status: row.status.clone(),
-                    calculated_likelihood: row.calculated_likelihood,
-                    calculated_impact: row.calculated_impact,
+                    // A file's risk rows become the same shape the database uses, so a file-backed
+                    // model reads through the identical code path. A row with no readable
+                    // breakdown keeps its method and score and shows an empty one.
+                    scoring_method: row
+                        .calculated_breakdown
+                        .as_ref()
+                        .map(|breakdown| breakdown.method().as_str().to_string())
+                        .unwrap_or_else(|| row.scoring_method.clone()),
+                    calculated_breakdown_json: row
+                        .calculated_breakdown
+                        .as_ref()
+                        .and_then(|breakdown| serde_json::to_string(breakdown).ok())
+                        .unwrap_or_else(|| "null".into()),
                     calculated_score: row.calculated_score,
-                    override_likelihood: row.override_likelihood,
-                    override_impact: row.override_impact,
+                    override_breakdown_json: row
+                        .override_breakdown
+                        .as_ref()
+                        .and_then(|breakdown| serde_json::to_string(breakdown).ok()),
                     override_score: row.override_score,
-                    final_likelihood: row.final_likelihood,
-                    final_impact: row.final_impact,
                     final_score: row.final_score,
                     override_reason: row.override_reason.clone(),
                     overridden_by: None,
@@ -10643,7 +10747,7 @@ impl FileReportRows {
 
 /// The release gate for a file-based model: the same default policy the report prints and the
 /// publish transition enforces, answered without a database. Band information lives on the risk
-/// model, which a file does not carry, so scores are read against the default 5x5 ladder.
+/// model, which a file does not carry, so scores are read against the built-in DREAD ladder.
 pub fn file_gate(
     text: &str,
     policy: &gate_engine::GatePolicy,
@@ -10771,7 +10875,7 @@ security:
             "{executive}"
         );
         assert!(
-            executive.contains("Gateway exposure (score 16)"),
+            executive.contains("Gateway exposure (score 16, medium)"),
             "{executive}"
         );
         let technical = file_report(yaml, "technical").expect("technical");

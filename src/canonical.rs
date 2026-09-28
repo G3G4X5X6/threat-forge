@@ -232,26 +232,29 @@ pub struct ExportedRisk {
     pub threat_id: Option<String>,
     #[serde(default)]
     pub scenario_id: Option<String>,
+    /// Which method scored this risk: `dread`, `cvss_31`, or `matrix`. A file written before the
+    /// platform carried a method is read as DREAD, which is what it was scored with.
+    #[serde(default = "default_dread")]
+    pub scoring_method: String,
+    /// The breakdown the score was calculated from, tagged with its method. Required on import:
+    /// without it there is no way to know which inputs produced a stored score, and inventing one
+    /// would invent evidence for a security conclusion.
     #[serde(default)]
-    pub calculated_likelihood: i64,
-    #[serde(default)]
-    pub calculated_impact: i64,
+    pub calculated_breakdown: Option<crate::engines::risk::RiskBreakdown>,
     #[serde(default)]
     pub calculated_score: i64,
     #[serde(default)]
-    pub final_likelihood: i64,
-    #[serde(default)]
-    pub final_impact: i64,
-    #[serde(default)]
     pub final_score: i64,
     #[serde(default)]
-    pub override_likelihood: Option<i64>,
-    #[serde(default)]
-    pub override_impact: Option<i64>,
+    pub override_breakdown: Option<crate::engines::risk::RiskBreakdown>,
     #[serde(default)]
     pub override_score: Option<i64>,
     #[serde(default)]
     pub override_reason: Option<String>,
+}
+
+fn default_dread() -> String {
+    "dread".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
