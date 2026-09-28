@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, filterRisks, riskBlocksRelease, riskMethodsPresent, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -277,6 +277,20 @@ describe("workspace copy helpers", () => {
     expect(
       parseCvssVector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:L"),
     ).toEqual({ ok: false, error: "A appears more than once" });
+  });
+
+  it("maps a release blocker onto the tab that holds its record", () => {
+    expect(gateBlockerTarget("open_high_risk")).toEqual({
+      tab: "risks",
+      label: "Risks",
+      opensRecord: true,
+    });
+    expect(gateBlockerTarget("expired_acceptance")?.tab).toBe("risks");
+    expect(gateBlockerTarget("open_high_finding")?.tab).toBe("findings");
+    expect(gateBlockerTarget("unverified_control")?.tab).toBe("controls");
+    // An unknown code is reported without a link rather than dropped or mis-routed.
+    expect(gateBlockerTarget("something_new")).toBeNull();
+    expect(gateBlockerTarget(undefined)).toBeNull();
   });
 
   it("says what is wrong with a vector it cannot read rather than guessing", () => {

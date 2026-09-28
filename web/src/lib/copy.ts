@@ -116,6 +116,32 @@ export function reviewReasonValid(action: "accept" | "reject" | "suppress", reas
   return reason.trim().length > 0;
 }
 
+/**
+ * The workspace tab a release blocker belongs to, and whether its `subject_id` is a record the tab
+ * selects. A blocker names a record id, so the gate can be read as a to-do list instead of a wall
+ * of prose the reader has to search for.
+ */
+export function gateBlockerTarget(code: unknown): {
+  tab: string;
+  label: string;
+  opensRecord: boolean;
+} | null {
+  switch (String(code ?? "")) {
+    case "open_high_risk":
+      return { tab: "risks", label: "Risks", opensRecord: true };
+    case "expired_acceptance":
+      return { tab: "risks", label: "Risks", opensRecord: true };
+    case "open_high_finding":
+      return { tab: "findings", label: "Findings", opensRecord: true };
+    case "unverified_control":
+      return { tab: "controls", label: "Controls", opensRecord: true };
+    default:
+      // A code this build does not know is still worth showing: it is reported without a link
+      // rather than silently dropped, so a newer server's blocker is never hidden.
+      return null;
+  }
+}
+
 /** Whether a submitted breakdown can be scored, per method, and the override has a reason. */
 export function riskOverrideValid(breakdown: RiskBreakdown, reason: string): boolean {
   return riskBreakdownValid(breakdown) && reason.trim().length > 0;

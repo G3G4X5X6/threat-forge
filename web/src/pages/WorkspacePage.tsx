@@ -29,7 +29,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, filterRisks, riskBlocksRelease, riskMethodsPresent, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -258,6 +258,14 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     ? `Release gate blocked — ${releaseGate.data.blockers.map((b) => b.detail).join("; ")}`
     : null;
   const publishBlockMessage = publishBlock ?? gateBlock;
+  // A blocker names the record it is about, so it is opened rather than searched for: the chip
+  // lists them and each one jumps to the tab that holds it with the row selected.
+  const openBlocker = (subjectId: string, code: string) => {
+    const target = gateBlockerTarget(code);
+    if (!target) return;
+    setSelectedId(subjectId);
+    setTab(target.tab as WorkspaceTab);
+  };
   // Advisory: the workspace moved on since the analysis, which is a reason to model again.
   const remodel = useQuery({
     queryKey: ["remodel-signals", modelId],
@@ -362,10 +370,37 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                 </button>
               )}
               {releaseGate.data && !releaseGate.data.allowed && (
-                <span className="chip chip-high" role="status">
-                  {releaseGate.data.blockers.length} release blocker
-                  {releaseGate.data.blockers.length === 1 ? "" : "s"}
-                </span>
+                <DropdownMenu.Root>
+                  <DropdownMenu.Trigger asChild>
+                    <button className="chip chip-high" type="button" role="status">
+                      {releaseGate.data.blockers.length} release blocker
+                      {releaseGate.data.blockers.length === 1 ? "" : "s"}
+                    </button>
+                  </DropdownMenu.Trigger>
+                  <DropdownMenu.Portal>
+                    <DropdownMenu.Content className="menu" align="start" sideOffset={6}>
+                      {releaseGate.data.blockers.map((blocker, index) => {
+                        const target = gateBlockerTarget(blocker.code);
+                        return (
+                          <DropdownMenu.Item
+                            key={`${blocker.code}-${blocker.subject_id}-${index}`}
+                            className="menu-item"
+                            onSelect={() => openBlocker(blocker.subject_id, blocker.code)}
+                          >
+                            <span className="stack-sm">
+                              <span className="kicker">
+                                {target
+                                  ? `Open in ${target.label}`
+                                  : String(blocker.code)}
+                              </span>
+                              <span>{blocker.detail}</span>
+                            </span>
+                          </DropdownMenu.Item>
+                        );
+                      })}
+                    </DropdownMenu.Content>
+                  </DropdownMenu.Portal>
+                </DropdownMenu.Root>
               )}
               {remodelSignals.length > 0 && (
                 <span

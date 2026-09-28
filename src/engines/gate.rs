@@ -126,7 +126,10 @@ pub struct GateBlocker {
     /// Stable machine-readable reason: `open_high_risk`, `open_high_finding`,
     /// `unverified_control`, `expired_acceptance`.
     pub code: String,
-    /// The offending record's id, so an interface can offer to open it.
+    /// The id of the record that causes the blocker, in the table its code names: a risk for
+    /// `open_high_risk` and `expired_acceptance`, a finding for `open_high_finding`, a control
+    /// implementation for `unverified_control`. An interface can open it directly rather than
+    /// looking it up by title.
     pub subject_id: String,
     pub detail: String,
 }

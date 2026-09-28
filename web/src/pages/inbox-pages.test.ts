@@ -267,6 +267,14 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain("parseCvssVector");
     expect(workspace).toContain('aria-label="Paste a CVSS vector"');
   });
+
+  it("turns each release blocker into a link to the record it names", () => {
+    // The gate reports a record id per blocker, so the chip lists them and each one opens the tab
+    // that holds it instead of leaving the reader to search for the title.
+    expect(workspace).toContain("gateBlockerTarget");
+    expect(workspace).toContain("openBlocker");
+    expect(workspace).toContain("release blocker");
+  });
 });
 
 describe("Workspace libraries catalog", () => {
