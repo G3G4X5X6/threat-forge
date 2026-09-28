@@ -9177,6 +9177,217 @@ async fn a_score_preview_answers_without_recording_a_risk() {
 }
 
 #[tokio::test]
+async fn the_whole_risk_scoring_flow_works_as_one_story() {
+    // Each piece of the risk work has its own test; this one walks the flow a team actually
+    // follows, so a change to one step that quietly breaks the next is caught. It is deliberately
+    // one story: pick a method, score, switch method, move the risk over, decide the release.
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Story").await;
+    let risks = format!("/api/v1/threat-models/{model_id}/risks");
+
+    // 1. The platform default is DREAD, and the seeded global models are visible.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let names: Vec<&str> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["is_default"] == true)
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["Default DREAD"], "{models}");
+
+    // 2. Score a risk under it.
+    let (status, dread_risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({"title": "Insider abuse", "breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{dread_risk}");
+    assert_eq!(dread_risk["scoring_method"], "dread", "{dread_risk}");
+    assert_eq!(dread_risk["level"], "high", "{dread_risk}");
+    let risk_id = dread_risk["id"].as_str().unwrap();
+
+    // 3. The organization decides to score with CVSS instead, by promoting the seeded global one.
+    let cvss_global = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "CVSS v3.1 base")
+        .expect("the seeded CVSS model")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, promoted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{cvss_global}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{promoted}");
+    assert!(promoted["organization_id"].is_string(), "{promoted}");
+
+    // 4. The DREAD risk cannot be overridden any more, which is the friction re-scoring answers.
+    let (status, refused) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/override"),
+            Some(json!({"breakdown": dread(20), "reason": "still DREAD"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+
+    // 5. It is re-scored onto CVSS, keeping the first total as history.
+    let (status, rescored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rescored}");
+    assert_eq!(rescored["first_rescore"], true, "{rescored}");
+    assert_eq!(rescored["risk"]["calculated_score"], 98, "{rescored}");
+    assert_eq!(
+        rescored["risk"]["original_scoring_method"], "dread",
+        "{rescored}"
+    );
+    assert_eq!(rescored["risk"]["original_score"], 30, "{rescored}");
+
+    // 6. The model's release bar is stricter than the platform default, and the gate honours it.
+    let (status, stored) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(json!({"policy": {"fail_on_level": "critical"}})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    let (status, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    assert_eq!(gate["policy"]["fail_on_level"], "critical", "{gate}");
+    assert_eq!(
+        gate["allowed"], false,
+        "9.8 is critical under the stored bar: {gate}"
+    );
+    assert_eq!(gate["blockers"][0]["subject_id"], risk_id, "{gate}");
+
+    // 7. Accepting the risk settles it without lowering the score, and the gate lets the release
+    //    through because an acceptance is a decision, not open work.
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "accept", "notes": "Accepted for the pilot"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(
+        accepted["final_score"], 98,
+        "accepting does not rescore: {accepted}"
+    );
+    let (_, cleared) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(cleared["allowed"], true, "{cleared}");
+
+    // 8. The report carries the bar, and the technical report carries the score on its own scale,
+    //    the vector behind it, and the total it was first scored with. The executive summary states
+    //    the bar and the top risks; the vectors are the technical report's detail.
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("Blocks risks at critical or above"), "{body}");
+    assert!(
+        body.contains("Insider abuse (score 9.8, critical)"),
+        "{body}"
+    );
+
+    let (status, technical) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{technical}");
+    let detail = technical["body"].as_str().unwrap_or("");
+    assert!(detail.contains("score=9.8"), "{detail}");
+    assert!(
+        detail.contains("— CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"),
+        "{detail}"
+    );
+    assert!(detail.contains("(first scored dread 30)"), "{detail}");
+
+    // 9. The export carries the whole story, and importing it back keeps it.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("original_scoring_method: dread"), "{yaml}");
+    assert!(yaml.contains("original_score: 30"), "{yaml}");
+    let (status, committed) = app.import_and_commit(&token, &model_id, &yaml).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, imported) = app.json("GET", &risks, None, Some(&token)).await;
+    let row = &imported.as_array().unwrap()[0];
+    assert_eq!(row["scoring_method"], "cvss_31", "{imported}");
+    assert_eq!(row["original_scoring_method"], "dread", "{imported}");
+    assert_eq!(row["original_score"], 30, "{imported}");
+    // The stored policy is not part of a model file, so the organization's own bar survives the
+    // import rather than being lost or replaced by a default.
+    let (_, policy_after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy_after["is_custom"], true, "{policy_after}");
+    assert_eq!(
+        policy_after["policy"]["fail_on_level"], "critical",
+        "{policy_after}"
+    );
+}
+
+#[tokio::test]
 async fn an_organization_risk_model_can_be_renamed_and_removed() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
