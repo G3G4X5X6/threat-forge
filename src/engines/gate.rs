@@ -266,6 +266,27 @@ pub fn posture_label(open_high_risks: usize, open_high_findings: usize) -> Strin
     }
 }
 
+/// The policy in one sentence, so a report can state the bar its posture was judged by instead of
+/// leaving a reader to infer it from the verdict. The wording mirrors the workspace's own summary,
+/// so the platform says the same thing in both places.
+pub fn policy_summary(policy: &GatePolicy) -> String {
+    let mut parts = vec![format!("risks at {} or above", policy.fail_on_level)];
+    if let Some(score) = policy.fail_on_risk_score {
+        parts.push(format!("or scoring {score}+"));
+    }
+    parts.push(format!(
+        "findings at {} or above",
+        policy.fail_on_finding_severity
+    ));
+    if policy.require_controls_verified {
+        parts.push("every control verified".into());
+    }
+    if policy.fail_on_expired_acceptance {
+        parts.push("no expired acceptance".into());
+    }
+    format!("Blocks {}.", parts.join(", "))
+}
+
 /// Open risks whose band is `high` or above, ranked so a caller can report the worst first.
 pub fn open_high_risks(risks: &[GateRisk]) -> Vec<&GateRisk> {
     risks
@@ -328,6 +349,26 @@ mod tests {
         assert!(decision.allowed);
         assert!(decision.blockers.is_empty());
         assert_eq!(decision.posture, "Acceptable pending remaining treatments");
+    }
+
+    #[test]
+    fn the_policy_reads_as_one_sentence() {
+        // The report states the bar it judged by, so a reader is not left to infer it from the
+        // verdict.
+        assert_eq!(
+            policy_summary(&GatePolicy::default()),
+            "Blocks risks at high or above, findings at high or above, no expired acceptance."
+        );
+        assert_eq!(
+            policy_summary(&GatePolicy {
+                fail_on_level: "medium".into(),
+                fail_on_risk_score: Some(12),
+                fail_on_finding_severity: "critical".into(),
+                require_controls_verified: true,
+                fail_on_expired_acceptance: false,
+            }),
+            "Blocks risks at medium or above, or scoring 12+, findings at critical or above, every control verified."
+        );
     }
 
     #[test]

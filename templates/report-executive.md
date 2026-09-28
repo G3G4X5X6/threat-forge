@@ -3,6 +3,9 @@
 ## Security Posture
 {{posture}}
 
+## Release Policy
+{{release_policy}}
+
 ## Risk Overview
 {{risk_overview}}
 

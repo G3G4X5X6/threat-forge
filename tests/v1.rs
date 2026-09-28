@@ -8810,6 +8810,26 @@ async fn a_models_own_release_policy_decides_whether_it_may_publish() {
         "an unnamed field keeps the stored value: {asked}"
     );
 
+    // The report states the bar its posture was judged by, so a reader is not left to infer it
+    // from the verdict. It is generated while the stricter policy is still stored.
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("## Release Policy"), "{body}");
+    assert!(
+        body.contains(
+            "Blocks risks at medium or above, findings at high or above, no expired acceptance."
+        ),
+        "{body}"
+    );
+
     // A policy naming a severity the platform does not have is refused rather than stored, so a
     // typo cannot become a bar that passes everything.
     let (status, bad) = app

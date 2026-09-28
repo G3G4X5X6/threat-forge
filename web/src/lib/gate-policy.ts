@@ -61,7 +61,13 @@ export function parseGatePolicy(raw: unknown): GatePolicy {
   };
 }
 
-/** The bar in one sentence, so a reader does not have to decode five fields. */
+/**
+ * The bar in one sentence, so a reader does not have to decode five fields.
+ *
+ * The engine renders the same sentence for reports (`gate::policy_summary`), because the platform
+ * should say the same thing in both places. The wording is duplicated across the two runtimes, so
+ * changing it here means changing it there.
+ */
 export function gatePolicySummary(policy: GatePolicy): string {
   const parts = [`risks at ${policy.fail_on_level} or above`];
   if (policy.fail_on_risk_score !== null) {

@@ -280,8 +280,11 @@ pub fn render_executive(
         String::new()
     };
     let def = crate::engines::risk::RiskModelDef::default();
+    // The bar the posture was judged by, so a reader is not left to infer it from the verdict.
+    let release_policy = crate::engines::gate::policy_summary(&decision.policy);
     tmpl.render(context! {
         posture => posture,
+        release_policy => release_policy,
         risk_overview => format!(
             "{} risks, {} open high/critical; {} open high findings",
             risks.len(),
@@ -1890,6 +1893,14 @@ boundaries:
         );
         assert!(
             !elevated.contains("Acceptable pending remaining treatments"),
+            "{elevated}"
+        );
+        // The report states the bar the verdict came from, so a reader is not left to infer it.
+        assert!(elevated.contains("## Release Policy"), "{elevated}");
+        assert!(
+            elevated.contains(
+                "Blocks risks at high or above, findings at high or above, no expired acceptance."
+            ),
             "{elevated}"
         );
 
