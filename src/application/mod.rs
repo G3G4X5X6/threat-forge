@@ -2914,6 +2914,14 @@ async fn attach_security_export(
                     .and_then(parse_risk_breakdown),
                 override_score: risk.override_score,
                 override_reason: risk.override_reason,
+                original_scoring_method: risk.original_scoring_method,
+                original_breakdown: risk
+                    .original_breakdown_json
+                    .as_deref()
+                    .and_then(parse_risk_breakdown),
+                original_score: risk.original_score,
+                rescored_by: risk.rescored_by,
+                rescored_at: risk.rescored_at,
             })
             .collect(),
         controls: exported_controls,
@@ -9690,9 +9698,27 @@ async fn apply_imported_security(
         let final_score = override_scored
             .as_ref()
             .map_or(calculated.score, |scored| scored.score);
+        // A re-score history travels with the file. Its breakdown belongs to the method it was
+        // scored with, which is exactly why the risk was re-scored, so it is validated against that
+        // method's own rules rather than against the model now in force.
+        let original_breakdown_json = match &risk.original_breakdown {
+            Some(breakdown) => {
+                let def = risk_engine::RiskModelDef::for_method(breakdown.method());
+                risk_engine::score(&def, breakdown).map_err(|error| {
+                    AppError::Validation(format!("imported risk {} original: {error}", risk.id))
+                })?;
+                Some(risk_breakdown_json(breakdown)?)
+            }
+            None => None,
+        };
+        let original_scoring_method = risk
+            .original_breakdown
+            .as_ref()
+            .map(|breakdown| breakdown.method().as_str().to_string())
+            .or_else(|| risk.original_scoring_method.clone());
         sqlx::query(
-            "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, override_breakdown_json, override_score, final_score, override_reason, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO risks (id, organization_id, model_id, threat_id, scenario_id, title, status, scoring_method, calculated_breakdown_json, calculated_score, override_breakdown_json, override_score, final_score, override_reason, original_scoring_method, original_breakdown_json, original_score, rescored_by, rescored_at, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(&ctx.organization_id)
@@ -9708,6 +9734,13 @@ async fn apply_imported_security(
         .bind(override_scored.as_ref().map(|scored| scored.score))
         .bind(final_score)
         .bind(&risk.override_reason)
+        .bind(&original_scoring_method)
+        .bind(&original_breakdown_json)
+        // The original total is what the file states; the platform does not re-derive a historical
+        // figure, it records the one that was taken at the time.
+        .bind(risk.original_score)
+        .bind(&risk.rescored_by)
+        .bind(&risk.rescored_at)
         .bind(&ts)
         .bind(&ts)
         .execute(pool)

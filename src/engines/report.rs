@@ -484,6 +484,16 @@ fn risk_score_text(risk: &Risk) -> String {
     }
 }
 
+/// The same rendering for a stored total that is not the risk's current one, so an original score
+/// reads on the same scale as the method that produced it.
+fn score_text_for(method: &str, score: i64) -> String {
+    if method == "cvss_31" {
+        format!("{:.1}", score as f64 / 10.0)
+    } else {
+        score.to_string()
+    }
+}
+
 fn risk_lines<'a>(
     risks: &'a [Risk],
     scenarios: &'a [ThreatScenario],
@@ -495,6 +505,16 @@ fn risk_lines<'a>(
             risk_score_text(risk),
             risk.status
         );
+        // A re-scored risk carries its first total in the report too: a reader comparing releases
+        // needs to know the current number was reached from another one, not recorded that way.
+        if let (Some(method), Some(original)) =
+            (risk.original_scoring_method.as_deref(), risk.original_score)
+        {
+            line.push_str(&format!(
+                " (first scored {method} {})",
+                score_text_for(method, original)
+            ));
+        }
         if let Some(id) = risk
             .scenario_id
             .as_deref()
@@ -1564,6 +1584,80 @@ boundaries:
             body.contains("Orphan score score=25 status=open — scenario missing"),
             "{body}"
         );
+    }
+
+    #[test]
+    fn a_rescored_risk_reports_the_total_it_was_first_scored_with() {
+        // A reader comparing two releases has to be able to see that the current number was
+        // reached from another one. The original prints on its own method's scale, like the
+        // current total does.
+        let mut rescored = risk();
+        rescored.title = "Insider abuse".into();
+        rescored.scoring_method = "cvss_31".into();
+        rescored.calculated_breakdown_json = r#"{"method":"cvss_31","attack_vector":"network","attack_complexity":"low","privileges_required":"none","user_interaction":"none","scope":"unchanged","confidentiality":"high","integrity":"high","availability":"high"}"#.into();
+        rescored.calculated_score = 98;
+        rescored.final_score = 98;
+        rescored.original_scoring_method = Some("dread".into());
+        rescored.original_breakdown_json = Some(
+            r#"{"method":"dread","factors":[{"factor":"damage","value":6},{"factor":"reproducibility","value":5},{"factor":"exploitability","value":5},{"factor":"affected_users","value":5},{"factor":"discoverability","value":5}]}"#
+                .into(),
+        );
+        rescored.original_score = Some(26);
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[rescored],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains("Insider abuse score=9.8 status=open (first scored dread 26)"),
+            "{body}"
+        );
+
+        // A CVSS original prints in tenths too, so the note does not mix two scales.
+        let mut cvss_first = risk();
+        cvss_first.title = "Was CVSS".into();
+        cvss_first.original_scoring_method = Some("cvss_31".into());
+        cvss_first.original_score = Some(75);
+        let body = render_technical(
+            &model(),
+            &[threat()],
+            &[cvss_first],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(body.contains("(first scored cvss_31 7.5)"), "{body}");
     }
 
     #[test]

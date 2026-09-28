@@ -251,6 +251,21 @@ pub struct ExportedRisk {
     pub override_score: Option<i64>,
     #[serde(default)]
     pub override_reason: Option<String>,
+    /// The score the risk was first recorded with, once it has been re-scored. Absent means the
+    /// calculated values are still the first ones, which is what a file written before re-scoring
+    /// existed carries — so a round trip through a file preserves the history the platform keeps.
+    #[serde(default)]
+    pub original_scoring_method: Option<String>,
+    #[serde(default)]
+    pub original_breakdown: Option<crate::engines::risk::RiskBreakdown>,
+    #[serde(default)]
+    pub original_score: Option<i64>,
+    /// Who re-scored it and when. Carried so a reader of the file can tell a reviewed figure from a
+    /// first pass without the database.
+    #[serde(default)]
+    pub rescored_by: Option<String>,
+    #[serde(default)]
+    pub rescored_at: Option<String>,
 }
 
 fn default_dread() -> String {

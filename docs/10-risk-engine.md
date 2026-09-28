@@ -149,6 +149,14 @@ another would compare two different things. Asking to keep it across methods is 
 a silent choice in either direction. The inspector offers the action whenever the risk's method and
 the active model's differ, and shows what the risk was first scored with.
 
+The history leaves the platform with the record: a canonical export carries `original_scoring_method`,
+`original_breakdown`, `original_score`, `rescored_by` and `rescored_at`, and imports them back, so a
+file an auditor reads states that a total was reached from another one rather than looking as though
+it was recorded that way. An imported history is validated against **its own** method rather than the
+model now in force — the whole reason the risk was re-scored is that the two differ. Reports render
+it too (`Insider abuse score=9.8 … (first scored dread 26)`), printing the original on its own
+method's scale.
+
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
 

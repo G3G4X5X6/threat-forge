@@ -8285,6 +8285,79 @@ async fn model_reference_cites_a_record_on_that_model_only() {
 }
 
 #[tokio::test]
+async fn a_rescored_risk_keeps_its_history_through_an_export() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Export rescore").await;
+    let risks = format!("/api/v1/threat-models/{model_id}/risks");
+
+    // A DREAD risk, then the organization switches to CVSS and the risk is re-scored onto it.
+    let (status, risk) = app
+        .json(
+            "POST",
+            &risks,
+            Some(json!({"title": "Insider abuse", "breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Export CVSS", "definition": {"method": "cvss_31"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, rescored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/rescore"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rescored}");
+    assert_eq!(rescored["risk"]["original_score"], 30, "{rescored}");
+
+    // The history has to travel with the file: an export is the artefact an auditor reads, and a
+    // current total with no first total silently rewrites when the number was reached.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("original_scoring_method: dread"), "{yaml}");
+    assert!(yaml.contains("original_score: 30"), "{yaml}");
+
+    let edited = yaml.replace("Insider abuse", "Imported insider abuse");
+    let (status, committed) = app.import_and_commit(&token, &model_id, &edited).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, imported) = app.json("GET", &risks, None, Some(&token)).await;
+    let row = &imported.as_array().unwrap()[0];
+    assert_eq!(row["title"], "Imported insider abuse", "{imported}");
+    assert_eq!(row["scoring_method"], "cvss_31", "{imported}");
+    assert_eq!(row["calculated_score"], 98, "{imported}");
+    assert_eq!(row["original_scoring_method"], "dread", "{imported}");
+    assert_eq!(row["original_score"], 30, "{imported}");
+    // The original breakdown is carried too, so the history is not just a number.
+    assert!(
+        row["original_breakdown_json"]
+            .as_str()
+            .unwrap_or("")
+            .contains("\"method\":\"dread\""),
+        "{imported}"
+    );
+}
+
+#[tokio::test]
 async fn export_round_trips_risks_and_threats() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
