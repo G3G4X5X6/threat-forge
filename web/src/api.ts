@@ -1017,6 +1017,17 @@ export const client = {
     api<Record<string, unknown>>("/risk-models", { method: "POST", body: JSON.stringify(body) }),
   setDefaultRiskModel: (id: string) =>
     api<Record<string, unknown>>(`/risk-models/${id}/default`, { method: "POST" }),
+  /** The model's own release policy, and whether it is the model's or the platform default. */
+  gatePolicy: (modelId: string) =>
+    api<{ policy: Record<string, unknown>; is_custom: boolean; updated_at?: string | null }>(
+      `/threat-models/${modelId}/gate-policy`,
+    ),
+  /** Stores a release policy (`null` clears it, restoring the platform defaults). */
+  putGatePolicy: (modelId: string, policy: Record<string, unknown> | null) =>
+    api<{ policy: Record<string, unknown>; is_custom: boolean; updated_at?: string | null }>(
+      `/threat-models/${modelId}/gate-policy`,
+      { method: "PUT", body: JSON.stringify({ policy }) },
+    ),
   projectMembers: (projectId: string) =>
     api<Array<Record<string, unknown>>>(`/projects/${projectId}/members`),
   addProjectMember: (projectId: string, body: object) =>

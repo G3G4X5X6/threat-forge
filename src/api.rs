@@ -186,6 +186,8 @@ const SESSION_COOKIE: &str = "tf_session";
         lock_model,
         logout,
         logout_all,
+        get_gate_policy,
+        put_gate_policy,
         override_risk,
         password_reset_confirm,
         password_reset_request,
@@ -432,6 +434,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/threat-models/{id}/diff", get(diff_revisions))
         .route("/threat-models/{id}/transition", post(transition_model))
+        .route(
+            "/threat-models/{id}/gate-policy",
+            get(get_gate_policy).put(put_gate_policy),
+        )
         .route(
             "/threat-models/{id}/remediation",
             get(list_remediation).post(create_remediation),
@@ -1203,25 +1209,71 @@ async fn release_gate(
     Path(id): Path<String>,
     Query(q): Query<ReleaseGateQuery>,
 ) -> AppResult<Json<serde_json::Value>> {
-    let mut policy = crate::engines::gate::GatePolicy::default();
-    if let Some(level) = q.fail_on_level {
-        policy.fail_on_level = level;
-    }
-    if let Some(score) = q.fail_on_risk_score {
-        policy.fail_on_risk_score = Some(score);
-    }
-    if let Some(severity) = q.fail_on_finding_severity {
-        policy.fail_on_finding_severity = severity;
-    }
-    if let Some(required) = q.require_controls_verified {
-        policy.require_controls_verified = required;
-    }
-    if let Some(expires) = q.fail_on_expired_acceptance {
-        policy.fail_on_expired_acceptance = expires;
-    }
+    // No query parameter means "ask the model's own question": the stored policy is used, which is
+    // what the publish transition uses too. One parameter means the caller is overriding that
+    // question, and the override starts from what the model stores rather than from the platform
+    // defaults, so overriding one field cannot silently reset the others.
+    let overridden = q.fail_on_level.is_some()
+        || q.fail_on_risk_score.is_some()
+        || q.fail_on_finding_severity.is_some()
+        || q.require_controls_verified.is_some()
+        || q.fail_on_expired_acceptance.is_some();
+    let policy = if overridden {
+        let mut policy = application::model_gate_policy(&state.pool, &ctx, &id).await?;
+        if let Some(level) = q.fail_on_level {
+            policy.fail_on_level = level;
+        }
+        if let Some(score) = q.fail_on_risk_score {
+            policy.fail_on_risk_score = Some(score);
+        }
+        if let Some(severity) = q.fail_on_finding_severity {
+            policy.fail_on_finding_severity = severity;
+        }
+        if let Some(required) = q.require_controls_verified {
+            policy.require_controls_verified = required;
+        }
+        if let Some(expires) = q.fail_on_expired_acceptance {
+            policy.fail_on_expired_acceptance = expires;
+        }
+        Some(policy)
+    } else {
+        None
+    };
     Ok(Json(serde_json::to_value(
-        application::release_gate(&state.pool, &ctx, &id, Some(policy)).await?,
+        application::release_gate(&state.pool, &ctx, &id, policy).await?,
     )?))
+}
+
+/// The model's own release policy, so the bar a release is judged by is editable rather than
+/// something a caller has to remember to pass.
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/gate-policy")]
+async fn get_gate_policy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::get_gate_policy(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(put, path = "/api/v1/threat-models/{id}/gate-policy")]
+async fn put_gate_policy(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PutGatePolicy>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::put_gate_policy(&state.pool, &ctx, &id, body.policy.as_ref()).await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+struct PutGatePolicy {
+    /// The policy to store. `null` clears it, putting the platform defaults back in force.
+    #[serde(default)]
+    policy: Option<crate::engines::gate::GatePolicy>,
 }
 
 /// Why the model may need modelling again: architecture changes since the last analysis.

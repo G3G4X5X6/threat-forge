@@ -286,6 +286,16 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain("Score again");
     expect(workspace).toContain("cannot be overridden until it is scored again");
   });
+
+  it("lets the model's own release policy be edited", () => {
+    // The bar a release has to clear used to live in a query string, so a team could not store it
+    // and the publish transition always judged with the platform default.
+    expect(workspace).toContain("GatePolicyPanel");
+    expect(workspace).toContain("parseGatePolicy");
+    expect(workspace).toContain("gatePolicySummary");
+    expect(workspace).toContain('aria-label="Gate risk level"');
+    expect(workspace).toContain("Restore platform defaults");
+  });
 });
 
 describe("Workspace libraries catalog", () => {

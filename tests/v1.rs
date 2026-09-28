@@ -8567,6 +8567,180 @@ async fn cvss_scoring_drives_risk_records_overrides_and_the_release_gate() {
 }
 
 #[tokio::test]
+async fn a_models_own_release_policy_decides_whether_it_may_publish() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Gate policy").await;
+
+    // A medium risk: the platform default (`high`) would let it through, so it is the case that
+    // tells a stricter stored policy apart from the default.
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Medium exposure", "breakdown": dread(20)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["level"], "medium", "{risk}");
+
+    // With no stored policy the platform defaults are in force, and they are reported as default
+    // rather than as a custom policy that happens to match.
+    let (status, initial) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{initial}");
+    assert_eq!(initial["is_custom"], false, "{initial}");
+    assert_eq!(initial["policy"]["fail_on_level"], "high", "{initial}");
+    let (status, allowed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{allowed}");
+    assert_eq!(allowed["allowed"], true, "{allowed}");
+
+    // Storing a stricter bar changes what both the gate and the publish transition answer.
+    let (status, stored) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(json!({"policy": {
+                "fail_on_level": "medium",
+                "fail_on_finding_severity": "high",
+                "require_controls_verified": false,
+                "fail_on_expired_acceptance": true
+            }})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert_eq!(stored["is_custom"], true, "{stored}");
+    assert_eq!(stored["policy"]["fail_on_level"], "medium", "{stored}");
+    assert!(stored["updated_at"].is_string(), "{stored}");
+
+    let (status, blocked) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{blocked}");
+    assert_eq!(blocked["allowed"], false, "{blocked}");
+    assert_eq!(blocked["policy"]["fail_on_level"], "medium", "{blocked}");
+    assert_eq!(
+        blocked["blockers"][0]["subject_id"], risk["id"],
+        "{blocked}"
+    );
+
+    // The publish transition judges with the same stored policy, so a model the gate refuses
+    // cannot be published by taking the other path.
+    let (status, submitted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "in_review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    let (status, approved) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "approved"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    let (status, published) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "the stored policy must refuse the publish: {published}"
+    );
+    assert!(
+        published["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("open_high_risk"),
+        "{published}"
+    );
+
+    // A caller can still ask a different question for one read, and the override starts from the
+    // stored policy rather than resetting the fields it does not name.
+    let (status, asked) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate?fail_on_level=critical"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["allowed"], true, "{asked}");
+    assert_eq!(asked["policy"]["fail_on_level"], "critical", "{asked}");
+    assert_eq!(
+        asked["policy"]["fail_on_expired_acceptance"], true,
+        "an unnamed field keeps the stored value: {asked}"
+    );
+
+    // A policy naming a severity the platform does not have is refused rather than stored, so a
+    // typo cannot become a bar that passes everything.
+    let (status, bad) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(json!({"policy": {"fail_on_level": "super-high"}})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    // Clearing it puts the platform defaults back in force.
+    let (status, cleared) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(json!({"policy": null})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["is_custom"], false, "{cleared}");
+    assert_eq!(cleared["policy"]["fail_on_level"], "high", "{cleared}");
+    let (status, open_again) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{open_again}");
+    assert_eq!(open_again["allowed"], true, "{open_again}");
+}
+
+#[tokio::test]
 async fn a_risk_can_be_scored_again_after_the_organization_changes_its_model() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

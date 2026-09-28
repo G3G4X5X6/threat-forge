@@ -5272,6 +5272,129 @@ async fn risk_view(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<Ri
     Ok(risk_view_of(risk, &def))
 }
 
+/// The release policy in force for a model: the one stored on it, or the platform defaults when it
+/// stores none. A stored policy that cannot be read falls back to the defaults rather than to
+/// something stricter or looser that nobody chose.
+pub async fn model_gate_policy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<gate_engine::GatePolicy> {
+    let raw: Option<String> = sqlx::query_scalar(
+        "SELECT gate_policy_json FROM threat_models WHERE id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(raw
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<gate_engine::GatePolicy>(json).ok())
+        .unwrap_or_default())
+}
+
+/// What a model's release policy is, and whether it is the model's own or the platform default.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ModelGatePolicy {
+    pub policy: gate_engine::GatePolicy,
+    /// Whether the model stores a policy. `false` means the platform defaults are in force, which
+    /// is a different statement from "a policy that happens to equal the defaults".
+    pub is_custom: bool,
+    pub updated_at: Option<String>,
+}
+
+pub async fn get_gate_policy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<ModelGatePolicy> {
+    let _ = get_model(pool, ctx, model_id).await?;
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT gate_policy_json, gate_policy_updated_at FROM threat_models WHERE id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let (raw, updated_at) = row.unwrap_or((None, None));
+    let stored = raw.as_deref().and_then(|json| {
+        serde_json::from_str::<gate_engine::GatePolicy>(json)
+            .ok()
+            .map(|policy| (policy, json))
+    });
+    Ok(ModelGatePolicy {
+        policy: stored
+            .as_ref()
+            .map(|(policy, _)| policy.clone())
+            .unwrap_or_default(),
+        is_custom: stored.is_some(),
+        updated_at,
+    })
+}
+
+/// Sets or clears a model's release policy. A policy naming a severity the platform does not have
+/// is refused here, so a typo cannot be stored and then silently pass every release.
+pub async fn put_gate_policy(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    policy: Option<&gate_engine::GatePolicy>,
+) -> AppResult<ModelGatePolicy> {
+    let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
+    if let Some(policy) = policy {
+        policy.validate().map_err(AppError::Validation)?;
+    }
+    let ts = now();
+    match policy {
+        Some(policy) => {
+            sqlx::query(
+                "UPDATE threat_models SET gate_policy_json=?, gate_policy_updated_at=?, updated_at=? WHERE id=? AND organization_id=?",
+            )
+            .bind(serde_json::to_string(policy)?)
+            .bind(&ts)
+            .bind(&ts)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "UPDATE threat_models SET gate_policy_json=NULL, gate_policy_updated_at=?, updated_at=? WHERE id=? AND organization_id=?",
+            )
+            .bind(&ts)
+            .bind(&ts)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+        }
+    }
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "threat_model",
+        Some(model_id),
+        "gate_policy",
+        None,
+        match policy {
+            Some(policy) => json!({
+                "cleared": false,
+                "fail_on_level": policy.fail_on_level,
+                "fail_on_finding_severity": policy.fail_on_finding_severity,
+                "fail_on_risk_score": policy.fail_on_risk_score,
+                "require_controls_verified": policy.require_controls_verified,
+                "fail_on_expired_acceptance": policy.fail_on_expired_acceptance,
+            }),
+            None => json!({"cleared": true}),
+        },
+    )
+    .await?;
+    get_gate_policy(pool, ctx, model_id).await
+}
+
 /// The one policy evaluation the gate endpoint and the publish transition share. Loading is
 /// separate from the decision so the engine stays pure and testable (`engines::gate::evaluate`).
 async fn gate_decision(
@@ -5348,6 +5471,9 @@ async fn gate_decision(
 }
 
 /// `may this release ship?` as a structured answer rather than report prose.
+/// Answers the model's release question. A caller's policy overrides the model's for that one
+/// question; without one, the model's stored policy is what is judged, and a model that stores none
+/// is judged by the platform defaults.
 pub async fn release_gate(
     pool: &SqlitePool,
     ctx: &TenantCtx,
@@ -5355,7 +5481,10 @@ pub async fn release_gate(
     policy: Option<gate_engine::GatePolicy>,
 ) -> AppResult<gate_engine::GateDecision> {
     let _ = get_model(pool, ctx, model_id).await?;
-    let policy = policy.unwrap_or_default();
+    let policy = match policy {
+        Some(policy) => policy,
+        None => model_gate_policy(pool, ctx, model_id).await?,
+    };
     gate_decision(pool, ctx, model_id, &policy).await
 }
 
@@ -8474,14 +8603,10 @@ pub async fn generate_report(
     let exceptions = report_exceptions(&state.pool, ctx, model_id).await?;
     let references = report_references(&state.pool, ctx, model_id).await?;
     let comments = report_comments(&state.pool, ctx, model_id).await?;
-    // The report renders the same default-policy decision the release gate answers with.
-    let gate = gate_decision(
-        &state.pool,
-        ctx,
-        model_id,
-        &gate_engine::GatePolicy::default(),
-    )
-    .await?;
+    // The report renders the same decision the release gate answers with, under the model's own
+    // policy, so the posture sentence and the gate cannot disagree.
+    let policy = model_gate_policy(&state.pool, ctx, model_id).await?;
+    let gate = gate_decision(&state.pool, ctx, model_id, &policy).await?;
     let body = match kind {
         "executive" => report_engine::render_executive(
             &canonical,

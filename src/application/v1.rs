@@ -913,14 +913,8 @@ pub async fn transition_model(
         }
         // Referential integrity is not the only thing a release has to satisfy: open high
         // risks and findings block publishing too, through the same decision the release-gate
-        // endpoint answers with.
-        let decision = super::release_gate(
-            pool,
-            ctx,
-            model_id,
-            Some(crate::engines::gate::GatePolicy::default()),
-        )
-        .await?;
+        // endpoint answers with, judged by this model's own policy.
+        let decision = super::release_gate(pool, ctx, model_id, None).await?;
         if !decision.allowed {
             let reasons: Vec<String> = decision
                 .blockers

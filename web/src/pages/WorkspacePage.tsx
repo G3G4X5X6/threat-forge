@@ -14,6 +14,12 @@ import type {
   RiskModelShape,
 } from "../api";
 import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
+import {
+  GATE_SEVERITIES,
+  gatePolicySummary,
+  parseGatePolicy,
+  type GatePolicy,
+} from "../lib/gate-policy";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
 import { cellClass, filterAttackTechniques, navigatorDownloadName } from "../lib/attack";
 import {
@@ -531,6 +537,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               header={
                 <>
                   <AnalysisPolicyPanel modelId={modelId} model={model.data} />
+                  <GatePolicyPanel modelId={modelId} />
                   <LatestAnalysisResults modelId={modelId} />
                 </>
               }
@@ -2315,6 +2322,136 @@ function AnalysisPolicyPanel({
           </select>
         </label>
       </div>
+    </div>
+  );
+}
+
+/// The bar this model's release has to clear. It is stored on the model, so editing it here is what
+/// the gate endpoint and the publish transition both judge by — no query string involved.
+function GatePolicyPanel({ modelId }: { modelId: string }) {
+  const qc = useQueryClient();
+  const toast = useUi((s) => s.toast);
+  const [editing, setEditing] = useState(false);
+  const stored = useQuery({
+    queryKey: ["gate-policy", modelId],
+    queryFn: () => client.gatePolicy(modelId),
+  });
+  const policy = parseGatePolicy(stored.data?.policy);
+  const [draft, setDraft] = useState<GatePolicy>(policy);
+  useEffect(() => {
+    setDraft(policy);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stored.data]);
+  const save = useMutation({
+    mutationFn: (next: GatePolicy | null) =>
+      client.putGatePolicy(modelId, next === null ? null : { ...next }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["gate-policy", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      setEditing(false);
+      toast("Release policy saved");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const update = (patch: Partial<GatePolicy>) => setDraft({ ...draft, ...patch });
+  const scoreText = draft.fail_on_risk_score === null ? "" : String(draft.fail_on_risk_score);
+  return (
+    <div className="analysis-policy" id="gate-policy">
+      <p className="kicker">
+        What blocks this model&apos;s release. The gate endpoint and the publish transition judge the
+        same stored policy; {stored.data?.is_custom ? "this model stores its own" : "the platform defaults are in force"}.
+      </p>
+      <p className="kicker">{gatePolicySummary(policy)}</p>
+      <div className="row">
+        <button className="btn" type="button" onClick={() => setEditing((prev) => !prev)}>
+          {editing ? "Close policy" : "Edit policy"}
+        </button>
+        {stored.data?.is_custom ? (
+          <button
+            className="btn"
+            type="button"
+            disabled={save.isPending}
+            onClick={() => save.mutate(null)}
+          >
+            Restore platform defaults
+          </button>
+        ) : null}
+      </div>
+      {editing ? (
+        <div className="policy-row">
+          <label className="field">
+            <span>Block risks at</span>
+            <select
+              aria-label="Gate risk level"
+              value={draft.fail_on_level}
+              onChange={(event) => update({ fail_on_level: event.target.value })}
+            >
+              {GATE_SEVERITIES.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Block findings at</span>
+            <select
+              aria-label="Gate finding severity"
+              value={draft.fail_on_finding_severity}
+              onChange={(event) => update({ fail_on_finding_severity: event.target.value })}
+            >
+              {GATE_SEVERITIES.map((level) => (
+                <option key={level} value={level}>
+                  {level}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field">
+            <span>Also block at score</span>
+            <input
+              aria-label="Gate risk score"
+              value={scoreText}
+              placeholder="none"
+              onChange={(event) => {
+                const text = event.target.value.trim();
+                if (!text) {
+                  update({ fail_on_risk_score: null });
+                  return;
+                }
+                const value = Number(text);
+                update({
+                  fail_on_risk_score: Number.isInteger(value) && value >= 0 ? value : null,
+                });
+              }}
+            />
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.require_controls_verified}
+              onChange={(event) => update({ require_controls_verified: event.target.checked })}
+            />
+            Require every control verified
+          </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={draft.fail_on_expired_acceptance}
+              onChange={(event) => update({ fail_on_expired_acceptance: event.target.checked })}
+            />
+            Block expired acceptances
+          </label>
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={save.isPending}
+            onClick={() => save.mutate(draft)}
+          >
+            Save policy
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

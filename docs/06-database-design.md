@@ -18,7 +18,7 @@ role_permissions
 team_members
 project_members
 projects
-threat_models (includes `analysis_policy_json`)
+threat_models (includes `analysis_policy_json` and `gate_policy_json`; a null gate policy means the platform release defaults)
 threat_model_members
 model_revisions
 model_snapshots
