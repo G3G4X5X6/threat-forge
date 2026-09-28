@@ -3,6 +3,7 @@ import {
   defaultGatePolicy,
   GATE_SEVERITIES,
   gatePolicySummary,
+  gateScoreUnit,
   parseGatePolicy,
 } from "./gate-policy";
 
@@ -65,5 +66,18 @@ describe("gate policy", () => {
 
   it("names the severities the platform has", () => {
     expect([...GATE_SEVERITIES]).toEqual(["info", "low", "medium", "high", "critical"]);
+  });
+
+  it("says what the numeric floor counts for the active method", () => {
+    // The same number means a different thing per method, so the form states the unit rather than
+    // leaving the reader to guess.
+    expect(gateScoreUnit("dread").hint).toContain("DREAD total");
+    expect(gateScoreUnit("dread").hint).toContain("5–50");
+    expect(gateScoreUnit("cvss_31").hint).toContain("tenths");
+    expect(gateScoreUnit("cvss_31").hint).toContain("9.8");
+    expect(gateScoreUnit("matrix").hint).toContain("product");
+    // An unknown method reads as the platform default rather than as nothing.
+    expect(gateScoreUnit("whatever")).toEqual(gateScoreUnit("dread"));
+    expect(gateScoreUnit("dread").label).toBe("Also block at score");
   });
 });

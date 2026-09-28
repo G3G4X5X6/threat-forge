@@ -15,6 +15,7 @@ import type {
 } from "../api";
 import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import {
+  gateScoreUnit,
   GATE_SEVERITIES,
   gatePolicySummary,
   parseGatePolicy,
@@ -205,6 +206,13 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
+  // The release policy's numeric floor is written in the active model's own scoring units, so the
+  // form has to know which method scored the risks it is judging.
+  const gateRiskModels = useQuery({ queryKey: ["risk-models"], queryFn: client.riskModels });
+  const activeRiskMethod = useMemo(
+    () => parseRiskModel(gateRiskModels.data).method,
+    [gateRiskModels.data],
+  );
   // `mutate` is stable across renders, so the callback only changes when the command palette
   // genuinely needs to re-register. Without this the effect below would re-run on every render.
   const importFileRun = importFile.mutate;
@@ -538,7 +546,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
               header={
                 <>
                   <AnalysisPolicyPanel modelId={modelId} model={model.data} />
-                  <GatePolicyPanel modelId={modelId} />
+                  <GatePolicyPanel modelId={modelId} method={activeRiskMethod} />
                   <LatestAnalysisResults modelId={modelId} />
                 </>
               }
@@ -2329,7 +2337,7 @@ function AnalysisPolicyPanel({
 
 /// The bar this model's release has to clear. It is stored on the model, so editing it here is what
 /// the gate endpoint and the publish transition both judge by — no query string involved.
-function GatePolicyPanel({ modelId }: { modelId: string }) {
+function GatePolicyPanel({ modelId, method }: { modelId: string; method: RiskMethod }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const [editing, setEditing] = useState(false);
@@ -2409,11 +2417,12 @@ function GatePolicyPanel({ modelId }: { modelId: string }) {
             </select>
           </label>
           <label className="field">
-            <span>Also block at score</span>
+            <span>{gateScoreUnit(method).label}</span>
             <input
               aria-label="Gate risk score"
               value={scoreText}
               placeholder="none"
+              title={gateScoreUnit(method).hint}
               onChange={(event) => {
                 const text = event.target.value.trim();
                 if (!text) {
@@ -2426,6 +2435,7 @@ function GatePolicyPanel({ modelId }: { modelId: string }) {
                 });
               }}
             />
+            <span className="kicker">{gateScoreUnit(method).hint}</span>
           </label>
           <label className="check">
             <input
@@ -2614,10 +2624,31 @@ function Risks({ modelId }: { modelId: string }) {
   const methodsPresent = useMemo(() => riskMethodsPresent(allRows), [allRows]);
   const blockingCount = useMemo(() => allRows.filter(riskBlocksRelease).length, [allRows]);
   // Choosing a new key takes that key's own most useful direction, so a reader who asks for
-  // "level" gets worst-first rather than A-Z of the band names.
+  // "level" gets worst-first rather than A-Z of the band names. Asking for the column already in
+  // order reverses it, which is what a second click on a header is expected to do.
   const chooseSortKey = (next: RiskSortKey) => {
+    if (next === sortKey) {
+      setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"));
+      return;
+    }
     setSortKey(next);
     setSortDirection(defaultSortDirection(next));
+  };
+  /// A column header that orders the table, so the ordering is discoverable from the column it
+  /// applies to rather than only from a control above the table.
+  const sortHeader = (key: RiskSortKey, label: string) => {
+    const active = sortKey === key;
+    return (
+      <button
+        type="button"
+        className="sort-header"
+        aria-sort={active ? (sortDirection === "asc" ? "ascending" : "descending") : "none"}
+        onClick={() => chooseSortKey(key)}
+      >
+        {label}
+        {active ? <span aria-hidden="true">{sortDirection === "asc" ? "▴" : "▾"}</span> : null}
+      </button>
+    );
   };
   const selected = allRows.find((row) => String(row.id) === selectedId) ?? rows[0] ?? allRows[0];
   const model = useMemo(() => parseRiskModel(riskModels.data), [riskModels.data]);
@@ -2919,12 +2950,12 @@ function Risks({ modelId }: { modelId: string }) {
           <table className="table">
             <thead>
               <tr>
-                <th scope="col">Risk</th>
+                <th scope="col">{sortHeader("title", "Risk")}</th>
                 <th scope="col">Scenario</th>
                 <th scope="col">Breakdown</th>
-                <th scope="col">Calculated</th>
-                <th scope="col">Final</th>
-                <th scope="col">Status</th>
+                <th scope="col">{sortHeader("score", "Calculated")}</th>
+                <th scope="col">{sortHeader("level", "Final")}</th>
+                <th scope="col">{sortHeader("status", "Status")}</th>
                 <th scope="col">Controls</th>
               </tr>
             </thead>

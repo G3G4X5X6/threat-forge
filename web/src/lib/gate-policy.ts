@@ -14,6 +14,32 @@ export type GatePolicy = {
 /** The bands a policy may name, ordered low → high, matching the platform's severities. */
 export const GATE_SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
 
+/**
+ * What `fail_on_risk_score` counts, per scoring method. The three methods do not share a scale, so
+ * the same number means a different thing on each: a DREAD total runs 5–50, a CVSS total is the
+ * published base score in tenths (98 is 9.8), and a matrix total is the product of its axes. The
+ * field used to read only "Also block at score", which left the reader to guess.
+ */
+export function gateScoreUnit(method: string): { label: string; hint: string } {
+  switch (method) {
+    case "cvss_31":
+      return {
+        label: "Also block at score",
+        hint: "CVSS v3.1 base score in tenths: 98 is 9.8",
+      };
+    case "matrix":
+      return {
+        label: "Also block at score",
+        hint: "Likelihood × Impact product, so 4 × 4 is 16",
+      };
+    default:
+      return {
+        label: "Also block at score",
+        hint: "DREAD total, 5–50",
+      };
+  }
+}
+
 export function defaultGatePolicy(): GatePolicy {
   return {
     fail_on_level: "high",

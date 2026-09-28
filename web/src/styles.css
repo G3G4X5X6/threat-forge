@@ -1075,6 +1075,30 @@ select:disabled {
 }
 .table th:last-child:not(:only-child),
 .table td:last-child:not(:only-child) { text-align: right; }
+/* A column header that sorts. It keeps the header's own typography instead of becoming a button,
+   so the table still reads as a table, and marks the active column with the caret and the rule. */
+.table th .sort-header {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--space-1);
+  background: none;
+  border: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+}
+.table th .sort-header:hover { color: var(--ink); }
+.table th .sort-header[aria-sort="ascending"],
+.table th .sort-header[aria-sort="descending"] {
+  color: var(--ink);
+  border-bottom: 1px solid var(--ink);
+}
+.table th .sort-header:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
 .table td:last-child:not(:only-child):has(> div),
 .table td:last-child:not(:only-child):has(> span),
 .table td:last-child:not(:only-child):has(> a),

@@ -307,6 +307,21 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain('aria-label="Risk threat"');
     expect(workspace).toContain("A scenario belongs to one threat");
   });
+
+  it("orders the risk table from its column headers", () => {
+    // The ordering is discoverable from the column it applies to, and the active column says so
+    // with aria-sort rather than only with a caret.
+    expect(workspace).toContain("sortHeader");
+    expect(workspace).toContain("aria-sort");
+    expect(workspace).toContain('className="sort-header"');
+  });
+
+  it("states the unit of the release policy's numeric floor", () => {
+    // The same number is a DREAD total, a CVSS score in tenths, or a matrix product, so the form
+    // says which one the active model uses.
+    expect(workspace).toContain("gateScoreUnit");
+    expect(workspace).toContain("activeRiskMethod");
+  });
 });
 
 describe("Workspace libraries catalog", () => {
