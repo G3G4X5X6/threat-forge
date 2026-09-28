@@ -8567,6 +8567,228 @@ async fn cvss_scoring_drives_risk_records_overrides_and_the_release_gate() {
 }
 
 #[tokio::test]
+async fn a_score_preview_answers_without_recording_a_risk() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Preview").await;
+
+    // DREAD is the active default.
+    let (status, preview) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risk-score-preview"),
+            Some(json!({"breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["score"], 30, "{preview}");
+    assert_eq!(preview["level"], "high", "{preview}");
+    assert_eq!(preview["scoring_method"], "dread", "{preview}");
+    assert!(preview["vector"].is_null(), "{preview}");
+
+    // A CVSS breakdown is answered with its base score and its vector.
+    let (status, _) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Preview CVSS", "definition": {"method": "cvss_31"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, cvss_preview) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risk-score-preview"),
+            Some(json!({"breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cvss_preview}");
+    assert_eq!(cvss_preview["score"], 98, "{cvss_preview}");
+    assert_eq!(cvss_preview["level"], "critical", "{cvss_preview}");
+    assert_eq!(
+        cvss_preview["vector"], "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "{cvss_preview}"
+    );
+
+    // The preview is a read: nothing was recorded, and a mismatch is refused the same way a create
+    // would refuse it rather than answered with a score.
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(risks.as_array().unwrap().is_empty(), "{risks}");
+    let (status, mismatch) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risk-score-preview"),
+            Some(json!({"breakdown": dread(30)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{mismatch}");
+    assert!(
+        mismatch["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("does not match"),
+        "{mismatch}"
+    );
+    // An unknown metric value is named rather than clamped, exactly as on create.
+    let (status, outside) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risk-score-preview"),
+            Some(json!({
+                "breakdown": {
+                    "method": "cvss_31",
+                    "attack_vector": "satellite",
+                    "attack_complexity": "low",
+                    "privileges_required": "none",
+                    "user_interaction": "none",
+                    "scope": "unchanged",
+                    "confidentiality": "high",
+                    "integrity": "high",
+                    "availability": "high"
+                }
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{outside}");
+    assert!(
+        outside["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("attack_vector"),
+        "{outside}"
+    );
+}
+
+#[tokio::test]
+async fn a_global_risk_model_can_be_selected_as_the_organization_default() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // The seeded CVSS and matrix models are visible but global. Selecting one has to work without
+    // editing the shared row, so the call copies it into the organization.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let cvss_global = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "CVSS v3.1 base")
+        .expect("the seeded CVSS model")
+        .clone();
+    assert!(cvss_global["organization_id"].is_null(), "{cvss_global}");
+
+    let (status, selected) = app
+        .json(
+            "POST",
+            &format!(
+                "/api/v1/risk-models/{}/default",
+                cvss_global["id"].as_str().unwrap()
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{selected}");
+    assert_eq!(selected["is_default"], true, "{selected}");
+    assert_eq!(selected["name"], "CVSS v3.1 base", "{selected}");
+    assert!(
+        selected["organization_id"].is_string(),
+        "the selection is an organization row, not an edit to the global one: {selected}"
+    );
+    assert_ne!(
+        selected["id"], cvss_global["id"],
+        "the global row must not be promoted in place: {selected}"
+    );
+
+    // The global row is untouched, so another organization still sees the fallback it was.
+    let (_, after) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let still_global = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == cvss_global["id"])
+        .expect("the global row");
+    assert_eq!(still_global["is_default"], false, "{still_global}");
+    assert!(still_global["organization_id"].is_null(), "{still_global}");
+
+    // New risks are now scored with CVSS.
+    let model_id = seed_project_model(&app, &token, "Global selection").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Selected model risk",
+                "breakdown": cvss("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["scoring_method"], "cvss_31", "{risk}");
+    assert_eq!(risk["calculated_score"], 98, "{risk}");
+
+    // Promoting an organization row directly still works, and replaces the previous selection.
+    let (status, matrix_org) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Org matrix", "definition": {"method": "matrix"}})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{matrix_org}");
+    let (status, promoted) = app
+        .json(
+            "POST",
+            &format!(
+                "/api/v1/risk-models/{}/default",
+                matrix_org["id"].as_str().unwrap()
+            ),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{promoted}");
+    assert_eq!(promoted["id"], matrix_org["id"], "{promoted}");
+    let (_, defaults) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let organization_defaults: Vec<&Value> = defaults
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["is_default"] == true && row["organization_id"].is_string())
+        .collect();
+    assert_eq!(
+        organization_defaults.len(),
+        1,
+        "exactly one organization default at a time: {defaults}"
+    );
+    assert_eq!(
+        organization_defaults[0]["id"], matrix_org["id"],
+        "{defaults}"
+    );
+}
+
+#[tokio::test]
 async fn the_three_scoring_methods_coexist_and_only_the_band_follows_the_default() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

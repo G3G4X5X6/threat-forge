@@ -81,6 +81,7 @@ const SESSION_COOKIE: &str = "tf_session";
         get_report_pdf,
         patch_risk_status,
         create_risk,
+        preview_risk_score,
         create_scenario,
         create_rule_exception,
         delete_rule_exception,
@@ -305,6 +306,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/threat-models/{id}/risks",
             get(list_risks).post(create_risk),
+        )
+        .route(
+            "/threat-models/{id}/risk-score-preview",
+            post(preview_risk_score),
         )
         .route(
             "/threat-models/{id}/treatment-coverage",
@@ -1324,6 +1329,25 @@ async fn create_risk(
             application::create_risk(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+/// What the active model makes of a breakdown, for a form that wants to show the score before it
+/// saves. A GET is not used because the breakdown is a JSON body and can be long.
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/risk-score-preview")]
+async fn preview_risk_score(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PreviewRiskScore>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::preview_risk_score(&state.pool, &ctx, &id, &body.breakdown).await?,
+    )?))
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+struct PreviewRiskScore {
+    breakdown: crate::engines::risk::RiskBreakdown,
 }
 
 #[utoipa::path(get, path = "/api/v1/threat-models/{id}/controls")]

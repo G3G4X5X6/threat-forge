@@ -18,6 +18,10 @@ Three scoring methods coexist, chosen per risk model: **DREAD** (five factors, e
 
 `POST /risk-models` (`admin`) stores a definition naming the method (`{"method": "dread" | "cvss_31" | "matrix"}`) and normalizes it before writing: the method's own factors and axes are filled in where they are missing or unusable, and a missing ladder becomes the method's default. A definition that names no method is read as DREAD.
 
+`POST /risk-models/{id}/default` (`admin`) points the organization at any model it can see, including a global one: selecting a global row copies it into the organization rather than editing the shared fallback, so one tenant's choice never changes another's. Setting a default clears the previous organization default, leaving exactly one at a time. Audit action is `set_default` on resource `risk_model`, with `copied_from_global` recording which path was taken.
+
+`POST /threat-models/{id}/risk-score-preview` (`model.read`) answers what the active model makes of a submitted `breakdown` — `{scoring_method, score, level, vector?, breakdown}` — without recording anything, so a form can show the score before it saves. It refuses a breakdown for another method or an out-of-range value exactly as `POST /risks` does, and writes no audit event.
+
 ## Release gate
 `GET /threat-models/{id}/release-gate` (`model.read`) returns the gate decision: `allowed`, the report-facing `posture`, the counts behind it, the effective `policy`, and every `blockers` entry (stable `code`, `subject_id`, `detail`). Optional query parameters override the policy fields, and an unknown severity is a `400` rather than a policy that silently passes. `POST /threat-models/{id}/transition` to `published` runs the same default policy after referential validation and refuses the transition with the blockers named. See the release-gate document for the policy and blocker list.
 

@@ -5359,6 +5359,45 @@ pub async fn release_gate(
     gate_decision(pool, ctx, model_id, &policy).await
 }
 
+/// What the active model makes of a submitted breakdown, without recording a risk.
+///
+/// The arithmetic belongs to the engine, so an interface that wants to show a score before saving
+/// asks for it here instead of re-implementing CVSS or the ladders. This is a read: it writes
+/// nothing, audits nothing, and changes no record.
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct RiskScorePreview {
+    /// The method the active model scores with, which the breakdown had to match.
+    pub scoring_method: risk_engine::RiskMethod,
+    /// The total in the method's own units (a CVSS total is tenths of the base score).
+    pub score: i64,
+    /// The band that total reads as under the active model's ladder.
+    pub level: String,
+    /// The canonical vector string, for a CVSS breakdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vector: Option<String>,
+    /// The breakdown as the engine read it, so a caller can show what its input parsed to.
+    pub breakdown: risk_engine::RiskBreakdown,
+}
+
+pub async fn preview_risk_score(
+    pool: &SqlitePool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    submitted: &risk_engine::RiskBreakdown,
+) -> AppResult<RiskScorePreview> {
+    // Reading a score is reading a model, so the same permission the risk list needs is enough.
+    let _ = get_model(pool, ctx, model_id).await?;
+    let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+    let scored = score_risk_breakdown(&def, submitted)?;
+    Ok(RiskScorePreview {
+        scoring_method: scored.breakdown.method(),
+        score: scored.score,
+        level: risk_engine::risk_level(&def, scored.score),
+        vector: scored.vector,
+        breakdown: scored.breakdown,
+    })
+}
+
 // --- Security requirements -------------------------------------------------------------
 //
 // The link between a threat and the control that answers it. The statement is the artefact a

@@ -29,7 +29,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, filterRisks, riskBlocksRelease, riskMethodsPresent, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -2422,8 +2422,19 @@ function Risks({ modelId }: { modelId: string }) {
   const coverageFor = (riskId: string) =>
     (coverage.data?.risks ?? []).find((row) => row.risk_id === riskId);
   const catalog = useWorkCatalog(modelId);
-  const rows = q.data ?? [];
-  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const [blockingOnly, setBlockingOnly] = useState(false);
+  const [methodFilter, setMethodFilter] = useState("all");
+  // The table is the place a release decision is made, so it can be narrowed to the rows the gate
+  // would refuse over and to one scoring method. `allRows` is what the inspector walks, so a row
+  // stays selectable after the filter changes.
+  const allRows = useMemo(() => q.data ?? [], [q.data]);
+  const rows = useMemo(
+    () => filterRisks(allRows, methodFilter, blockingOnly),
+    [allRows, methodFilter, blockingOnly],
+  );
+  const methodsPresent = useMemo(() => riskMethodsPresent(allRows), [allRows]);
+  const blockingCount = useMemo(() => allRows.filter(riskBlocksRelease).length, [allRows]);
+  const selected = allRows.find((row) => String(row.id) === selectedId) ?? rows[0] ?? allRows[0];
   const model = useMemo(() => parseRiskModel(riskModels.data), [riskModels.data]);
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
   const [status, setStatus] = useState<(typeof RISK_STATUSES)[number]>("open");
@@ -2588,6 +2599,49 @@ function Risks({ modelId }: { modelId: string }) {
             Record risk
           </button>
         </form>
+        <div className="row row-wrap toolbar">
+          <label className="check">
+            <input
+              type="checkbox"
+              aria-label="Filter risks to the ones blocking the release"
+              checked={blockingOnly}
+              onChange={(e) => setBlockingOnly(e.target.checked)}
+            />
+            Only the {blockingCount} blocking the release
+          </label>
+          <label className="field-tight">
+            <span className="kicker">Scored with</span>
+            <select
+              aria-label="Filter risks by scoring method"
+              value={methodFilter}
+              onChange={(e) => setMethodFilter(e.target.value)}
+            >
+              <option value="all">Every method</option>
+              {methodsPresent.map((method) => (
+                <option key={method} value={method}>
+                  {methodLabel(method)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="kicker" role="status">
+            {rows.length === allRows.length
+              ? `${allRows.length} risk${allRows.length === 1 ? "" : "s"}`
+              : `${rows.length} of ${allRows.length} risks`}
+          </span>
+          {rows.length !== allRows.length ? (
+            <button
+              className="btn"
+              type="button"
+              onClick={() => {
+                setBlockingOnly(false);
+                setMethodFilter("all");
+              }}
+            >
+              Clear filters
+            </button>
+          ) : null}
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -2609,9 +2663,16 @@ function Risks({ modelId }: { modelId: string }) {
                   </td>
                 </tr>
               )}
-              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+              {!q.isLoading && allRows.length === 0 && (
                 <tr>
                   <td colSpan={7} className="empty-row">No risks yet. Accept a candidate or record a scored risk.</td>
+                </tr>
+              )}
+              {!q.isLoading && allRows.length > 0 && rows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="empty-row">
+                    No risk matches this filter. Clear it to see all {allRows.length}.
+                  </td>
                 </tr>
               )}
               {rows.map((r) => (
@@ -3703,6 +3764,20 @@ function metricLabel(key: string): string {
 
 const DREAD_FACTOR_RANGE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 
+/// How a scoring method reads to a person, for a table cell or a filter option.
+function methodLabel(method: unknown): string {
+  switch (method) {
+    case "dread":
+      return "DREAD";
+    case "cvss_31":
+      return "CVSS v3.1";
+    case "matrix":
+      return "Likelihood × Impact";
+    default:
+      return String(method ?? "unknown");
+  }
+}
+
 /// The platform's own ladders, used when the API has not answered yet or a model carries none.
 /// The server always normalizes a stored definition, so these are a preview fallback only.
 const DREAD_BANDS = [
@@ -3927,12 +4002,75 @@ function scoringControls(
   }
 }
 
+/// The CVSS controls, with a paste field above them: typing eight metrics is slow, and a vector is
+/// what a scanner or a colleague hands over.
+function cvssControls(
+  values: Record<string, string>,
+  setValue: (key: string, value: string) => void,
+  applyVector: (values: Record<string, string>) => void,
+  vectorError: string | null,
+  setVectorError: (error: string | null) => void,
+): ReactNode {
+  return (
+    <div className="stack-sm">
+      <label className="field-tight">
+        <span className="kicker">Paste a vector</span>
+        <input
+          className="search filter-input"
+          aria-label="Paste a CVSS vector"
+          placeholder="CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+          onChange={(e) => {
+            const text = e.target.value;
+            if (!text.trim()) {
+              setVectorError(null);
+              applyVector({});
+              return;
+            }
+            const parsed = parseCvssVector(text);
+            if (parsed.ok) {
+              setVectorError(null);
+              applyVector(parsed.values);
+            } else {
+              setVectorError(parsed.error);
+            }
+          }}
+        />
+      </label>
+      {vectorError ? (
+        <p className="kicker" role="alert">
+          {vectorError}
+        </p>
+      ) : null}
+      <div className="row row-wrap">
+        {CVSS31_METRICS.map(([key, abbreviation, metricValues]) => (
+          <label className="field-tight" key={key}>
+            <span className="kicker">
+              {abbreviation} · {metricLabel(key)}
+            </span>
+            <select
+              aria-label={`CVSS ${key}`}
+              value={values[key] ?? metricValues[0]}
+              onChange={(e) => setValue(key, e.target.value)}
+            >
+              {metricValues.map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /// A scoring form for the active model's method. DREAD and the matrix show the total they will
 /// store; CVSS shows the vector, because the base score is the engine's arithmetic to make.
 ///
 /// The model's method drives the form. A value in another method is rendered as that method's blank
-/// (through `toValue`), so no combination of model and stored risk can leave the form empty with no
-/// way to submit.
+/// (through `blankBreakdown`), so no combination of model and stored risk can leave the form empty
+/// with no way to submit.
 function ScoringForm({
   shape,
   value,
@@ -3944,6 +4082,7 @@ function ScoringForm({
   label: string;
   onChange: (next: RiskBreakdown) => void;
 }) {
+  const [vectorError, setVectorError] = useState<string | null>(null);
   const active = value.method === shape.method ? value : blankBreakdown(shape);
   const values = breakdownValues(active);
   const total = breakdownTotal(active);
@@ -3961,12 +4100,20 @@ function ScoringForm({
         Object.fromEntries(shape.factors.map((factor) => [factor, next])),
       ),
     );
+  // A pasted vector fills the selects; an unreadable one is reported and leaves them alone, so a
+  // half-typed vector never silently becomes a different one.
+  const applyVector = (parsed: Record<string, string>) => {
+    if (Object.keys(parsed).length === 0) return;
+    onChange({ method: "cvss_31", ...parsed });
+  };
   return (
     <div className="stack-sm">
       <p className="kicker">
         {label}: {describedMethod(shape.method)} — {preview}
       </p>
-      {scoringControls(shape.method, shape, values, setValue, setAll)}
+      {shape.method === "cvss_31"
+        ? cvssControls(values, setValue, applyVector, vectorError, setVectorError)
+        : scoringControls(shape.method, shape, values, setValue, setAll)}
     </div>
   );
 }

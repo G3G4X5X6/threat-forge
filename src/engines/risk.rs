@@ -280,6 +280,90 @@ impl Cvss31Metrics {
         }
         Ok(parts.join("/"))
     }
+
+    /// Reads a vector string a person pasted, e.g. `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`.
+    ///
+    /// The metric order of the specification is not required here — a pasted vector is usually
+    /// canonical, but a hand-written one is not, and the meaning is the same either way. Every
+    /// metric must be present exactly once: a vector missing one cannot be scored, and silently
+    /// filling the gap in would invent an input the analyst never stated.
+    pub fn from_vector(vector: &str) -> Result<Self, String> {
+        let trimmed = vector.trim();
+        // The header is matched case-insensitively: a pasted vector may arrive as `cvss:3.1/…`,
+        // and the metrics below are already read case-insensitively.
+        let (header, body) = trimmed.split_once(['/', ':']).ok_or_else(|| {
+            "a CVSS vector starts with `CVSS:3.1/`, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+                .to_string()
+        })?;
+        match header.to_ascii_uppercase().as_str() {
+            "CVSS" => {}
+            other => {
+                return Err(format!(
+                    "`{other}` is not a CVSS vector header; it starts with `CVSS:3.1/`"
+                ))
+            }
+        }
+        // `CVSS:3.1/AV:N` splits on the first `:`, so the version is the head of the body.
+        let (version, body) = body.split_once('/').ok_or_else(|| {
+            "a CVSS vector starts with `CVSS:3.1/`, e.g. CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+                .to_string()
+        })?;
+        if !matches!(version.trim(), "3.1" | "3.0") {
+            return Err(format!(
+                "`{version}` is not a supported CVSS version; use 3.1"
+            ));
+        }
+        let mut values: std::collections::BTreeMap<&'static str, &'static str> =
+            std::collections::BTreeMap::new();
+        for part in body.split('/') {
+            let part = part.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (abbreviation, code) = part
+                .split_once(':')
+                .ok_or_else(|| format!("`{part}` is not a metric:value pair"))?;
+            let key = cvss31_key(abbreviation.trim().to_ascii_uppercase().as_str())
+                .ok_or_else(|| format!("`{abbreviation}` is not a CVSS v3.1 metric"))?;
+            let value =
+                cvss31_value(key, code.trim().to_ascii_uppercase().as_str()).ok_or_else(|| {
+                    format!(
+                        "`{code}` is not a CVSS v3.1 value for {}",
+                        cvss31_abbreviation(key)
+                    )
+                })?;
+            if values.insert(key, value).is_some() {
+                return Err(format!(
+                    "{} appears more than once",
+                    cvss31_abbreviation(key)
+                ));
+            }
+        }
+        let missing: Vec<&str> = CVSS31_METRICS
+            .iter()
+            .filter(|metric| !values.contains_key(metric.key))
+            .map(|metric| cvss31_abbreviation(metric.key))
+            .collect();
+        if !missing.is_empty() {
+            return Err(format!("the vector is missing {}", missing.join(", ")));
+        }
+        let take = |key: &str| {
+            values
+                .get(key)
+                .map(|value| (*value).to_string())
+                .unwrap_or_default()
+        };
+        Ok(Self {
+            attack_vector: take("attack_vector"),
+            attack_complexity: take("attack_complexity"),
+            privileges_required: take("privileges_required"),
+            user_interaction: take("user_interaction"),
+            scope: take("scope"),
+            confidentiality: take("confidentiality"),
+            integrity: take("integrity"),
+            availability: take("availability"),
+        })
+    }
 }
 
 /// The single-letter metric abbreviation a vector string uses.
@@ -876,35 +960,52 @@ mod tests {
         RiskBreakdown::Cvss31(Box::new(metrics))
     }
 
-    /// Parses the vectors the CVSS tests use, so the fixtures read like the specification.
+    /// Parses the vectors the CVSS tests use, so the fixtures read like the specification. The
+    /// engine's own reader is what does the work, so the fixtures cannot drift from it.
     fn from_vector(vector: &str) -> Cvss31Metrics {
-        let mut metrics = Cvss31Metrics {
-            attack_vector: String::new(),
-            attack_complexity: String::new(),
-            privileges_required: String::new(),
-            user_interaction: String::new(),
-            scope: String::new(),
-            confidentiality: String::new(),
-            integrity: String::new(),
-            availability: String::new(),
-        };
-        for part in vector.split('/').skip(1) {
-            let (abbreviation, code) = part.split_once(':').expect("metric:value");
-            let key = cvss31_key(abbreviation).unwrap_or_else(|| panic!("unknown metric {part}"));
-            let value = cvss31_value(key, code).unwrap_or_else(|| panic!("unknown value {part}"));
-            match key {
-                "attack_vector" => metrics.attack_vector = value.to_string(),
-                "attack_complexity" => metrics.attack_complexity = value.to_string(),
-                "privileges_required" => metrics.privileges_required = value.to_string(),
-                "user_interaction" => metrics.user_interaction = value.to_string(),
-                "scope" => metrics.scope = value.to_string(),
-                "confidentiality" => metrics.confidentiality = value.to_string(),
-                "integrity" => metrics.integrity = value.to_string(),
-                "availability" => metrics.availability = value.to_string(),
-                other => panic!("unknown key {other}"),
-            }
+        Cvss31Metrics::from_vector(vector).unwrap_or_else(|error| panic!("{vector}: {error}"))
+    }
+
+    #[test]
+    fn a_pasted_vector_is_read_back_and_round_trips() {
+        // The four specification examples, plus the order-independence a hand-written vector has.
+        for vector in [
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+            "CVSS:3.1/AV:L/AC:H/PR:H/UI:R/S:U/C:L/I:L/A:L",
+            "CVSS:3.1/AV:P/AC:H/PR:L/UI:R/S:C/C:H/I:H/A:H",
+        ] {
+            let metrics = Cvss31Metrics::from_vector(vector).expect(vector);
+            assert_eq!(metrics.vector().unwrap(), vector);
         }
-        metrics
+        // Case-insensitive codes, a trailing slash, and any metric order all read the same.
+        let reordered =
+            Cvss31Metrics::from_vector("cvss:3.1/A:H/av:n/AC:l/pr:n/ui:n/s:u/c:h/i:h/").unwrap();
+        assert_eq!(
+            reordered.vector().unwrap(),
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"
+        );
+    }
+
+    #[test]
+    fn a_pasted_vector_that_cannot_be_scored_says_what_is_wrong() {
+        // No prefix at all.
+        let error = Cvss31Metrics::from_vector("AV:N/AC:L").unwrap_err();
+        assert!(error.contains("CVSS:3.1/"), "{error}");
+        // An unknown metric, an unknown value, a missing metric, and a duplicated one.
+        let error = Cvss31Metrics::from_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/XX:Q")
+            .unwrap_err();
+        assert!(error.contains("XX"), "{error}");
+        let error =
+            Cvss31Metrics::from_vector("CVSS:3.1/AV:satellite/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+                .unwrap_err();
+        assert!(error.contains("AV"), "{error}");
+        let error =
+            Cvss31Metrics::from_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H").unwrap_err();
+        assert!(error.contains("missing A"), "{error}");
+        let error = Cvss31Metrics::from_vector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:L")
+            .unwrap_err();
+        assert!(error.contains("more than once"), "{error}");
     }
 
     #[test]

@@ -55,9 +55,9 @@ function RiskModelsPanel() {
   });
   const setDefault = useMutation({
     mutationFn: (id: string) => client.setDefaultRiskModel(id),
-    onSuccess: () => {
+    onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["risk-models"] });
-      toast("Default risk model updated");
+      toast(`${String(row.name)} is now the organization default`);
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
@@ -68,7 +68,8 @@ function RiskModelsPanel() {
         Three scoring methods are supported and can run side by side. The organization default
         chooses which one new risks are scored with — candidate accept, risk override, and analysis
         run version labels all follow it — and the global DREAD model remains the fallback until an
-        organization default is set.
+        organization default is set. Any row can be promoted, including a global one: selecting a
+        global model copies it into the organization, so the shared fallback is never changed.
       </p>
       <ul className="kicker">
         {METHODS.map((row) => (
@@ -142,7 +143,7 @@ function RiskModelsPanel() {
                       : "no"}
                   </td>
                   <td>
-                    {m.organization_id && !m.is_default ? (
+                    {m.is_default ? null : (
                       <button
                         className="btn"
                         type="button"
@@ -151,7 +152,7 @@ function RiskModelsPanel() {
                       >
                         {setDefault.isPending ? "Setting…" : "Set default"}
                       </button>
-                    ) : null}
+                    )}
                   </td>
                 </tr>
               );

@@ -144,15 +144,21 @@ The projection is read-only and deliberately transitive: an explicit risk-contro
 ## Admin and workspace
 Admin → Risk models lists every model with its method, scope, and which one is the default. The
 create buttons add an organization model for one of the three methods (DREAD, CVSS v3.1,
-Likelihood × Impact) and can set it as the organization default in the same step; any other
-organization model can be promoted later.
+Likelihood × Impact) and can set it as the organization default in the same step; any row can be
+promoted afterwards, including a seeded global one — selecting a global model copies it into the
+organization, so the shared fallback is never edited.
 
 Workspace Risks renders the active model's own form: five DREAD factors with the live total and the
 band it reads as, two axis selects for the matrix, or the eight CVSS base metric selects with the
-vector they assemble. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS
-score in tenths), calculated total, final total with its band, and status. The inspector opens the
-override on the risk's own recorded breakdown, so saving it unchanged is a no-op rather than a
-silent rescore.
+vector they assemble and a **paste field** above them — a scanner hands over
+`CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`, not eight choices, so the field reads the vector
+(case-insensitively, in any metric order, requiring every metric exactly once) and fills the
+selects. A vector that cannot be read says why and leaves the selects alone rather than silently
+becoming a different one; the engine re-reads and re-validates on submit either way. The table lists each risk's stored breakdown (a CVSS row as its vector, a CVSS
+score in tenths), calculated total, final total with its band, and status, and can be narrowed to the
+rows the gate would refuse over and to a single scoring method, with a running count of what is
+shown. The inspector opens the override on the risk's own recorded breakdown, so saving it
+unchanged is a no-op rather than a silent rescore.
 
 ## Migration note
 The matrix columns are gone: `risks` carries `scoring_method`, `calculated_breakdown_json`,

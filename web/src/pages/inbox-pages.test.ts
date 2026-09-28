@@ -249,6 +249,24 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain("DREAD_FACTORS");
     expect(workspace).not.toContain("RiskMatrix");
   });
+
+  it("narrows the risk table to what blocks the release and to one scoring method", () => {
+    // A mixed-method model is the normal case after an organization switches default models, and
+    // the rows that matter before a release are the open high ones, so the table is read that way
+    // instead of all at once. `riskBlocksRelease` mirrors the gate's own list of settled statuses.
+    expect(workspace).toContain("filterRisks");
+    expect(workspace).toContain("riskBlocksRelease");
+    expect(workspace).toContain("riskMethodsPresent");
+    expect(workspace).toContain('aria-label="Filter risks to the ones blocking the release"');
+    expect(workspace).toContain('aria-label="Filter risks by scoring method"');
+    expect(workspace).toContain("Clear filters");
+  });
+
+  it("accepts a pasted CVSS vector instead of eight hand-picked metrics", () => {
+    expect(workspace).toContain("cvssControls");
+    expect(workspace).toContain("parseCvssVector");
+    expect(workspace).toContain('aria-label="Paste a CVSS vector"');
+  });
 });
 
 describe("Workspace libraries catalog", () => {

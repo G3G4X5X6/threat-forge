@@ -3319,26 +3319,57 @@ pub async fn create_risk_model(
         .map_err(AppError::from)
 }
 
+/// Points the organization at one model.
+///
+/// Any visible model can be chosen, including a seeded global one: an organization that wants the
+/// platform's CVSS v3.1 or Likelihood × Impact ladder should be able to select it rather than
+/// duplicate it. Selecting a global row leaves that row untouched — the global default is not the
+/// organization's to change — and records the choice as an organization-scoped default.
 pub async fn set_default_risk_model(
     pool: &SqlitePool,
     ctx: &TenantCtx,
     id: &str,
 ) -> AppResult<RiskModel> {
     ctx.require(Permission::Admin)?;
-    let existing = sqlx::query_as::<_, RiskModel>(
-        "SELECT * FROM risk_models WHERE id=? AND organization_id=?",
+    let visible = sqlx::query_as::<_, RiskModel>(
+        "SELECT * FROM risk_models WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
     )
     .bind(id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
+    let model = if visible.organization_id.is_some() {
+        visible
+    } else {
+        // A global row is shared: copy it into the organization so promoting it cannot change
+        // another tenant's fallback.
+        let id = new_id();
+        let ts = now();
+        sqlx::query(
+            "INSERT INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
+             VALUES (?, ?, ?, ?, ?, 0, ?)",
+        )
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .bind(&visible.name)
+        .bind(&visible.version)
+        .bind(&visible.definition_json)
+        .bind(&ts)
+        .execute(pool)
+        .await?;
+        sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
+            .bind(&id)
+            .bind(&ctx.organization_id)
+            .fetch_one(pool)
+            .await?
+    };
     sqlx::query("UPDATE risk_models SET is_default=0 WHERE organization_id=?")
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
     sqlx::query("UPDATE risk_models SET is_default=1 WHERE id=? AND organization_id=?")
-        .bind(id)
+        .bind(&model.id)
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
@@ -3347,14 +3378,20 @@ pub async fn set_default_risk_model(
         Some(&ctx.organization_id),
         Some(&ctx.user_id),
         "risk_model",
-        Some(id),
+        Some(&model.id),
         "set_default",
         None,
-        json!({"name": existing.name, "version": existing.version}),
+        json!({
+            "name": model.name,
+            "version": model.version,
+            // Whether this was selected from the global fallbacks, so an audit reader can tell the
+            // two paths apart.
+            "copied_from_global": model.id != id,
+        }),
     )
     .await?;
     sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
-        .bind(id)
+        .bind(&model.id)
         .bind(&ctx.organization_id)
         .fetch_one(pool)
         .await

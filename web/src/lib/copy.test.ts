@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, filterRisks, riskBlocksRelease, riskMethodsPresent, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -206,6 +206,93 @@ describe("workspace copy helpers", () => {
     expect(riskScoreText("cvss_31", 0)).toBe("0.0");
     expect(riskScoreText("dread", 30)).toBe("30");
     expect(riskScoreText("matrix", 16)).toBe("16");
+  });
+
+  it("narrows a risk list to the rows that block the release and to one scoring method", () => {
+    const rows = [
+      { id: "a", level: "critical", scoring_method: "cvss_31", status: "open" },
+      { id: "b", level: "high", scoring_method: "dread", status: "open" },
+      { id: "c", level: "critical", scoring_method: "matrix", status: "accepted" },
+      { id: "d", level: "low", scoring_method: "dread", status: "open" },
+      { id: "e", level: "critical", scoring_method: "dread", status: "verified" },
+    ];
+    const ids = (filtered: Array<{ id: string }>) => filtered.map((row) => row.id);
+    expect(ids(filterRisks(rows, "all", false))).toEqual(["a", "b", "c", "d", "e"]);
+    expect(ids(filterRisks(rows, "all", true))).toEqual(["a", "b"]);
+    expect(ids(filterRisks(rows, "dread", false))).toEqual(["b", "d", "e"]);
+    expect(ids(filterRisks(rows, "dread", true))).toEqual(["b"]);
+    expect(ids(filterRisks(rows, "cvss_31", true))).toEqual(["a"]);
+    // A settled readiness is settled whatever its band: the gate does not refuse an accepted or
+    // verified critical risk, and neither does the filter.
+    expect(riskBlocksRelease(rows[2])).toBe(false);
+    expect(riskBlocksRelease(rows[4])).toBe(false);
+    expect(riskBlocksRelease({ level: "critical", status: "open" })).toBe(true);
+    expect(riskBlocksRelease({ level: "medium", status: "open" })).toBe(false);
+    expect(riskBlocksRelease({ status: "open" })).toBe(false);
+  });
+
+  it("lists the scoring methods a risk list actually contains", () => {
+    expect(
+      riskMethodsPresent([
+        { scoring_method: "matrix" },
+        { scoring_method: "dread" },
+        { scoring_method: "matrix" },
+        { scoring_method: "cvss_31" },
+        {},
+      ]),
+    ).toEqual(["cvss_31", "dread", "matrix"]);
+    expect(riskMethodsPresent([])).toEqual([]);
+  });
+
+  it("reads a pasted CVSS vector into the eight metric values", () => {
+    const parsed = parseCvssVector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H");
+    expect(parsed).toEqual({
+      ok: true,
+      values: {
+        attack_vector: "network",
+        attack_complexity: "low",
+        privileges_required: "none",
+        user_interaction: "none",
+        scope: "unchanged",
+        confidentiality: "high",
+        integrity: "high",
+        availability: "high",
+      },
+    });
+    // A hand-written vector may be lower case, reordered, or carry a trailing slash. The metric
+    // letters are distinct from each other, so the order says nothing about the meaning.
+    const loose = parseCvssVector("cvss:3.1/i:l/av:a/pr:h/ui:r/s:c/c:l/ac:h/A:L/");
+    expect(loose.ok).toBe(true);
+    if (loose.ok) {
+      expect(loose.values.attack_vector).toBe("adjacent");
+      expect(loose.values.attack_complexity).toBe("high");
+      expect(loose.values.privileges_required).toBe("high");
+      expect(loose.values.user_interaction).toBe("required");
+      expect(loose.values.scope).toBe("changed");
+      expect(loose.values.confidentiality).toBe("low");
+      expect(loose.values.integrity).toBe("low");
+      expect(loose.values.availability).toBe("low");
+    }
+    // A vector naming one metric twice is refused, not read as a duplicate.
+    expect(
+      parseCvssVector("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:L"),
+    ).toEqual({ ok: false, error: "A appears more than once" });
+  });
+
+  it("says what is wrong with a vector it cannot read rather than guessing", () => {
+    const error = (vector: string) => {
+      const parsed = parseCvssVector(vector);
+      return parsed.ok ? "" : parsed.error;
+    };
+    expect(error("")).toContain("Paste a vector");
+    expect(error("AV:N/AC:L")).toContain("CVSS:3.1/");
+    expect(error("CVSS:2.0/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")).toContain("not supported");
+    expect(error("CVSS:3.1/XX:Q/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")).toContain("XX");
+    expect(error("CVSS:3.1/AV:satellite/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")).toContain("AV");
+    expect(error("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H")).toContain("missing A");
+    expect(error("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H/A:L")).toContain(
+      "more than once",
+    );
   });
 
   it("accepts documented risk lifecycle statuses", () => {

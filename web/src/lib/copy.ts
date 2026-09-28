@@ -209,9 +209,123 @@ export function cvssCode(key: string, value: string): string {
   return codes[key]?.[value] ?? "?";
 }
 
+/**
+ * Reads a pasted CVSS v3.1 vector, e.g. `CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H`, into the
+ * eight metric values the server's breakdown holds.
+ *
+ * The engine is the authority on scoring and re-validates on submit, but a form that only accepts
+ * a vector by hand-typing eight selects is needlessly slow, so this mirrors the engine's reader:
+ * same case-insensitive header and codes, same requirement that every metric appears exactly once.
+ * It returns an error string rather than guessing, so a half-typed vector never silently becomes a
+ * different one.
+ */
+export function parseCvssVector(
+  vector: string,
+): { ok: true; values: Record<string, string> } | { ok: false; error: string } {
+  const text = vector.trim();
+  if (!text) return { ok: false, error: "Paste a vector first" };
+  const separator = text.search(/[/:]/);
+  if (separator < 0 || text.slice(0, separator).toUpperCase() !== "CVSS") {
+    return { ok: false, error: "A CVSS vector starts with CVSS:3.1/" };
+  }
+  const remainder = text.slice(separator + 1);
+  const slash = remainder.indexOf("/");
+  if (slash < 0) return { ok: false, error: "A CVSS vector starts with CVSS:3.1/" };
+  const version = remainder.slice(0, slash).trim();
+  if (version !== "3.1" && version !== "3.0") {
+    return { ok: false, error: `CVSS ${version} is not supported; use 3.1` };
+  }
+  const values: Record<string, string> = {};
+  for (const part of remainder.slice(slash + 1).split("/")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const colon = trimmed.indexOf(":");
+    if (colon < 0) return { ok: false, error: `${trimmed} is not a metric:value pair` };
+    const abbreviation = trimmed.slice(0, colon).trim().toUpperCase();
+    const code = trimmed.slice(colon + 1).trim().toUpperCase();
+    const metric = CVSS31_METRICS.find(([, short]) => short === abbreviation);
+    if (!metric) return { ok: false, error: `${abbreviation} is not a CVSS v3.1 metric` };
+    const [key, , accepted] = metric;
+    const value = accepted.find((option) => cvssCode(key, option) === code);
+    if (!value) {
+      return { ok: false, error: `${code} is not a CVSS v3.1 value for ${abbreviation}` };
+    }
+    if (values[key] !== undefined) {
+      return { ok: false, error: `${abbreviation} appears more than once` };
+    }
+    values[key] = value;
+  }
+  const missing = CVSS31_METRICS.filter(([key]) => values[key] === undefined).map(
+    ([, short]) => short,
+  );
+  if (missing.length) return { ok: false, error: `The vector is missing ${missing.join(", ")}` };
+  return { ok: true, values };
+}
+
 /** A stored row's score as a reader expects it: a CVSS base score is in tenths. */
 export function riskScoreText(method: string, score: number): string {
   return method === "cvss_31" ? (score / 10).toFixed(1) : String(score);
+}
+
+/** The bands every method's ladder is built from, ordered low → high. */
+export const RISK_LEVELS = ["low", "medium", "high", "critical"] as const;
+
+/**
+ * The statuses that mean "this is no longer open work", mirroring the release gate's own list
+ * (`RISK_CLOSED` in `src/engines/gate.rs`). A risk in one of them is settled whatever its band.
+ */
+export const RISK_CLOSED_STATUSES = [
+  "mitigated",
+  "verified",
+  "accepted",
+  "false_positive",
+  "rejected",
+] as const;
+
+/** Whether a risk's band reaches `threshold` or above, on the platform's low→critical order. */
+export function riskAtOrAbove(level: unknown, threshold: string): boolean {
+  const rank = (value: string) => RISK_LEVELS.indexOf(value as (typeof RISK_LEVELS)[number]);
+  const actual = rank(String(level ?? ""));
+  const wanted = rank(threshold);
+  if (actual < 0 || wanted < 0) return false;
+  return actual >= wanted;
+}
+
+/**
+ * Whether a risk is one the release gate would refuse over: open, and at or above the gate's
+ * default `high` threshold. This mirrors the gate rather than re-inventing it, so the risk table's
+ * "blocking" view and the release gate cannot disagree.
+ */
+export function riskBlocksRelease(row: {
+  level?: unknown;
+  status?: unknown;
+}): boolean {
+  const status = String(row.status ?? "");
+  if ((RISK_CLOSED_STATUSES as readonly string[]).includes(status)) return false;
+  return riskAtOrAbove(row.level, "high");
+}
+
+/**
+ * Narrows a risk list to a scoring method and to the rows that block the release. `all` is the
+ * unfiltered choice for the method; `blockingOnly` keeps only the open bands the gate refuses.
+ */
+export function filterRisks<T extends { level?: unknown; scoring_method?: unknown; status?: unknown }>(
+  rows: T[],
+  method: string,
+  blockingOnly: boolean,
+): T[] {
+  return rows.filter(
+    (row) =>
+      (method === "all" || String(row.scoring_method ?? "") === method) &&
+      (!blockingOnly || riskBlocksRelease(row)),
+  );
+}
+
+/** The distinct scoring methods a risk list actually contains, for a filter's options. */
+export function riskMethodsPresent(rows: Array<{ scoring_method?: unknown }>): string[] {
+  return Array.from(new Set(rows.map((row) => String(row.scoring_method ?? ""))))
+    .filter((method) => method.length > 0)
+    .sort();
 }
 
 export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer", "reject"] as const;
