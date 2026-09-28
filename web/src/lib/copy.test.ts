@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
@@ -242,6 +242,44 @@ describe("workspace copy helpers", () => {
       ]),
     ).toEqual(["cvss_31", "dread", "matrix"]);
     expect(riskMethodsPresent([])).toEqual([]);
+  });
+
+  it("orders a risk list, worst-first by default and stably", () => {
+    const rows = [
+      { id: "a", title: "beta", level: "medium", status: "open", final_score: 20, updated_at: "2026-01-02" },
+      { id: "b", title: "Alpha", level: "critical", status: "open", final_score: 45, updated_at: "2025-12-31" },
+      { id: "c", title: "gamma", level: "high", status: "accepted", final_score: 30, updated_at: "2026-01-03" },
+      { id: "d", title: "delta", level: "high", status: "open", final_score: 30, updated_at: "2026-01-01" },
+    ];
+    const ids = (sorted: Array<{ id: string }>) => sorted.map((row) => row.id);
+
+    // Severity keys default to worst-first; a title defaults to A-Z.
+    expect(defaultSortDirection("score")).toBe("desc");
+    expect(defaultSortDirection("level")).toBe("desc");
+    expect(defaultSortDirection("updated")).toBe("desc");
+    expect(defaultSortDirection("title")).toBe("asc");
+
+    expect(ids(sortRisks(rows, "level", "desc"))).toEqual(["b", "c", "d", "a"]);
+    expect(ids(sortRisks(rows, "level", "asc"))).toEqual(["a", "c", "d", "b"]);
+    expect(ids(sortRisks(rows, "score", "desc"))).toEqual(["b", "c", "d", "a"]);
+    expect(ids(sortRisks(rows, "score", "asc"))).toEqual(["a", "c", "d", "b"]);
+    expect(ids(sortRisks(rows, "title", "asc"))).toEqual(["b", "a", "d", "c"]);
+    expect(ids(sortRisks(rows, "updated", "desc"))).toEqual(["c", "a", "d", "b"]);
+    expect(ids(sortRisks(rows, "updated", "asc"))).toEqual(["b", "d", "a", "c"]);
+    expect(ids(sortRisks(rows, "status", "asc"))).toEqual(["c", "a", "b", "d"]);
+
+    // Two rows that tie keep the order they arrived in, so a list does not shuffle between
+    // renders, and the input array is left alone.
+    expect(ids(sortRisks(rows, "level", "desc")).slice(1, 3)).toEqual(["c", "d"]);
+    expect(ids(rows)).toEqual(["a", "b", "c", "d"]);
+    // A row with no band sorts below every real one rather than above them all.
+    expect(ids(sortRisks([{ id: "x" }, ...rows], "level", "desc"))).toEqual([
+      "b",
+      "c",
+      "d",
+      "a",
+      "x",
+    ]);
   });
 
   it("reads a pasted CVSS vector into the eight metric values", () => {

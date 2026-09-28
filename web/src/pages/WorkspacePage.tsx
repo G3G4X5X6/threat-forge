@@ -35,7 +35,8 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, RISK_SORT_KEYS, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import type { RiskSortKey, SortDirection } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
   parseAnalysisPolicy,
@@ -2596,16 +2597,28 @@ function Risks({ modelId }: { modelId: string }) {
   const catalog = useWorkCatalog(modelId);
   const [blockingOnly, setBlockingOnly] = useState(false);
   const [methodFilter, setMethodFilter] = useState("all");
+  const [sortKey, setSortKey] = useState<RiskSortKey>("score");
+  const [sortDirection, setSortDirection] = useState<SortDirection>("desc");
   // The table is the place a release decision is made, so it can be narrowed to the rows the gate
-  // would refuse over and to one scoring method. `allRows` is what the inspector walks, so a row
-  // stays selectable after the filter changes.
+  // would refuse over, to one scoring method, and ordered by what the reader is asking about.
+  // `allRows` is what the inspector walks, so a row stays selectable after a filter changes.
   const allRows = useMemo(() => q.data ?? [], [q.data]);
-  const rows = useMemo(
+  const visibleRows = useMemo(
     () => filterRisks(allRows, methodFilter, blockingOnly),
     [allRows, methodFilter, blockingOnly],
   );
+  const rows = useMemo(
+    () => sortRisks(visibleRows, sortKey, sortDirection),
+    [visibleRows, sortKey, sortDirection],
+  );
   const methodsPresent = useMemo(() => riskMethodsPresent(allRows), [allRows]);
   const blockingCount = useMemo(() => allRows.filter(riskBlocksRelease).length, [allRows]);
+  // Choosing a new key takes that key's own most useful direction, so a reader who asks for
+  // "level" gets worst-first rather than A-Z of the band names.
+  const chooseSortKey = (next: RiskSortKey) => {
+    setSortKey(next);
+    setSortDirection(defaultSortDirection(next));
+  };
   const selected = allRows.find((row) => String(row.id) === selectedId) ?? rows[0] ?? allRows[0];
   const model = useMemo(() => parseRiskModel(riskModels.data), [riskModels.data]);
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
@@ -2626,6 +2639,7 @@ function Risks({ modelId }: { modelId: string }) {
   const [newTitle, setNewTitle] = useState("");
   const [newBreakdown, setNewBreakdown] = useState<RiskBreakdown | null>(null);
   const [newScenario, setNewScenario] = useState("");
+  const [newThreat, setNewThreat] = useState("");
   const riskEdit = useRecordSnapshot(selected, `${selected?.id ?? ""}|${selected?.status ?? ""}`);
   useEffect(() => {
     if (!riskEdit) return;
@@ -2721,6 +2735,9 @@ function Risks({ modelId }: { modelId: string }) {
       client.createRisk(modelId, {
         title: newTitle.trim(),
         breakdown: newBreakdown ?? blankBreakdown(model),
+        // A risk can hang off a threat as well as a scenario; the API copies the parent threat
+        // when only a scenario is named, so an explicit threat here is the "no scenario" case.
+        threat_id: newScenario ? undefined : newThreat || undefined,
         scenario_id: newScenario || undefined,
       }),
     onSuccess: (row) => {
@@ -2728,6 +2745,7 @@ function Risks({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       setNewTitle("");
       setNewScenario("");
+      setNewThreat("");
       setSelectedId(String(row.id));
       toast("Risk recorded");
     },
@@ -2783,11 +2801,38 @@ function Risks({ modelId }: { modelId: string }) {
             />
           </label>
           <label className="field-tight">
+            <span className="kicker">Threat</span>
+            <select
+              aria-label="Risk threat"
+              value={newThreat}
+              disabled={Boolean(newScenario)}
+              title={
+                newScenario
+                  ? "A scenario already names its threat; the risk is attached to that one"
+                  : undefined
+              }
+              onChange={(e) => setNewThreat(e.target.value)}
+            >
+              <option value="">None</option>
+              {catalog.threats.map((row) => (
+                <option key={String(row.id)} value={String(row.id)}>
+                  {String(row.title)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field-tight">
             <span className="kicker">Scenario</span>
             <select
               aria-label="Risk scenario"
               value={newScenario}
-              onChange={(e) => setNewScenario(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setNewScenario(next);
+                // A scenario belongs to one threat, so choosing it settles the threat too.
+                const parent = catalog.scenarios.find((row) => String(row.id) === next);
+                if (parent) setNewThreat(String(parent.threat_id ?? ""));
+              }}
             >
               <option value="">None</option>
               {catalog.scenarios.map((row) => (
@@ -2830,6 +2875,28 @@ function Risks({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
+          <label className="field-tight">
+            <span className="kicker">Order by</span>
+            <select
+              aria-label="Order risks by"
+              value={sortKey}
+              onChange={(e) => chooseSortKey(e.target.value as RiskSortKey)}
+            >
+              {RISK_SORT_KEYS.map((key) => (
+                <option key={key} value={key}>
+                  {RISK_SORT_LABELS[key]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            className="btn"
+            type="button"
+            aria-label="Reverse the risk order"
+            onClick={() => setSortDirection((prev) => (prev === "asc" ? "desc" : "asc"))}
+          >
+            {sortDirection === "desc" ? "Worst first" : "Best first"}
+          </button>
           <span className="kicker" role="status">
             {rows.length === allRows.length
               ? `${allRows.length} risk${allRows.length === 1 ? "" : "s"}`
@@ -4035,6 +4102,15 @@ function metricLabel(key: string): string {
 }
 
 const DREAD_FACTOR_RANGE = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
+/// How each ordering reads in the risk table's control.
+const RISK_SORT_LABELS: Record<RiskSortKey, string> = {
+  score: "Score",
+  level: "Band",
+  title: "Title",
+  updated: "Recently updated",
+  status: "Status",
+};
 
 /// How a scoring method reads to a person, for a table cell or a filter option.
 function methodLabel(method: unknown): string {

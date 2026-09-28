@@ -354,6 +354,82 @@ export function riskMethodsPresent(rows: Array<{ scoring_method?: unknown }>): s
     .sort();
 }
 
+/** How a risk list can be ordered, and which order each one is most useful in. */
+export const RISK_SORT_KEYS = ["score", "level", "title", "updated", "status"] as const;
+export type RiskSortKey = (typeof RISK_SORT_KEYS)[number];
+export type SortDirection = "asc" | "desc";
+
+/**
+ * The direction a sort key is most useful in when first chosen. Worst-first for the two severity
+ * keys, because the question in front of a release is "what is most dangerous"; A–Z for a title,
+ * because a list is scanned by name; newest-first for an update, because the recent edits are the
+ * ones in flux.
+ */
+export function defaultSortDirection(key: RiskSortKey): SortDirection {
+  switch (key) {
+    case "score":
+    case "level":
+    case "updated":
+      return "desc";
+    case "title":
+    case "status":
+      return "asc";
+  }
+}
+
+/** The rank of a risk band, so bands can be ordered worst-last. An unknown band sorts lowest. */
+function riskLevelRank(level: unknown): number {
+  const index = RISK_LEVELS.indexOf(String(level ?? "") as (typeof RISK_LEVELS)[number]);
+  return index < 0 ? -1 : index;
+}
+
+/**
+ * Orders a risk list for display. The comparison is total and stable, so two rows that tie keep
+ * their relative order instead of shuffling between renders, and the input array is never mutated.
+ */
+export function sortRisks<
+  T extends {
+    title?: unknown;
+    level?: unknown;
+    status?: unknown;
+    scoring_method?: unknown;
+    final_score?: unknown;
+    updated_at?: unknown;
+  },
+>(rows: T[], key: RiskSortKey, direction: SortDirection): T[] {
+  const sign = direction === "asc" ? 1 : -1;
+  // A CVSS total is stored in tenths, so comparing the raw numbers across methods would rank
+  // a 9.8 (98) above a DREAD 50. The comparison is on the number as stored, which is the only
+  // thing the row actually states; the band column is what to sort by across methods.
+  const value = (row: T): number | string => {
+    switch (key) {
+      case "score":
+        return typeof row.final_score === "number" ? row.final_score : 0;
+      case "level":
+        return riskLevelRank(row.level);
+      case "title":
+        return String(row.title ?? "").toLowerCase();
+      case "updated":
+        return String(row.updated_at ?? "");
+      case "status":
+        return String(row.status ?? "");
+      default:
+        return 0;
+    }
+  };
+  return rows
+    .map((row, index) => ({ row, index }))
+    .sort((left, right) => {
+      const a = value(left.row);
+      const b = value(right.row);
+      if (a < b) return -1 * sign;
+      if (a > b) return 1 * sign;
+      // Ties keep the order the API sent them in, which is worst-score-first.
+      return left.index - right.index;
+    })
+    .map((entry) => entry.row);
+}
+
 export const RISK_TREAT_STRATEGIES = ["mitigate", "accept", "avoid", "transfer", "reject"] as const;
 export const RISK_STATUSES = [
   "open",

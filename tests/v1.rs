@@ -6893,6 +6893,39 @@ async fn manual_risk_records_scores_and_can_attach_to_a_scenario() {
     assert_eq!(linked["calculated_score"], 20);
     assert_eq!(linked["level"], "medium", "{linked}");
 
+    // A risk can hang off a threat directly, with no scenario of its own — the case the workspace's
+    // threat picker sends, and one the API has to accept without inventing a scenario.
+    let (status, on_threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Threat-level residual",
+                "threat_id": threat_id,
+                "breakdown": dread(12)
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{on_threat}");
+    assert_eq!(on_threat["threat_id"], threat_id, "{on_threat}");
+    assert!(on_threat["scenario_id"].is_null(), "{on_threat}");
+
+    // A threat on another model is refused, so the picker cannot cross models.
+    let (status, foreign_threat) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Foreign threat",
+                "threat_id": "not-this-threat",
+                "breakdown": dread(12)
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{foreign_threat}");
+
     let (status, mismatch) = app
         .json(
             "POST",

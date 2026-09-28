@@ -296,6 +296,17 @@ describe("Workspace risk scoring", () => {
     expect(workspace).toContain('aria-label="Gate risk level"');
     expect(workspace).toContain("Restore platform defaults");
   });
+
+  it("orders the risk table and attaches a risk to a threat", () => {
+    // The API returns worst-score-first, which is not every question a reader has; and a risk can
+    // hang off a threat directly, not only off a scenario.
+    expect(workspace).toContain("sortRisks");
+    expect(workspace).toContain("defaultSortDirection");
+    expect(workspace).toContain('aria-label="Order risks by"');
+    expect(workspace).toContain('aria-label="Reverse the risk order"');
+    expect(workspace).toContain('aria-label="Risk threat"');
+    expect(workspace).toContain("A scenario belongs to one threat");
+  });
 });
 
 describe("Workspace libraries catalog", () => {
