@@ -1,8 +1,9 @@
 # CLI
 
 Commands:
-- `server`
-- `migrate`
+- `server` (`--database-url` / `DATABASE_URL` selects SQLite or PostgreSQL)
+- `migrate` (same database URL flags as `server`)
+- `health` (probe `/api/v1/health`; used by container HEALTHCHECK)
 - `import` (parse/validate a canonical JSON/YAML file, or Markdown/HTML wrapping that payload; does not write a stored model)
 - `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; canonical PDF is deferred)
 - `analyze`
@@ -13,8 +14,8 @@ Commands:
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
 - `plugin`
-- `backup`
-- `restore`
+- `backup` (SQLite only; refuse with guidance when `DATABASE_URL` is Postgres)
+- `restore` (SQLite only; refuse with guidance when `DATABASE_URL` is Postgres)
 
 ## CI mode
 Headless commands read canonical JSON/YAML (or Markdown fenced / HTML `<pre>` wrappers) and return stable exit codes:

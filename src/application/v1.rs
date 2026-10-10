@@ -1,7 +1,7 @@
+use crate::db::DbPool;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::SqlitePool;
 use utoipa::ToSchema;
 
 use crate::auth::{generate_session_token, hash_password, hash_token};
@@ -157,11 +157,11 @@ fn project_visibility_sql(column: &str) -> String {
     )
 }
 
-pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboard> {
+pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
     let org = &ctx.organization_id;
     let user = &ctx.user_id;
     let projects: i64 = if ctx.has(Permission::ProjectRead) {
-        sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE organization_id=?")
+        crate::sql_scalar!("SELECT COUNT(*) FROM projects WHERE organization_id=?")
             .bind(org)
             .fetch_one(pool)
             .await?
@@ -170,7 +170,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
             "SELECT COUNT(*) FROM projects WHERE organization_id=? AND {}",
             project_visibility_sql("id")
         );
-        sqlx::query_scalar(&sql)
+        crate::sql_scalar!(&sql)
             .bind(org)
             .bind(org)
             .bind(user)
@@ -179,7 +179,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
             .await?
     };
     let models: i64 = if ctx.has(Permission::ModelRead) {
-        sqlx::query_scalar("SELECT COUNT(*) FROM threat_models WHERE organization_id=?")
+        crate::sql_scalar!("SELECT COUNT(*) FROM threat_models WHERE organization_id=?")
             .bind(org)
             .fetch_one(pool)
             .await?
@@ -188,7 +188,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
             "SELECT COUNT(*) FROM threat_models WHERE organization_id=? AND {}",
             model_visibility_sql("id")
         );
-        sqlx::query_scalar(&sql)
+        crate::sql_scalar!(&sql)
             .bind(org)
             .bind(org)
             .bind(user)
@@ -225,7 +225,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
     )
     .await?;
     let open_remediation: i64 = if ctx.has(Permission::ModelRead) {
-        sqlx::query_scalar(
+        crate::sql_scalar!(
             "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status='open'",
         )
         .bind(org)
@@ -238,7 +238,7 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
              WHERE r.organization_id=? AND r.status='open' AND {}",
             model_visibility_sql("f.model_id")
         );
-        sqlx::query_scalar(&sql)
+        crate::sql_scalar!(&sql)
             .bind(org)
             .bind(org)
             .bind(user)
@@ -258,19 +258,19 @@ pub async fn dashboard(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Dashboar
 }
 
 async fn count_scoped(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     sql: &str,
     model_column: &str,
 ) -> AppResult<i64> {
     if ctx.has(Permission::ModelRead) {
-        return Ok(sqlx::query_scalar(sql)
+        return Ok(crate::sql_scalar!(sql)
             .bind(&ctx.organization_id)
             .fetch_one(pool)
             .await?);
     }
     let scoped = format!("{sql} AND {}", model_visibility_sql(model_column));
-    Ok(sqlx::query_scalar(&scoped)
+    Ok(crate::sql_scalar!(&scoped)
         .bind(&ctx.organization_id)
         .bind(&ctx.organization_id)
         .bind(&ctx.user_id)
@@ -280,7 +280,7 @@ async fn count_scoped(
 }
 
 pub async fn list_findings_inbox(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::FindingInboxItem>> {
     let mut sql = String::from(
@@ -300,6 +300,7 @@ pub async fn list_findings_inbox(
         sql.push_str(&model_visibility_sql("f.model_id"));
     }
     sql.push_str(" ORDER BY f.updated_at DESC");
+    let sql = crate::db::translate(&sql).into_owned();
     let mut query =
         sqlx::query_as::<_, crate::domain::FindingInboxItem>(&sql).bind(&ctx.organization_id);
     if scoped {
@@ -312,7 +313,7 @@ pub async fn list_findings_inbox(
 }
 
 pub async fn list_candidates_inbox(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     assignee: Option<&str>,
 ) -> AppResult<Vec<crate::domain::CandidateInboxItem>> {
@@ -335,6 +336,7 @@ pub async fn list_candidates_inbox(
         sql.push_str(" AND c.assignee = ?");
     }
     sql.push_str(" ORDER BY c.updated_at DESC");
+    let sql = crate::db::translate(&sql).into_owned();
     let mut query =
         sqlx::query_as::<_, crate::domain::CandidateInboxItem>(&sql).bind(&ctx.organization_id);
     if scoped {
@@ -350,7 +352,7 @@ pub async fn list_candidates_inbox(
 }
 
 pub async fn list_controls_inbox(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::ControlInboxItem>> {
     let mut sql = String::from(
@@ -368,6 +370,7 @@ pub async fn list_controls_inbox(
         sql.push_str(&model_visibility_sql("c.model_id"));
     }
     sql.push_str(" ORDER BY c.updated_at DESC");
+    let sql = crate::db::translate(&sql).into_owned();
     let mut query =
         sqlx::query_as::<_, crate::domain::ControlInboxItem>(&sql).bind(&ctx.organization_id);
     if scoped {
@@ -380,7 +383,7 @@ pub async fn list_controls_inbox(
 }
 
 pub async fn list_remediation_inbox(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::RemediationInboxItem>> {
     let mut sql = String::from(
@@ -399,6 +402,7 @@ pub async fn list_remediation_inbox(
         sql.push_str(&model_visibility_sql("f.model_id"));
     }
     sql.push_str(" ORDER BY r.updated_at DESC");
+    let sql = crate::db::translate(&sql).into_owned();
     let mut query =
         sqlx::query_as::<_, crate::domain::RemediationInboxItem>(&sql).bind(&ctx.organization_id);
     if scoped {
@@ -410,9 +414,9 @@ pub async fn list_remediation_inbox(
     Ok(query.fetch_all(pool).await?)
 }
 
-pub async fn list_users(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<User>> {
+pub async fn list_users(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<User>> {
     ctx.require(Permission::Admin)?;
-    Ok(sqlx::query_as::<_, User>(
+    Ok(crate::sql_as!(User,
         "SELECT id, organization_id, email, display_name, role_id, status, email_verified_at, created_at, updated_at
          FROM users WHERE organization_id=? ORDER BY created_at",
     )
@@ -421,10 +425,10 @@ pub async fn list_users(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Use
     .await?)
 }
 
-pub async fn invite_user(pool: &SqlitePool, ctx: &TenantCtx, req: InviteUser) -> AppResult<User> {
+pub async fn invite_user(pool: &DbPool, ctx: &TenantCtx, req: InviteUser) -> AppResult<User> {
     ctx.require(Permission::Admin)?;
     let role_name = req.role.unwrap_or_else(|| "member".into());
-    let role_id: String = sqlx::query_scalar(
+    let role_id: String = crate::sql_scalar!(
         "SELECT id FROM roles WHERE name=? AND (organization_id IS NULL OR organization_id=?)",
     )
     .bind(&role_name)
@@ -434,7 +438,7 @@ pub async fn invite_user(pool: &SqlitePool, ctx: &TenantCtx, req: InviteUser) ->
     .ok_or_else(|| AppError::Validation(format!("unknown role {role_name}")))?;
     let id = new_id();
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO users (id, organization_id, email, display_name, password_hash, role_id, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)",
     )
@@ -459,7 +463,7 @@ pub async fn invite_user(pool: &SqlitePool, ctx: &TenantCtx, req: InviteUser) ->
         json!({"email": req.email}),
     )
     .await?;
-    sqlx::query_as::<_, User>(
+    crate::sql_as!(User,
         "SELECT id, organization_id, email, display_name, role_id, status, email_verified_at, created_at, updated_at FROM users WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -469,28 +473,29 @@ pub async fn invite_user(pool: &SqlitePool, ctx: &TenantCtx, req: InviteUser) ->
     .map_err(AppError::from)
 }
 
-pub async fn list_teams(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Team>> {
+pub async fn list_teams(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<Team>> {
     ctx.require(Permission::ProjectRead)?;
-    Ok(
-        sqlx::query_as::<_, Team>("SELECT * FROM teams WHERE organization_id=? ORDER BY name")
-            .bind(&ctx.organization_id)
-            .fetch_all(pool)
-            .await?,
+    Ok(crate::sql_as!(
+        Team,
+        "SELECT * FROM teams WHERE organization_id=? ORDER BY name"
     )
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?)
 }
 
-pub async fn create_team(pool: &SqlitePool, ctx: &TenantCtx, req: CreateTeam) -> AppResult<Team> {
+pub async fn create_team(pool: &DbPool, ctx: &TenantCtx, req: CreateTeam) -> AppResult<Team> {
     ctx.require(Permission::Admin)?;
     let id = new_id();
     let ts = now();
-    sqlx::query("INSERT INTO teams (id, organization_id, name, created_at) VALUES (?, ?, ?, ?)")
+    crate::sql!("INSERT INTO teams (id, organization_id, name, created_at) VALUES (?, ?, ?, ?)")
         .bind(&id)
         .bind(&ctx.organization_id)
         .bind(req.name.trim())
         .bind(&ts)
         .execute(pool)
         .await?;
-    sqlx::query_as::<_, Team>("SELECT * FROM teams WHERE id=? AND organization_id=?")
+    crate::sql_as!(Team, "SELECT * FROM teams WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .fetch_one(pool)
@@ -501,34 +506,38 @@ pub async fn create_team(pool: &SqlitePool, ctx: &TenantCtx, req: CreateTeam) ->
 /// Add a colleague to a team roster. Teams grant nothing, so this only records membership; the
 /// member's permissions keep coming from their organization role and any project/model override.
 pub async fn add_team_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     team_id: &str,
     req: AddTeamMember,
 ) -> AppResult<TeamMemberView> {
     ctx.require(Permission::Admin)?;
-    let team: Option<Team> = sqlx::query_as("SELECT * FROM teams WHERE id=? AND organization_id=?")
-        .bind(team_id)
-        .bind(&ctx.organization_id)
-        .fetch_optional(pool)
-        .await?;
+    let team: Option<Team> = sqlx::query_as(
+        crate::db::translate("SELECT * FROM teams WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(team_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
     // The member must belong to this organization: the `users` foreign key alone would accept a
     // user from any tenant, and the roster is readable back.
-    let user: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM users WHERE id=? AND organization_id=?")
-            .bind(&req.user_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let user: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM users WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(&req.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
 
-    let inserted =
-        sqlx::query("INSERT OR IGNORE INTO team_members (team_id, user_id) VALUES (?, ?)")
-            .bind(team_id)
-            .bind(&req.user_id)
-            .execute(pool)
-            .await?;
+    let inserted = crate::sql!(
+        "INSERT INTO team_members (team_id, user_id) VALUES (?, ?) ON CONFLICT DO NOTHING"
+    )
+    .bind(team_id)
+    .bind(&req.user_id)
+    .execute(pool)
+    .await?;
     if inserted.rows_affected() > 0 {
         audit(
             pool,
@@ -550,24 +559,28 @@ pub async fn add_team_member(
 }
 
 pub async fn list_team_members(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     team_id: &str,
 ) -> AppResult<Vec<TeamMemberView>> {
     ctx.require(Permission::Admin)?;
-    let team: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM teams WHERE id=? AND organization_id=?")
-            .bind(team_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let team: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM teams WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(team_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
     Ok(sqlx::query_as(
-        "SELECT tm.team_id, tm.user_id, u.email AS email, u.display_name AS display_name
+        crate::db::translate(
+            "SELECT tm.team_id, tm.user_id, u.email AS email, u.display_name AS display_name
          FROM team_members tm
          JOIN users u ON u.id = tm.user_id AND u.organization_id = ?
          WHERE tm.team_id = ?
          ORDER BY u.email",
+        )
+        .as_ref(),
     )
     .bind(&ctx.organization_id)
     .bind(team_id)
@@ -576,20 +589,21 @@ pub async fn list_team_members(
 }
 
 pub async fn remove_team_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     team_id: &str,
     user_id: &str,
 ) -> AppResult<()> {
     ctx.require(Permission::Admin)?;
-    let team: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM teams WHERE id=? AND organization_id=?")
-            .bind(team_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let team: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM teams WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(team_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = team.ok_or_else(|| AppError::NotFound("team".into()))?;
-    let result = sqlx::query("DELETE FROM team_members WHERE team_id=? AND user_id=?")
+    let result = crate::sql!("DELETE FROM team_members WHERE team_id=? AND user_id=?")
         .bind(team_id)
         .bind(user_id)
         .execute(pool)
@@ -611,8 +625,8 @@ pub async fn remove_team_member(
     Ok(())
 }
 
-pub async fn list_tokens(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<ApiToken>> {
-    Ok(sqlx::query_as::<_, ApiToken>(
+pub async fn list_tokens(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<ApiToken>> {
+    Ok(crate::sql_as!(ApiToken,
         "SELECT id, organization_id, user_id, name, scopes_json, expires_at, last_used_at, created_at
          FROM api_tokens WHERE organization_id=? AND user_id=? ORDER BY created_at DESC",
     )
@@ -623,7 +637,7 @@ pub async fn list_tokens(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Ap
 }
 
 pub async fn create_token(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: CreateToken,
 ) -> AppResult<CreatedToken> {
@@ -631,7 +645,7 @@ pub async fn create_token(
     let id = new_id();
     let ts = now();
     let scopes = serde_json::to_string(&req.scopes.unwrap_or_else(|| vec!["*".into()]))?;
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO api_tokens (id, organization_id, user_id, name, token_hash, scopes_json, expires_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -656,7 +670,7 @@ pub async fn create_token(
         json!({"name": req.name}),
     )
     .await?;
-    let record = sqlx::query_as::<_, ApiToken>(
+    let record = crate::sql_as!(ApiToken,
         "SELECT id, organization_id, user_id, name, scopes_json, expires_at, last_used_at, created_at FROM api_tokens WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -666,9 +680,9 @@ pub async fn create_token(
     Ok(CreatedToken { token: raw, record })
 }
 
-pub async fn revoke_token(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+pub async fn revoke_token(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
     let result =
-        sqlx::query("DELETE FROM api_tokens WHERE id=? AND organization_id=? AND user_id=?")
+        crate::sql!("DELETE FROM api_tokens WHERE id=? AND organization_id=? AND user_id=?")
             .bind(id)
             .bind(&ctx.organization_id)
             .bind(&ctx.user_id)
@@ -692,12 +706,13 @@ pub async fn revoke_token(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppRe
 }
 
 pub async fn list_revisions(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<Vec<ModelRevision>> {
     let _ = get_model(pool, ctx, model_id).await?;
-    Ok(sqlx::query_as::<_, ModelRevision>(
+    Ok(crate::sql_as!(
+        ModelRevision,
         "SELECT id, organization_id, model_id, revision_number, summary, created_by, created_at
          FROM model_revisions WHERE model_id=? AND organization_id=? ORDER BY revision_number DESC",
     )
@@ -708,12 +723,12 @@ pub async fn list_revisions(
 }
 
 pub async fn list_snapshots(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<Vec<ModelSnapshot>> {
     let _ = get_model(pool, ctx, model_id).await?;
-    Ok(sqlx::query_as::<_, ModelSnapshot>(
+    Ok(crate::sql_as!(ModelSnapshot,
         "SELECT * FROM model_snapshots WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
     )
     .bind(model_id)
@@ -723,7 +738,7 @@ pub async fn list_snapshots(
 }
 
 pub async fn create_snapshot(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     req: CreateSnapshot,
@@ -737,7 +752,7 @@ pub async fn create_snapshot(
     };
     let id = new_id();
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO model_snapshots (id, organization_id, model_id, revision_id, name, created_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -750,7 +765,8 @@ pub async fn create_snapshot(
     .bind(&ts)
     .execute(pool)
     .await?;
-    sqlx::query_as::<_, ModelSnapshot>(
+    crate::sql_as!(
+        ModelSnapshot,
         "SELECT * FROM model_snapshots WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -761,19 +777,21 @@ pub async fn create_snapshot(
 }
 
 pub async fn restore_snapshot(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     snapshot_id: &str,
 ) -> AppResult<crate::domain::Architecture> {
-    let snap: ModelSnapshot =
-        sqlx::query_as("SELECT * FROM model_snapshots WHERE id=? AND organization_id=?")
-            .bind(snapshot_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("snapshot".into()))?;
+    let snap: ModelSnapshot = sqlx::query_as(
+        crate::db::translate("SELECT * FROM model_snapshots WHERE id=? AND organization_id=?")
+            .as_ref(),
+    )
+    .bind(snapshot_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("snapshot".into()))?;
     let _ = get_model_for(pool, ctx, &snap.model_id, Permission::ModelWrite).await?;
-    let yaml: String = sqlx::query_scalar(
+    let yaml: String = crate::sql_scalar!(
         "SELECT snapshot_json FROM model_revisions WHERE id=? AND organization_id=?",
     )
     .bind(&snap.revision_id)
@@ -785,7 +803,7 @@ pub async fn restore_snapshot(
 }
 
 pub async fn diff_revisions(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     from_id: &str,
@@ -845,17 +863,17 @@ pub async fn diff_revisions(
     })
 }
 
-async fn from_revision_number(pool: &SqlitePool, id: &str) -> AppResult<i64> {
+async fn from_revision_number(pool: &DbPool, id: &str) -> AppResult<i64> {
     Ok(
-        sqlx::query_scalar("SELECT revision_number FROM model_revisions WHERE id=?")
+        crate::sql_scalar!("SELECT revision_number FROM model_revisions WHERE id=?")
             .bind(id)
             .fetch_one(pool)
             .await?,
     )
 }
 
-async fn load_revision(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<CanonicalModel> {
-    let json: String = sqlx::query_scalar(
+async fn load_revision(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<CanonicalModel> {
+    let json: String = crate::sql_scalar!(
         "SELECT snapshot_json FROM model_revisions WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -867,7 +885,7 @@ async fn load_revision(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResul
 }
 
 pub async fn transition_model(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     req: TransitionModel,
@@ -929,7 +947,7 @@ pub async fn transition_model(
     }
     let ts = now();
     if next == "approved" {
-        sqlx::query(
+        crate::sql!(
             "UPDATE threat_models SET status=?, approved_by=?, approved_at=?, updated_at=? WHERE id=? AND organization_id=?",
         )
         .bind(next)
@@ -941,7 +959,7 @@ pub async fn transition_model(
         .execute(pool)
         .await?;
     } else {
-        sqlx::query(
+        crate::sql!(
             "UPDATE threat_models SET status=?, updated_at=? WHERE id=? AND organization_id=?",
         )
         .bind(next)
@@ -970,12 +988,13 @@ pub async fn transition_model(
 }
 
 pub async fn list_remediation(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<Vec<RemediationTask>> {
     let _ = get_model(pool, ctx, model_id).await?;
-    Ok(sqlx::query_as::<_, RemediationTask>(
+    Ok(crate::sql_as!(
+        RemediationTask,
         "SELECT r.* FROM remediation_tasks r
          JOIN findings f ON f.id = r.finding_id
          WHERE f.model_id=? AND r.organization_id=? ORDER BY r.created_at DESC",
@@ -987,23 +1006,27 @@ pub async fn list_remediation(
 }
 
 pub async fn create_remediation(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     req: CreateRemediation,
 ) -> AppResult<RemediationTask> {
     let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
-    let finding: Finding =
-        sqlx::query_as("SELECT * FROM findings WHERE id=? AND model_id=? AND organization_id=?")
-            .bind(&req.finding_id)
-            .bind(model_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let finding: Finding = sqlx::query_as(
+        crate::db::translate(
+            "SELECT * FROM findings WHERE id=? AND model_id=? AND organization_id=?",
+        )
+        .as_ref(),
+    )
+    .bind(&req.finding_id)
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("finding".into()))?;
     let id = new_id();
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO remediation_tasks (id, organization_id, finding_id, title, status, assignee, due_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
     )
@@ -1017,7 +1040,8 @@ pub async fn create_remediation(
     .bind(&ts)
     .execute(pool)
     .await?;
-    sqlx::query_as::<_, RemediationTask>(
+    crate::sql_as!(
+        RemediationTask,
         "SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1028,19 +1052,21 @@ pub async fn create_remediation(
 }
 
 pub async fn patch_remediation(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     id: &str,
     req: PatchRemediation,
 ) -> AppResult<RemediationTask> {
-    let current: RemediationTask =
-        sqlx::query_as("SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?")
-            .bind(id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
-    let model_id: String = sqlx::query_scalar(
+    let current: RemediationTask = sqlx::query_as(
+        crate::db::translate("SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?")
+            .as_ref(),
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+    let model_id: String = crate::sql_scalar!(
         "SELECT f.model_id FROM findings f WHERE f.id=? AND f.organization_id=?",
     )
     .bind(&current.finding_id)
@@ -1071,7 +1097,7 @@ pub async fn patch_remediation(
         Some(value) => Some(value.trim().to_string()),
         None => current.due_at,
     };
-    sqlx::query(
+    crate::sql!(
         "UPDATE remediation_tasks SET status=?, assignee=?, due_at=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(status)
@@ -1082,7 +1108,8 @@ pub async fn patch_remediation(
     .bind(&ctx.organization_id)
     .execute(pool)
     .await?;
-    sqlx::query_as::<_, RemediationTask>(
+    crate::sql_as!(
+        RemediationTask,
         "SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1093,15 +1120,17 @@ pub async fn patch_remediation(
 }
 
 /// Remove a remediation task. Tasks are leaves, so nothing else depends on them.
-pub async fn delete_remediation(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
-    let current: RemediationTask =
-        sqlx::query_as("SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?")
-            .bind(id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
-    let model_id: String = sqlx::query_scalar(
+pub async fn delete_remediation(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+    let current: RemediationTask = sqlx::query_as(
+        crate::db::translate("SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?")
+            .as_ref(),
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+    let model_id: String = crate::sql_scalar!(
         "SELECT f.model_id FROM findings f WHERE f.id=? AND f.organization_id=?",
     )
     .bind(&current.finding_id)
@@ -1111,7 +1140,7 @@ pub async fn delete_remediation(pool: &SqlitePool, ctx: &TenantCtx, id: &str) ->
     .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
     let _ = get_model_for(pool, ctx, &model_id, Permission::ModelWrite).await?;
 
-    let result = sqlx::query("DELETE FROM remediation_tasks WHERE id=? AND organization_id=?")
+    let result = crate::sql!("DELETE FROM remediation_tasks WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .execute(pool)
@@ -1133,7 +1162,7 @@ pub async fn delete_remediation(pool: &SqlitePool, ctx: &TenantCtx, id: &str) ->
     Ok(())
 }
 
-pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
+pub async fn list_control_catalog(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<Value>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
     #[derive(sqlx::FromRow)]
     struct CatalogRow {
@@ -1146,11 +1175,11 @@ pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResu
         evidence_requirements: Option<String>,
         taxonomy_json: String,
     }
-    let rows: Vec<CatalogRow> = sqlx::query_as(
+    let rows: Vec<CatalogRow> = sqlx::query_as(crate::db::translate(
         "SELECT control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json
          FROM controls
          WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
-    )
+    ).as_ref())
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?;
@@ -1174,13 +1203,14 @@ pub async fn list_control_catalog(pool: &SqlitePool, ctx: &TenantCtx) -> AppResu
 }
 
 pub async fn list_taxonomy(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     scheme: Option<&str>,
 ) -> AppResult<Vec<crate::domain::TaxonomyItem>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
     if let Some(scheme) = scheme.filter(|s| !s.trim().is_empty()) {
-        return Ok(sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+        return Ok(crate::sql_as!(
+            crate::domain::TaxonomyItem,
             "SELECT * FROM taxonomy_items
              WHERE scheme=? AND (organization_id IS NULL OR organization_id=?)
              ORDER BY scheme, key",
@@ -1190,7 +1220,8 @@ pub async fn list_taxonomy(
         .fetch_all(pool)
         .await?);
     }
-    Ok(sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+    Ok(crate::sql_as!(
+        crate::domain::TaxonomyItem,
         "SELECT * FROM taxonomy_items
          WHERE organization_id IS NULL OR organization_id=?
          ORDER BY scheme, key",
@@ -1200,9 +1231,12 @@ pub async fn list_taxonomy(
     .await?)
 }
 
-pub async fn seed_embedded_attack_catalog(pool: &SqlitePool) -> AppResult<()> {
+pub async fn seed_embedded_attack_catalog(pool: &DbPool) -> AppResult<()> {
     let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT source, source_sha256 FROM attack_catalog WHERE id='attack-catalog'",
+        crate::db::translate(
+            "SELECT source, source_sha256 FROM attack_catalog WHERE id='attack-catalog'",
+        )
+        .as_ref(),
     )
     .fetch_optional(pool)
     .await?;
@@ -1222,7 +1256,7 @@ pub async fn seed_embedded_attack_catalog(pool: &SqlitePool) -> AppResult<()> {
 }
 
 pub async fn replace_global_attack_taxonomy(
-    pool: &SqlitePool,
+    pool: &DbPool,
     catalog: &SlimAttackCatalog,
     source: &str,
     imported_by: Option<&str>,
@@ -1246,7 +1280,7 @@ pub async fn replace_global_attack_taxonomy(
     let digest = format!("{:x}", Sha256::digest(slim_bytes));
     let ts = now();
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM taxonomy_items WHERE scheme='ATT&CK' AND organization_id IS NULL")
+    crate::sql!("DELETE FROM taxonomy_items WHERE scheme='ATT&CK' AND organization_id IS NULL")
         .execute(&mut *tx)
         .await?;
     for item in &catalog.items {
@@ -1255,7 +1289,7 @@ pub async fn replace_global_attack_taxonomy(
             item.key.to_ascii_lowercase().replace('.', "-")
         );
         let tactics_json = serde_json::to_string(&item.tactics)?;
-        sqlx::query(
+        crate::sql!(
             "INSERT INTO taxonomy_items (id, organization_id, scheme, key, name, description, item_kind, parent_key, short_name, tactics_json, revoked)
              VALUES (?, NULL, 'ATT&CK', ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -1271,10 +1305,10 @@ pub async fn replace_global_attack_taxonomy(
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("DELETE FROM attack_catalog")
+    crate::sql!("DELETE FROM attack_catalog")
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO attack_catalog (id, spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256)
          VALUES ('attack-catalog', ?, 'enterprise-attack', ?, ?, ?, ?, ?, ?)",
     )
@@ -1300,12 +1334,9 @@ pub async fn replace_global_attack_taxonomy(
     })
 }
 
-pub async fn get_attack_catalog(
-    pool: &SqlitePool,
-    ctx: &TenantCtx,
-) -> AppResult<AttackCatalogMeta> {
+pub async fn get_attack_catalog(pool: &DbPool, ctx: &TenantCtx) -> AppResult<AttackCatalogMeta> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
-    sqlx::query_as::<_, AttackCatalogMeta>(
+    crate::sql_as!(AttackCatalogMeta,
         "SELECT spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256
          FROM attack_catalog WHERE id='attack-catalog'",
     )
@@ -1315,7 +1346,7 @@ pub async fn get_attack_catalog(
 }
 
 pub async fn put_attack_catalog(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     stix_json: &str,
 ) -> AppResult<AttackCatalogMeta> {
@@ -1366,22 +1397,23 @@ struct AttackTaxonomyRow {
 }
 
 async fn load_attack_catalog_from_db(
-    pool: &SqlitePool,
+    pool: &DbPool,
 ) -> AppResult<(AttackCatalogMeta, SlimAttackCatalog)> {
-    let meta = sqlx::query_as::<_, AttackCatalogMeta>(
+    let meta = crate::sql_as!(AttackCatalogMeta,
         "SELECT spec_version, domain, source, tactic_count, technique_count, imported_at, imported_by, source_sha256
          FROM attack_catalog WHERE id='attack-catalog'",
     )
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("attack catalog".into()))?;
-    let rows = sqlx::query_as::<_, AttackTaxonomyRow>(
+    let rows =
+        crate::sql_as!(AttackTaxonomyRow,
         "SELECT key, name, description, item_kind, parent_key, short_name, tactics_json, revoked
          FROM taxonomy_items WHERE scheme='ATT&CK' AND organization_id IS NULL
          ORDER BY key",
     )
-    .fetch_all(pool)
-    .await?;
+        .fetch_all(pool)
+        .await?;
     let items = rows
         .into_iter()
         .map(|row| crate::engines::attack::SlimAttackItem {
@@ -1411,22 +1443,28 @@ fn mappings_from_json(raw: &str) -> Vec<crate::domain::TaxonomyMapping> {
 }
 
 pub async fn attack_coverage(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<crate::domain::AttackCoverage> {
     let model = get_model(pool, ctx, model_id).await?;
     let (meta, catalog) = load_attack_catalog_from_db(pool).await?;
     let candidates: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, taxonomy_json FROM threat_candidates
+        crate::db::translate(
+            "SELECT id, taxonomy_json FROM threat_candidates
          WHERE model_id=? AND organization_id=? AND status='candidate'",
+        )
+        .as_ref(),
     )
     .bind(&model.id)
     .bind(&ctx.organization_id)
     .fetch_all(pool)
     .await?;
     let threats: Vec<(String, String)> = sqlx::query_as(
-        "SELECT id, taxonomy_json FROM threats WHERE model_id=? AND organization_id=?",
+        crate::db::translate(
+            "SELECT id, taxonomy_json FROM threats WHERE model_id=? AND organization_id=?",
+        )
+        .as_ref(),
     )
     .bind(&model.id)
     .bind(&ctx.organization_id)
@@ -1448,11 +1486,7 @@ pub async fn attack_coverage(
     })
 }
 
-pub async fn attack_navigator(
-    pool: &SqlitePool,
-    ctx: &TenantCtx,
-    model_id: &str,
-) -> AppResult<Value> {
+pub async fn attack_navigator(pool: &DbPool, ctx: &TenantCtx, model_id: &str) -> AppResult<Value> {
     let coverage = attack_coverage(pool, ctx, model_id).await?;
     Ok(crate::engines::attack::navigator_layer(&coverage))
 }
@@ -1466,7 +1500,7 @@ pub struct CreateTaxonomyItem {
 
 /// Organization-scoped Custom taxonomy entries (global schemes are seeded read-only).
 pub async fn create_taxonomy_item(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: CreateTaxonomyItem,
 ) -> AppResult<crate::domain::TaxonomyItem> {
@@ -1488,7 +1522,7 @@ pub async fn create_taxonomy_item(
         &ctx.organization_id[..8.min(ctx.organization_id.len())],
         key.to_ascii_lowercase().replace([' ', '_'], "-")
     );
-    let result = sqlx::query(
+    let result = crate::sql!(
         "INSERT INTO taxonomy_items (id, organization_id, scheme, key, name, description)
          VALUES (?, ?, 'Custom', ?, ?, ?)",
     )
@@ -1518,7 +1552,8 @@ pub async fn create_taxonomy_item(
         json!({"scheme": "Custom", "key": key, "name": name}),
     )
     .await?;
-    sqlx::query_as::<_, crate::domain::TaxonomyItem>(
+    crate::sql_as!(
+        crate::domain::TaxonomyItem,
         "SELECT * FROM taxonomy_items WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1529,11 +1564,12 @@ pub async fn create_taxonomy_item(
 }
 
 pub async fn list_control_packs(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::ControlPack>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
-    Ok(sqlx::query_as::<_, crate::domain::ControlPack>(
+    Ok(crate::sql_as!(
+        crate::domain::ControlPack,
         "SELECT id, organization_id, pack_id, version, name, status, immutable, created_at
          FROM control_packs
          WHERE organization_id IS NULL OR organization_id=?
@@ -1557,7 +1593,7 @@ pub struct CreateLibraryItem {
 }
 
 pub async fn create_library_item(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: CreateLibraryItem,
 ) -> AppResult<Value> {
@@ -1577,7 +1613,7 @@ pub async fn create_library_item(
     super::validate_taxonomy_mappings(pool, &ctx.organization_id, &mappings).await?;
     let taxonomy_json = serde_json::to_string(&mappings)?;
     let id = new_id();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
@@ -1636,7 +1672,7 @@ pub async fn create_library_item(
 }
 
 pub async fn list_libraries(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     project_id: Option<&str>,
 ) -> AppResult<Vec<Value>> {
@@ -1655,7 +1691,7 @@ pub async fn list_libraries(
         Option<String>,
         String,
     )> = if let Some(project_id) = project_id {
-        sqlx::query_as(
+        sqlx::query_as(crate::db::translate(
             "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
              FROM threat_library_items
              WHERE organization_id IS NULL
@@ -1666,19 +1702,19 @@ pub async fn list_libraries(
                 WHEN project_id IS NULL THEN 1
                 ELSE 2
              END, name",
-        )
+        ).as_ref())
         .bind(&ctx.organization_id)
         .bind(&ctx.organization_id)
         .bind(project_id)
         .fetch_all(pool)
         .await?
     } else {
-        sqlx::query_as(
+        sqlx::query_as(crate::db::translate(
             "SELECT id, organization_id, project_id, library_id, name, severity, stride, taxonomy_json
              FROM threat_library_items
              WHERE organization_id IS NULL OR organization_id=?
              ORDER BY CASE WHEN organization_id IS NULL THEN 0 ELSE 1 END, name",
-        )
+        ).as_ref())
         .bind(&ctx.organization_id)
         .fetch_all(pool)
         .await?
@@ -1731,7 +1767,7 @@ pub struct CreateRuleVersion {
 }
 
 pub async fn create_rule_version(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: CreateRuleVersion,
 ) -> AppResult<crate::domain::RuleVersion> {
@@ -1752,7 +1788,7 @@ pub async fn create_rule_version(
     let _ = crate::engines::rule::parse_rule(&req.yaml_text)?;
     let id = new_id();
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO rule_versions (id, organization_id, pack_id, rule_id, version, name, status, yaml_text, created_at)
          VALUES (?, ?, ?, ?, ?, ?, 'draft', ?, ?)",
     )
@@ -1787,7 +1823,8 @@ pub async fn create_rule_version(
         json!({"pack_id": pack_id, "rule_id": rule_id, "version": version, "status": "draft"}),
     )
     .await?;
-    sqlx::query_as::<_, crate::domain::RuleVersion>(
+    crate::sql_as!(
+        crate::domain::RuleVersion,
         "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1804,11 +1841,7 @@ pub struct SimulateRule {
     pub rule_version_id: Option<String>,
 }
 
-pub async fn simulate_rule(
-    pool: &SqlitePool,
-    ctx: &TenantCtx,
-    req: SimulateRule,
-) -> AppResult<Value> {
+pub async fn simulate_rule(pool: &DbPool, ctx: &TenantCtx, req: SimulateRule) -> AppResult<Value> {
     let model_id = req.model_id.trim();
     if model_id.is_empty() {
         return Err(AppError::Validation("model_id is required".into()));
@@ -1820,7 +1853,8 @@ pub async fn simulate_rule(
         if trimmed.is_empty() {
             return Err(AppError::Validation("rule_version_id is empty".into()));
         }
-        sqlx::query_scalar::<_, String>(
+        crate::sql_scalar!(
+            String,
             "SELECT yaml_text FROM rule_versions WHERE id=? AND organization_id=?",
         )
         .bind(trimmed)
@@ -1870,12 +1904,13 @@ pub async fn simulate_rule(
 }
 
 pub async fn publish_rule_version(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     id: &str,
 ) -> AppResult<crate::domain::RuleVersion> {
     ctx.require(Permission::RulePublish)?;
-    let current = sqlx::query_as::<_, crate::domain::RuleVersion>(
+    let current = crate::sql_as!(
+        crate::domain::RuleVersion,
         "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1892,7 +1927,7 @@ pub async fn publish_rule_version(
             current.status
         )));
     }
-    sqlx::query("UPDATE rule_versions SET status='published' WHERE id=? AND organization_id=?")
+    crate::sql!("UPDATE rule_versions SET status='published' WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .execute(pool)
@@ -1912,7 +1947,8 @@ pub async fn publish_rule_version(
         }),
     )
     .await?;
-    sqlx::query_as::<_, crate::domain::RuleVersion>(
+    crate::sql_as!(
+        crate::domain::RuleVersion,
         "SELECT * FROM rule_versions WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -1923,13 +1959,14 @@ pub async fn publish_rule_version(
 }
 
 pub async fn list_rule_versions(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     pack_id: Option<&str>,
 ) -> AppResult<Vec<crate::domain::RuleVersion>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
     if let Some(pack_id) = pack_id.filter(|s| !s.trim().is_empty()) {
-        return Ok(sqlx::query_as::<_, crate::domain::RuleVersion>(
+        return Ok(crate::sql_as!(
+            crate::domain::RuleVersion,
             "SELECT * FROM rule_versions
              WHERE pack_id=? AND (organization_id IS NULL OR organization_id=?)
              ORDER BY rule_id, version",
@@ -1939,7 +1976,8 @@ pub async fn list_rule_versions(
         .fetch_all(pool)
         .await?);
     }
-    Ok(sqlx::query_as::<_, crate::domain::RuleVersion>(
+    Ok(crate::sql_as!(
+        crate::domain::RuleVersion,
         "SELECT * FROM rule_versions
          WHERE organization_id IS NULL OR organization_id=?
          ORDER BY pack_id, rule_id, version",
@@ -1955,7 +1993,7 @@ pub struct RenameOrganization {
 }
 
 pub async fn rename_organization(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: RenameOrganization,
 ) -> AppResult<crate::domain::Organization> {
@@ -1965,7 +2003,7 @@ pub async fn rename_organization(
         return Err(AppError::Validation("organization name is required".into()));
     }
     let ts = now();
-    sqlx::query("UPDATE organizations SET name=?, updated_at=? WHERE id=?")
+    crate::sql!("UPDATE organizations SET name=?, updated_at=? WHERE id=?")
         .bind(&name)
         .bind(&ts)
         .bind(&ctx.organization_id)
@@ -1982,11 +2020,14 @@ pub async fn rename_organization(
         json!({"name": name}),
     )
     .await?;
-    sqlx::query_as::<_, crate::domain::Organization>("SELECT * FROM organizations WHERE id=?")
-        .bind(&ctx.organization_id)
-        .fetch_one(pool)
-        .await
-        .map_err(AppError::from)
+    crate::sql_as!(
+        crate::domain::Organization,
+        "SELECT * FROM organizations WHERE id=?"
+    )
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -2006,7 +2047,7 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
 }
 
-pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResult<SearchResponse> {
+pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<SearchResponse> {
     let q = query.trim();
     if q.len() < 2 {
         return Err(AppError::Validation(
@@ -2026,6 +2067,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         project_sql.push_str(&project_visibility_sql("id"));
     }
     project_sql.push_str(" ORDER BY name LIMIT 8");
+    let project_sql = crate::db::translate(&project_sql).into_owned();
     let mut project_query = sqlx::query_as::<_, (String, String)>(&project_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern);
@@ -2058,6 +2100,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         model_sql.push_str(&model_visibility_sql("m.id"));
     }
     model_sql.push_str(" ORDER BY m.name LIMIT 8");
+    let model_sql = crate::db::translate(&model_sql).into_owned();
     let mut model_query = sqlx::query_as::<_, (String, String, String, String)>(&model_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2090,6 +2133,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         threat_sql.push_str(&model_visibility_sql("model_id"));
     }
     threat_sql.push_str(" ORDER BY updated_at DESC LIMIT 10");
+    let threat_sql = crate::db::translate(&threat_sql).into_owned();
     let mut threat_query =
         sqlx::query_as::<_, (String, String, String, Option<String>)>(&threat_sql)
             .bind(&ctx.organization_id)
@@ -2124,6 +2168,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         finding_sql.push_str(&model_visibility_sql("model_id"));
     }
     finding_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let finding_sql = crate::db::translate(&finding_sql).into_owned();
     let mut finding_query = sqlx::query_as::<_, (String, String, String, String)>(&finding_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern);
@@ -2156,6 +2201,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         candidate_sql.push_str(&model_visibility_sql("model_id"));
     }
     candidate_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let candidate_sql = crate::db::translate(&candidate_sql).into_owned();
     let mut candidate_query = sqlx::query_as::<_, (String, String, String, String)>(&candidate_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2188,6 +2234,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         risk_sql.push_str(&model_visibility_sql("model_id"));
     }
     risk_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let risk_sql = crate::db::translate(&risk_sql).into_owned();
     let mut risk_query = sqlx::query_as::<_, (String, String, String, String)>(&risk_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern);
@@ -2219,6 +2266,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         control_sql.push_str(&model_visibility_sql("model_id"));
     }
     control_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let control_sql = crate::db::translate(&control_sql).into_owned();
     let mut control_query = sqlx::query_as::<_, (String, String, String, String)>(&control_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2252,6 +2300,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         scenario_sql.push_str(&model_visibility_sql("t.model_id"));
     }
     scenario_sql.push_str(" ORDER BY s.created_at DESC LIMIT 8");
+    let scenario_sql = crate::db::translate(&scenario_sql).into_owned();
     let mut scenario_query =
         sqlx::query_as::<_, (String, String, String, Option<String>)>(&scenario_sql)
             .bind(&ctx.organization_id)
@@ -2286,6 +2335,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         remediation_sql.push_str(&model_visibility_sql("f.model_id"));
     }
     remediation_sql.push_str(" ORDER BY r.updated_at DESC LIMIT 8");
+    let remediation_sql = crate::db::translate(&remediation_sql).into_owned();
     let mut remediation_query =
         sqlx::query_as::<_, (String, String, String, String)>(&remediation_sql)
             .bind(&ctx.organization_id)
@@ -2318,6 +2368,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         asset_sql.push_str(&model_visibility_sql("model_id"));
     }
     asset_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let asset_sql = crate::db::translate(&asset_sql).into_owned();
     let mut asset_query = sqlx::query_as::<_, (String, String, String, Option<String>)>(&asset_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2350,6 +2401,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         data_sql.push_str(&model_visibility_sql("model_id"));
     }
     data_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let data_sql = crate::db::translate(&data_sql).into_owned();
     let mut data_query = sqlx::query_as::<_, (String, String, String, Option<String>)>(&data_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2385,6 +2437,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         evidence_sql.push_str(&model_visibility_sql("model_id"));
     }
     evidence_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let evidence_sql = crate::db::translate(&evidence_sql).into_owned();
     let mut evidence_query = sqlx::query_as::<_, (String, String, String, String)>(&evidence_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2418,6 +2471,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         comment_sql.push_str(&model_visibility_sql("model_id"));
     }
     comment_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
+    let comment_sql = crate::db::translate(&comment_sql).into_owned();
     let mut comment_query =
         sqlx::query_as::<_, (String, String, String, Option<String>)>(&comment_sql)
             .bind(&ctx.organization_id)
@@ -2451,6 +2505,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         reference_sql.push_str(&model_visibility_sql("model_id"));
     }
     reference_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let reference_sql = crate::db::translate(&reference_sql).into_owned();
     let mut reference_query = sqlx::query_as::<_, (String, String, String, String)>(&reference_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2483,6 +2538,7 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
         exception_sql.push_str(&model_visibility_sql("model_id"));
     }
     exception_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
+    let exception_sql = crate::db::translate(&exception_sql).into_owned();
     let mut exception_query = sqlx::query_as::<_, (String, String, String, String)>(&exception_sql)
         .bind(&ctx.organization_id)
         .bind(&pattern)
@@ -2507,10 +2563,13 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
     }
 
     let library: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT library_id, name, severity FROM threat_library_items
+        crate::db::translate(
+            "SELECT library_id, name, severity FROM threat_library_items
          WHERE (organization_id IS NULL OR organization_id=?)
            AND (lower(name) LIKE ? OR lower(taxonomy_json) LIKE ?)
          ORDER BY name LIMIT 8",
+        )
+        .as_ref(),
     )
     .bind(&ctx.organization_id)
     .bind(&pattern)
@@ -2535,9 +2594,9 @@ pub async fn search(pool: &SqlitePool, ctx: &TenantCtx, query: &str) -> AppResul
     })
 }
 
-pub async fn list_templates(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<ModelTemplate>> {
+pub async fn list_templates(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<ModelTemplate>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
-    Ok(sqlx::query_as::<_, ModelTemplate>(
+    Ok(crate::sql_as!(ModelTemplate,
         "SELECT * FROM model_templates WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -2572,12 +2631,15 @@ pub struct ReportTemplateView {
 }
 
 pub async fn list_report_templates(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<ReportTemplateView>> {
     super::require_granted(pool, ctx, Permission::ReportGenerate).await?;
     let overrides: Vec<ReportTemplate> = sqlx::query_as(
-        "SELECT * FROM report_templates WHERE organization_id=? ORDER BY kind, format",
+        crate::db::translate(
+            "SELECT * FROM report_templates WHERE organization_id=? ORDER BY kind, format",
+        )
+        .as_ref(),
     )
     .bind(&ctx.organization_id)
     .fetch_all(pool)
@@ -2625,7 +2687,7 @@ pub struct UpsertReportTemplate {
 }
 
 pub async fn upsert_report_template(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     kind: &str,
     format: &str,
@@ -2651,7 +2713,7 @@ pub async fn upsert_report_template(
         .map(str::to_string)
         .unwrap_or_else(|| format!("Organization {kind} ({format})"));
     let ts = now();
-    let existing: Option<String> = sqlx::query_scalar(
+    let existing: Option<String> = crate::sql_scalar!(
         "SELECT id FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
     )
     .bind(&ctx.organization_id)
@@ -2660,7 +2722,7 @@ pub async fn upsert_report_template(
     .fetch_optional(pool)
     .await?;
     let id = if let Some(id) = existing {
-        sqlx::query(
+        crate::sql!(
             "UPDATE report_templates SET name=?, body=?, updated_by=?, updated_at=?
              WHERE id=? AND organization_id=?",
         )
@@ -2675,7 +2737,7 @@ pub async fn upsert_report_template(
         id
     } else {
         let id = new_id();
-        sqlx::query(
+        crate::sql!(
             "INSERT INTO report_templates (id, organization_id, kind, format, name, body, updated_by, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
@@ -2703,7 +2765,8 @@ pub async fn upsert_report_template(
         json!({"kind": kind, "format": format}),
     )
     .await?;
-    sqlx::query_as::<_, ReportTemplate>(
+    crate::sql_as!(
+        ReportTemplate,
         "SELECT * FROM report_templates WHERE id=? AND organization_id=?",
     )
     .bind(id)
@@ -2714,7 +2777,7 @@ pub async fn upsert_report_template(
 }
 
 pub async fn delete_report_template(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     kind: &str,
     format: &str,
@@ -2722,7 +2785,7 @@ pub async fn delete_report_template(
     ctx.require(Permission::Admin)?;
     let (kind, format) = validate_report_kind_format(kind, format)?;
     let result =
-        sqlx::query("DELETE FROM report_templates WHERE organization_id=? AND kind=? AND format=?")
+        crate::sql!("DELETE FROM report_templates WHERE organization_id=? AND kind=? AND format=?")
             .bind(&ctx.organization_id)
             .bind(&kind)
             .bind(&format)
@@ -2746,12 +2809,12 @@ pub async fn delete_report_template(
 }
 
 pub async fn load_report_template_body(
-    pool: &SqlitePool,
+    pool: &DbPool,
     organization_id: &str,
     kind: &str,
     format: crate::engines::report::ReportFormat,
 ) -> AppResult<Option<String>> {
-    Ok(sqlx::query_scalar(
+    Ok(crate::sql_scalar!(
         "SELECT body FROM report_templates WHERE organization_id=? AND kind=? AND format=?",
     )
     .bind(organization_id)
@@ -2806,10 +2869,11 @@ pub fn critical_audit_resource_types() -> &'static [&'static str] {
 }
 
 async fn ensure_org_settings(
-    pool: &SqlitePool,
+    pool: &DbPool,
     organization_id: &str,
 ) -> AppResult<OrganizationSettings> {
-    if let Some(row) = sqlx::query_as::<_, OrganizationSettings>(
+    if let Some(row) = crate::sql_as!(
+        OrganizationSettings,
         "SELECT * FROM organization_settings WHERE organization_id=?",
     )
     .bind(organization_id)
@@ -2819,10 +2883,10 @@ async fn ensure_org_settings(
         return Ok(row);
     }
     let ts = now();
-    sqlx::query(
-        "INSERT OR IGNORE INTO organization_settings
+    crate::sql!(
+        "INSERT INTO organization_settings
          (organization_id, audit_routine_days, reports_days, jobs_days, analysis_runs_days, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
     )
     .bind(organization_id)
     .bind(DEFAULT_AUDIT_ROUTINE_DAYS)
@@ -2832,7 +2896,8 @@ async fn ensure_org_settings(
     .bind(&ts)
     .execute(pool)
     .await?;
-    sqlx::query_as::<_, OrganizationSettings>(
+    crate::sql_as!(
+        OrganizationSettings,
         "SELECT * FROM organization_settings WHERE organization_id=?",
     )
     .bind(organization_id)
@@ -2842,7 +2907,7 @@ async fn ensure_org_settings(
 }
 
 pub async fn get_retention_policy(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<OrganizationSettings> {
     ctx.require(Permission::Admin)?;
@@ -2867,7 +2932,7 @@ fn validate_retention_days(label: &str, days: i64) -> AppResult<i64> {
 }
 
 pub async fn update_retention_policy(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: UpsertRetentionPolicy,
 ) -> AppResult<OrganizationSettings> {
@@ -2890,7 +2955,7 @@ pub async fn update_retention_policy(
         None => current.analysis_runs_days,
     };
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "UPDATE organization_settings
          SET audit_routine_days=?, reports_days=?, jobs_days=?, analysis_runs_days=?, updated_by=?, updated_at=?
          WHERE organization_id=?",
@@ -2935,10 +3000,7 @@ fn cutoff_rfc3339(days: i64) -> String {
     (chrono::Utc::now() - chrono::Duration::days(days)).to_rfc3339()
 }
 
-pub async fn purge_retention(
-    pool: &SqlitePool,
-    ctx: &TenantCtx,
-) -> AppResult<RetentionPurgeResult> {
+pub async fn purge_retention(pool: &DbPool, ctx: &TenantCtx) -> AppResult<RetentionPurgeResult> {
     ctx.require(Permission::Admin)?;
     let settings = ensure_org_settings(pool, &ctx.organization_id).await?;
     let audit_cutoff = cutoff_rfc3339(settings.audit_routine_days);
@@ -2965,6 +3027,7 @@ pub async fn purge_retention(
            AND action NOT IN ({action_ph})
            AND resource_type NOT IN ({type_ph})"
     );
+    let sql = crate::db::translate(&sql).into_owned();
     let mut query = sqlx::query(&sql)
         .bind(&ctx.organization_id)
         .bind(&audit_cutoff);
@@ -2977,14 +3040,14 @@ pub async fn purge_retention(
     let deleted_audit_events = query.execute(pool).await?.rows_affected();
 
     let deleted_reports =
-        sqlx::query("DELETE FROM reports WHERE organization_id=? AND created_at < ?")
+        crate::sql!("DELETE FROM reports WHERE organization_id=? AND created_at < ?")
             .bind(&ctx.organization_id)
             .bind(&reports_cutoff)
             .execute(pool)
             .await?
             .rows_affected();
 
-    let deleted_jobs = sqlx::query("DELETE FROM jobs WHERE organization_id=? AND created_at < ?")
+    let deleted_jobs = crate::sql!("DELETE FROM jobs WHERE organization_id=? AND created_at < ?")
         .bind(&ctx.organization_id)
         .bind(&jobs_cutoff)
         .execute(pool)
@@ -2992,7 +3055,7 @@ pub async fn purge_retention(
         .rows_affected();
 
     // analysis_results cascade via FK if present; otherwise delete children first.
-    let old_runs: Vec<String> = sqlx::query_scalar(
+    let old_runs: Vec<String> = crate::sql_scalar!(
         "SELECT id FROM analysis_runs WHERE organization_id=? AND created_at < ?",
     )
     .bind(&ctx.organization_id)
@@ -3000,13 +3063,13 @@ pub async fn purge_retention(
     .fetch_all(pool)
     .await?;
     for run_id in &old_runs {
-        sqlx::query("DELETE FROM analysis_results WHERE analysis_run_id=?")
+        crate::sql!("DELETE FROM analysis_results WHERE analysis_run_id=?")
             .bind(run_id)
             .execute(pool)
             .await?;
     }
     let deleted_analysis_runs =
-        sqlx::query("DELETE FROM analysis_runs WHERE organization_id=? AND created_at < ?")
+        crate::sql!("DELETE FROM analysis_runs WHERE organization_id=? AND created_at < ?")
             .bind(&ctx.organization_id)
             .bind(&analysis_cutoff)
             .execute(pool)
@@ -3042,10 +3105,13 @@ pub fn list_plugins(plugins_dir: &std::path::Path) -> Vec<crate::plugin::PluginM
     crate::plugin::installed(plugins_dir)
 }
 
-pub async fn ctx_from_api_token(pool: &SqlitePool, token: &str) -> AppResult<TenantCtx> {
+pub async fn ctx_from_api_token(pool: &DbPool, token: &str) -> AppResult<TenantCtx> {
     let token_hash = hash_token(token);
     let row: Option<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT user_id, organization_id, expires_at FROM api_tokens WHERE token_hash=?",
+        crate::db::translate(
+            "SELECT user_id, organization_id, expires_at FROM api_tokens WHERE token_hash=?",
+        )
+        .as_ref(),
     )
     .bind(&token_hash)
     .fetch_optional(pool)
@@ -3059,7 +3125,7 @@ pub async fn ctx_from_api_token(pool: &SqlitePool, token: &str) -> AppResult<Ten
     {
         return Err(AppError::Unauthorized);
     }
-    sqlx::query("UPDATE api_tokens SET last_used_at=? WHERE token_hash=?")
+    crate::sql!("UPDATE api_tokens SET last_used_at=? WHERE token_hash=?")
         .bind(now())
         .bind(&token_hash)
         .execute(pool)
@@ -3080,13 +3146,16 @@ pub async fn ctx_from_api_token(pool: &SqlitePool, token: &str) -> AppResult<Ten
 }
 
 pub async fn list_reports(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<Vec<crate::domain::Report>> {
     let _ = get_model(pool, ctx, model_id).await?;
     Ok(sqlx::query_as(
-        "SELECT * FROM reports WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
+        crate::db::translate(
+            "SELECT * FROM reports WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
+        )
+        .as_ref(),
     )
     .bind(model_id)
     .bind(&ctx.organization_id)
@@ -3098,11 +3167,11 @@ pub fn seed_template_yaml() -> &'static str {
     include_str!("../../examples/example-threat-model.yaml")
 }
 
-pub async fn ensure_builtin_template(pool: &SqlitePool) -> AppResult<()> {
+pub async fn ensure_builtin_template(pool: &DbPool) -> AppResult<()> {
     let ts = now();
-    sqlx::query(
-        "INSERT OR IGNORE INTO model_templates (id, organization_id, name, description, profile, architecture_json, created_at)
-         VALUES ('tmpl-rest-api', NULL, 'REST API', 'Example internet-facing API with a data store', 'web-api', ?, ?)",
+    crate::sql!(
+        "INSERT INTO model_templates (id, organization_id, name, description, profile, architecture_json, created_at)
+         VALUES ('tmpl-rest-api', NULL, 'REST API', 'Example internet-facing API with a data store', 'web-api', ?, ?) ON CONFLICT DO NOTHING",
     )
     .bind(seed_template_yaml())
     .bind(ts)
@@ -3112,22 +3181,22 @@ pub async fn ensure_builtin_template(pool: &SqlitePool) -> AppResult<()> {
 }
 
 pub async fn apply_template(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     template_id: &str,
 ) -> AppResult<crate::domain::Architecture> {
     let _ = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
-    let tmpl: ModelTemplate = sqlx::query_as(
+    let tmpl: ModelTemplate = sqlx::query_as(crate::db::translate(
         "SELECT * FROM model_templates WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
-    )
+    ).as_ref())
     .bind(template_id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("template".into()))?;
     if let Some(profile) = &tmpl.profile {
-        sqlx::query(
+        crate::sql!(
             "UPDATE threat_models SET profile=?, updated_at=? WHERE id=? AND organization_id=?",
         )
         .bind(profile)
@@ -3140,10 +3209,10 @@ pub async fn apply_template(
     import_model(pool, ctx, model_id, &tmpl.architecture_json, false).await
 }
 
-pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppResult<RiskModelDef> {
-    let json: Option<String> = sqlx::query_scalar(
+pub async fn default_risk_def(pool: &DbPool, organization_id: &str) -> AppResult<RiskModelDef> {
+    let json: Option<String> = crate::sql_scalar!(
         "SELECT definition_json FROM risk_models
-         WHERE is_default=1 AND (organization_id IS NULL OR organization_id=?)
+         WHERE is_default=TRUE AND (organization_id IS NULL OR organization_id=?)
          ORDER BY organization_id DESC LIMIT 1",
     )
     .bind(organization_id)
@@ -3156,11 +3225,11 @@ pub async fn default_risk_def(pool: &SqlitePool, organization_id: &str) -> AppRe
 /// than taking the default. A global model is visible to every organization; another tenant's is
 /// not, and answers as not found rather than as a permission error, so an id cannot be probed.
 pub async fn risk_model_def(
-    pool: &SqlitePool,
+    pool: &DbPool,
     organization_id: &str,
     id: &str,
 ) -> AppResult<RiskModelDef> {
-    let json: Option<String> = sqlx::query_scalar(
+    let json: Option<String> = crate::sql_scalar!(
         "SELECT definition_json FROM risk_models
          WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
     )
@@ -3173,14 +3242,14 @@ pub async fn risk_model_def(
 }
 
 /// Label recorded on analysis runs, e.g. `Default DREAD@1.0.0`.
-pub async fn default_risk_model_version(
-    pool: &SqlitePool,
-    organization_id: &str,
-) -> AppResult<String> {
+pub async fn default_risk_model_version(pool: &DbPool, organization_id: &str) -> AppResult<String> {
     let row: Option<(String, String)> = sqlx::query_as(
-        "SELECT name, version FROM risk_models
-         WHERE is_default=1 AND (organization_id IS NULL OR organization_id=?)
+        crate::db::translate(
+            "SELECT name, version FROM risk_models
+         WHERE is_default=TRUE AND (organization_id IS NULL OR organization_id=?)
          ORDER BY organization_id DESC LIMIT 1",
+        )
+        .as_ref(),
     )
     .bind(organization_id)
     .fetch_optional(pool)
@@ -3190,9 +3259,10 @@ pub async fn default_risk_model_version(
         .unwrap_or_else(|| "Default DREAD@1.0.0".into()))
 }
 
-pub async fn list_roles(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<Role>> {
+pub async fn list_roles(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<Role>> {
     ctx.require(Permission::ProjectRead)?;
-    Ok(sqlx::query_as::<_, Role>(
+    Ok(crate::sql_as!(
+        Role,
         "SELECT * FROM roles WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -3207,11 +3277,11 @@ pub struct CreateRole {
     pub permissions: Vec<String>,
 }
 
-pub async fn create_role(pool: &SqlitePool, ctx: &TenantCtx, req: CreateRole) -> AppResult<Role> {
+pub async fn create_role(pool: &DbPool, ctx: &TenantCtx, req: CreateRole) -> AppResult<Role> {
     ctx.require(Permission::Admin)?;
     let id = new_id();
     let ts = now();
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO roles (id, organization_id, name, description, is_system, created_at)
          VALUES (?, ?, ?, ?, 0, ?)",
     )
@@ -3223,8 +3293,8 @@ pub async fn create_role(pool: &SqlitePool, ctx: &TenantCtx, req: CreateRole) ->
     .execute(pool)
     .await?;
     for key in &req.permissions {
-        sqlx::query(
-            "INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)",
+        crate::sql!(
+            "INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(&id)
         .bind(key)
@@ -3242,7 +3312,7 @@ pub async fn create_role(pool: &SqlitePool, ctx: &TenantCtx, req: CreateRole) ->
         json!({"name": req.name, "permissions": req.permissions}),
     )
     .await?;
-    sqlx::query_as::<_, Role>("SELECT * FROM roles WHERE id=? AND organization_id=?")
+    crate::sql_as!(Role, "SELECT * FROM roles WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .fetch_one(pool)
@@ -3258,9 +3328,9 @@ pub fn list_permissions(ctx: &TenantCtx) -> AppResult<Vec<Value>> {
         .collect())
 }
 
-pub async fn list_risk_models(pool: &SqlitePool, ctx: &TenantCtx) -> AppResult<Vec<RiskModel>> {
+pub async fn list_risk_models(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Vec<RiskModel>> {
     super::require_granted(pool, ctx, Permission::ModelRead).await?;
-    Ok(sqlx::query_as::<_, RiskModel>(
+    Ok(crate::sql_as!(RiskModel,
         "SELECT * FROM risk_models WHERE organization_id IS NULL OR organization_id=? ORDER BY name",
     )
     .bind(&ctx.organization_id)
@@ -3277,7 +3347,7 @@ pub struct CreateRiskModel {
 }
 
 pub async fn create_risk_model(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     req: CreateRiskModel,
 ) -> AppResult<RiskModel> {
@@ -3307,12 +3377,12 @@ pub async fn create_risk_model(
     let definition = serde_json::to_string(&definition)?;
     let is_default = req.is_default.unwrap_or(false);
     if is_default {
-        sqlx::query("UPDATE risk_models SET is_default=0 WHERE organization_id=?")
+        crate::sql!("UPDATE risk_models SET is_default=FALSE WHERE organization_id=?")
             .bind(&ctx.organization_id)
             .execute(pool)
             .await?;
     }
-    sqlx::query(
+    crate::sql!(
         "INSERT INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
     )
@@ -3321,16 +3391,19 @@ pub async fn create_risk_model(
     .bind(req.name.trim())
     .bind(req.version.unwrap_or_else(|| "1.0.0".into()))
     .bind(&definition)
-    .bind(if is_default { 1 } else { 0 })
+    .bind(is_default)
     .bind(&ts)
     .execute(pool)
     .await?;
-    sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_one(pool)
-        .await
-        .map_err(AppError::from)
+    crate::sql_as!(
+        RiskModel,
+        "SELECT * FROM risk_models WHERE id=? AND organization_id=?"
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 /// Points the organization at one model.
@@ -3340,19 +3413,20 @@ pub async fn create_risk_model(
 /// duplicate it. Selecting a global row leaves that row untouched — the global default is not the
 /// organization's to change — and records the choice as an organization-scoped default.
 pub async fn set_default_risk_model(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     id: &str,
 ) -> AppResult<RiskModel> {
     ctx.require(Permission::Admin)?;
-    let visible = sqlx::query_as::<_, RiskModel>(
+    let visible =
+        crate::sql_as!(RiskModel,
         "SELECT * FROM risk_models WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
     )
-    .bind(id)
-    .bind(&ctx.organization_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
+        .bind(id)
+        .bind(&ctx.organization_id)
+        .fetch_optional(pool)
+        .await?
+        .ok_or_else(|| AppError::NotFound("risk_model".into()))?;
     let model = if visible.organization_id.is_some() {
         visible
     } else {
@@ -3360,7 +3434,7 @@ pub async fn set_default_risk_model(
         // another tenant's fallback.
         let id = new_id();
         let ts = now();
-        sqlx::query(
+        crate::sql!(
             "INSERT INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
              VALUES (?, ?, ?, ?, ?, 0, ?)",
         )
@@ -3372,17 +3446,20 @@ pub async fn set_default_risk_model(
         .bind(&ts)
         .execute(pool)
         .await?;
-        sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
-            .bind(&id)
-            .bind(&ctx.organization_id)
-            .fetch_one(pool)
-            .await?
+        crate::sql_as!(
+            RiskModel,
+            "SELECT * FROM risk_models WHERE id=? AND organization_id=?"
+        )
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await?
     };
-    sqlx::query("UPDATE risk_models SET is_default=0 WHERE organization_id=?")
+    crate::sql!("UPDATE risk_models SET is_default=FALSE WHERE organization_id=?")
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
-    sqlx::query("UPDATE risk_models SET is_default=1 WHERE id=? AND organization_id=?")
+    crate::sql!("UPDATE risk_models SET is_default=TRUE WHERE id=? AND organization_id=?")
         .bind(&model.id)
         .bind(&ctx.organization_id)
         .execute(pool)
@@ -3404,12 +3481,15 @@ pub async fn set_default_risk_model(
         }),
     )
     .await?;
-    sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
-        .bind(&model.id)
-        .bind(&ctx.organization_id)
-        .fetch_one(pool)
-        .await
-        .map_err(AppError::from)
+    crate::sql_as!(
+        RiskModel,
+        "SELECT * FROM risk_models WHERE id=? AND organization_id=?"
+    )
+    .bind(&model.id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 /// Renames an organization's own risk model, so a mistyped name is not permanent.
@@ -3417,7 +3497,7 @@ pub async fn set_default_risk_model(
 /// A global row is shared with every tenant, so `400` rather than editing it: the interface
 /// promotes a global model by copying it, and the copy is what gets renamed.
 pub async fn rename_risk_model(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     id: &str,
     name: &str,
@@ -3427,7 +3507,7 @@ pub async fn rename_risk_model(
     if name.is_empty() {
         return Err(AppError::Validation("risk model name is required".into()));
     }
-    let existing = sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=?")
+    let existing = crate::sql_as!(RiskModel, "SELECT * FROM risk_models WHERE id=?")
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -3442,7 +3522,7 @@ pub async fn rename_risk_model(
     if existing.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
         return Err(AppError::NotFound("risk_model".into()));
     }
-    sqlx::query("UPDATE risk_models SET name=? WHERE id=? AND organization_id=?")
+    crate::sql!("UPDATE risk_models SET name=? WHERE id=? AND organization_id=?")
         .bind(name)
         .bind(id)
         .bind(&ctx.organization_id)
@@ -3459,12 +3539,15 @@ pub async fn rename_risk_model(
         json!({"from": existing.name, "to": name}),
     )
     .await?;
-    sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=? AND organization_id=?")
-        .bind(id)
-        .bind(&ctx.organization_id)
-        .fetch_one(pool)
-        .await
-        .map_err(AppError::from)
+    crate::sql_as!(
+        RiskModel,
+        "SELECT * FROM risk_models WHERE id=? AND organization_id=?"
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 /// Removes an organization's own risk model.
@@ -3472,9 +3555,9 @@ pub async fn rename_risk_model(
 /// A model that is the organization default is refused rather than deleted: the default is what
 /// every risk's band is read against, and removing it would silently move the organization to the
 /// global fallback. Point the default somewhere else first.
-pub async fn delete_risk_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
+pub async fn delete_risk_model(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
     ctx.require(Permission::Admin)?;
-    let existing = sqlx::query_as::<_, RiskModel>("SELECT * FROM risk_models WHERE id=?")
+    let existing = crate::sql_as!(RiskModel, "SELECT * FROM risk_models WHERE id=?")
         .bind(id)
         .fetch_optional(pool)
         .await?
@@ -3487,13 +3570,13 @@ pub async fn delete_risk_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> 
     if existing.organization_id.as_deref() != Some(ctx.organization_id.as_str()) {
         return Err(AppError::NotFound("risk_model".into()));
     }
-    if existing.is_default {
+    if existing.is_default.as_bool() {
         return Err(AppError::Validation(
             "this risk model is the organization default; point the default at another model first"
                 .into(),
         ));
     }
-    let removed = sqlx::query("DELETE FROM risk_models WHERE id=? AND organization_id=?")
+    let removed = crate::sql!("DELETE FROM risk_models WHERE id=? AND organization_id=?")
         .bind(id)
         .bind(&ctx.organization_id)
         .execute(pool)
@@ -3516,26 +3599,30 @@ pub async fn delete_risk_model(pool: &SqlitePool, ctx: &TenantCtx, id: &str) -> 
 }
 
 pub async fn list_project_members(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     project_id: &str,
 ) -> AppResult<Vec<crate::domain::ProjectMemberView>> {
     on_project(pool, ctx, project_id, Permission::ProjectRead).await?;
-    let project: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
-            .bind(project_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let project: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM projects WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(project_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
     Ok(sqlx::query_as(
-        "SELECT pm.project_id, pm.user_id, pm.role_id,
+        crate::db::translate(
+            "SELECT pm.project_id, pm.user_id, pm.role_id,
                 u.email AS email, u.display_name AS display_name, r.name AS role_name
          FROM project_members pm
          JOIN users u ON u.id = pm.user_id AND u.organization_id = ?
          JOIN roles r ON r.id = pm.role_id
          WHERE pm.project_id = ?
          ORDER BY u.email",
+        )
+        .as_ref(),
     )
     .bind(&ctx.organization_id)
     .bind(project_id)
@@ -3550,36 +3637,41 @@ pub struct AddProjectMember {
 }
 
 pub async fn add_project_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     project_id: &str,
     req: AddProjectMember,
 ) -> AppResult<crate::domain::ProjectMemberView> {
     on_project(pool, ctx, project_id, Permission::Admin).await?;
-    let project: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
-            .bind(project_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let project: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM projects WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(project_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
-    let user: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM users WHERE id=? AND organization_id=?")
-            .bind(&req.user_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let user: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM users WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(&req.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
     let role: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+        crate::db::translate(
+            "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+        )
+        .as_ref(),
     )
     .bind(&req.role_id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?;
     let _ = role.ok_or_else(|| AppError::NotFound("role".into()))?;
-    sqlx::query(
-        "INSERT OR REPLACE INTO project_members (project_id, user_id, role_id) VALUES (?, ?, ?)",
+    crate::sql!(
+        "INSERT INTO project_members (project_id, user_id, role_id) VALUES (?, ?, ?) ON CONFLICT(project_id, user_id) DO UPDATE SET role_id=excluded.role_id",
     )
     .bind(project_id)
     .bind(&req.user_id)
@@ -3605,20 +3697,21 @@ pub async fn add_project_member(
 }
 
 pub async fn remove_project_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     project_id: &str,
     user_id: &str,
 ) -> AppResult<()> {
     on_project(pool, ctx, project_id, Permission::Admin).await?;
-    let project: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM projects WHERE id=? AND organization_id=?")
-            .bind(project_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let project: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM projects WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(project_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = project.ok_or_else(|| AppError::NotFound("project".into()))?;
-    let result = sqlx::query("DELETE FROM project_members WHERE project_id=? AND user_id=?")
+    let result = crate::sql!("DELETE FROM project_members WHERE project_id=? AND user_id=?")
         .bind(project_id)
         .bind(user_id)
         .execute(pool)
@@ -3641,19 +3734,22 @@ pub async fn remove_project_member(
 }
 
 pub async fn list_model_members(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
 ) -> AppResult<Vec<crate::domain::ModelMemberView>> {
     let _ = super::get_model(pool, ctx, model_id).await?;
     Ok(sqlx::query_as(
-        "SELECT mm.model_id, mm.user_id, mm.role_id,
+        crate::db::translate(
+            "SELECT mm.model_id, mm.user_id, mm.role_id,
                 u.email AS email, u.display_name AS display_name, r.name AS role_name
          FROM threat_model_members mm
          JOIN users u ON u.id = mm.user_id AND u.organization_id = ?
          JOIN roles r ON r.id = mm.role_id
          WHERE mm.model_id = ?
          ORDER BY u.email",
+        )
+        .as_ref(),
     )
     .bind(&ctx.organization_id)
     .bind(model_id)
@@ -3668,38 +3764,46 @@ pub struct AddModelMember {
 }
 
 pub async fn add_model_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     req: AddModelMember,
 ) -> AppResult<crate::domain::ModelMemberView> {
-    let model: Option<(String,)> =
-        sqlx::query_as("SELECT project_id FROM threat_models WHERE id=? AND organization_id=?")
-            .bind(model_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let model: Option<(String,)> = sqlx::query_as(
+        crate::db::translate(
+            "SELECT project_id FROM threat_models WHERE id=? AND organization_id=?",
+        )
+        .as_ref(),
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let Some((project_id,)) = model else {
         return Err(AppError::NotFound("threat model".into()));
     };
     super::on_project(pool, ctx, &project_id, Permission::Admin).await?;
-    let user: Option<(String,)> =
-        sqlx::query_as("SELECT id FROM users WHERE id=? AND organization_id=?")
-            .bind(&req.user_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let user: Option<(String,)> = sqlx::query_as(
+        crate::db::translate("SELECT id FROM users WHERE id=? AND organization_id=?").as_ref(),
+    )
+    .bind(&req.user_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let _ = user.ok_or_else(|| AppError::NotFound("user".into()))?;
     let role: Option<(String,)> = sqlx::query_as(
-        "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+        crate::db::translate(
+            "SELECT id FROM roles WHERE id=? AND (organization_id IS NULL OR organization_id=?)",
+        )
+        .as_ref(),
     )
     .bind(&req.role_id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?;
     let _ = role.ok_or_else(|| AppError::NotFound("role".into()))?;
-    sqlx::query(
-        "INSERT OR REPLACE INTO threat_model_members (model_id, user_id, role_id) VALUES (?, ?, ?)",
+    crate::sql!(
+        "INSERT INTO threat_model_members (model_id, user_id, role_id) VALUES (?, ?, ?) ON CONFLICT(model_id, user_id) DO UPDATE SET role_id=excluded.role_id",
     )
     .bind(model_id)
     .bind(&req.user_id)
@@ -3725,22 +3829,26 @@ pub async fn add_model_member(
 }
 
 pub async fn remove_model_member(
-    pool: &SqlitePool,
+    pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
     user_id: &str,
 ) -> AppResult<()> {
-    let model: Option<(String,)> =
-        sqlx::query_as("SELECT project_id FROM threat_models WHERE id=? AND organization_id=?")
-            .bind(model_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
+    let model: Option<(String,)> = sqlx::query_as(
+        crate::db::translate(
+            "SELECT project_id FROM threat_models WHERE id=? AND organization_id=?",
+        )
+        .as_ref(),
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
     let Some((project_id,)) = model else {
         return Err(AppError::NotFound("threat model".into()));
     };
     super::on_project(pool, ctx, &project_id, Permission::Admin).await?;
-    let result = sqlx::query("DELETE FROM threat_model_members WHERE model_id=? AND user_id=?")
+    let result = crate::sql!("DELETE FROM threat_model_members WHERE model_id=? AND user_id=?")
         .bind(model_id)
         .bind(user_id)
         .execute(pool)

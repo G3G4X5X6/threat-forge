@@ -1,4 +1,4 @@
-use sqlx::SqlitePool;
+use crate::db::DbPool;
 
 use crate::domain::Permission;
 use crate::engines::risk::{RiskMethod, RiskModelDef};
@@ -6,10 +6,10 @@ use crate::engines::rule::builtin_rules;
 use crate::error::AppResult;
 use crate::ids::{new_id, now};
 
-pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
+pub async fn seed(pool: &DbPool) -> AppResult<()> {
     let ts = now();
     for (key, description) in Permission::all_keys() {
-        sqlx::query("INSERT OR IGNORE INTO permissions (id, key, description) VALUES (?, ?, ?)")
+        crate::sql!("INSERT INTO permissions (id, key, description) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
             .bind(key)
             .bind(key)
             .bind(description)
@@ -29,8 +29,8 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ("role-viewer", "viewer", "Read-only viewer"),
     ];
     for (id, name, description) in roles {
-        sqlx::query(
-            "INSERT OR IGNORE INTO roles (id, organization_id, name, description, is_system, created_at) VALUES (?, NULL, ?, ?, 1, ?)",
+        crate::sql!(
+            "INSERT INTO roles (id, organization_id, name, description, is_system, created_at) VALUES (?, NULL, ?, ?, TRUE, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(name)
@@ -89,9 +89,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ),
     ] {
         let definition = serde_json::to_string(&RiskModelDef::for_method(method))?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
-             VALUES (?, NULL, ?, '1.0.0', ?, ?, ?)",
+        crate::sql!(
+            "INSERT INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
+             VALUES (?, NULL, ?, '1.0.0', ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(name)
@@ -102,9 +102,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .await?;
     }
 
-    sqlx::query(
-        "INSERT OR IGNORE INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
-         VALUES ('pack-core', NULL, 'core', 'Core + STRIDE + API', '1.0.0', 'published', 1, ?)",
+    crate::sql!(
+        "INSERT INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
+         VALUES ('pack-core', NULL, 'core', 'Core + STRIDE + API', '1.0.0', 'published', 1, ?) ON CONFLICT DO NOTHING",
     )
     .bind(&ts)
     .execute(pool)
@@ -116,9 +116,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ("pack-container", "container", "Container / Kubernetes"),
         ("pack-identity", "identity", "Identity and credentials"),
     ] {
-        sqlx::query(
-            "INSERT OR IGNORE INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
-             VALUES (?, NULL, ?, ?, '1.0.0', 'published', 1, ?)",
+        crate::sql!(
+            "INSERT INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
+             VALUES (?, NULL, ?, ?, '1.0.0', 'published', 1, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(pack_id)
@@ -135,9 +135,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             "web" | "api" | "cloud" | "container" | "stride" | "core" => pack,
             _ => "core",
         };
-        sqlx::query(
-            "INSERT OR IGNORE INTO rule_versions (id, organization_id, pack_id, rule_id, version, name, status, yaml_text, created_at)
-             VALUES (?, NULL, ?, ?, ?, ?, 'published', ?, ?)",
+        crate::sql!(
+            "INSERT INTO rule_versions (id, organization_id, pack_id, rule_id, version, name, status, yaml_text, created_at)
+             VALUES (?, NULL, ?, ?, ?, ?, 'published', ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(new_id())
         .bind(pack)
@@ -444,9 +444,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             scheme.to_ascii_lowercase(),
             key.to_ascii_lowercase().replace([':', '/'], "-")
         );
-        sqlx::query(
-            "INSERT OR IGNORE INTO taxonomy_items (id, organization_id, scheme, key, name, description)
-             VALUES (?, NULL, ?, ?, ?, ?)",
+        crate::sql!(
+            "INSERT INTO taxonomy_items (id, organization_id, scheme, key, name, description)
+             VALUES (?, NULL, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(&id)
         .bind(scheme)
@@ -756,9 +756,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         ),
     ];
     for (library_id, name, description, severity, stride, taxonomy_json) in library {
-        sqlx::query(
-            "INSERT OR IGNORE INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
-             VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?)",
+        crate::sql!(
+            "INSERT INTO threat_library_items (id, organization_id, project_id, library_id, name, description, severity, stride, taxonomy_json)
+             VALUES (?, NULL, NULL, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(library_id)
         .bind(library_id)
@@ -769,7 +769,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(taxonomy_json)
         .execute(pool)
         .await?;
-        sqlx::query(
+        crate::sql!(
             "UPDATE threat_library_items SET name=?, description=?, taxonomy_json=? WHERE library_id=? AND organization_id IS NULL",
         )
         .bind(name)
@@ -780,9 +780,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .await?;
     }
 
-    sqlx::query(
-        "INSERT OR IGNORE INTO control_packs (id, organization_id, pack_id, version, name, status, immutable, created_at)
-         VALUES ('cpack-core', NULL, 'core', '1.0.0', 'Core control pack', 'published', 1, ?)",
+    crate::sql!(
+        "INSERT INTO control_packs (id, organization_id, pack_id, version, name, status, immutable, created_at)
+         VALUES ('cpack-core', NULL, 'core', '1.0.0', 'Core control pack', 'published', 1, ?) ON CONFLICT DO NOTHING",
     )
     .bind(&ts)
     .execute(pool)
@@ -1064,9 +1064,9 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
             }
             _ => "Record configuration or test evidence that the control is in place.",
         };
-        sqlx::query(
-            "INSERT OR IGNORE INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json, created_at)
-             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        crate::sql!(
+            "INSERT INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json, created_at)
+             VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(control_id)
         .bind(control_id)
@@ -1080,7 +1080,7 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
         .bind(&ts)
         .execute(pool)
         .await?;
-        sqlx::query(
+        crate::sql!(
             "UPDATE controls SET name=?, description=?, objective=?, implementation_guidance=?, verification_procedure=?, evidence_requirements=?, taxonomy_json=? WHERE control_id=? AND organization_id IS NULL",
         )
         .bind(name)
@@ -1098,14 +1098,10 @@ pub async fn seed(pool: &SqlitePool) -> AppResult<()> {
     Ok(())
 }
 
-async fn grant(
-    pool: &SqlitePool,
-    role_id: &str,
-    keys: impl Iterator<Item = &str>,
-) -> AppResult<()> {
+async fn grant(pool: &DbPool, role_id: &str, keys: impl Iterator<Item = &str>) -> AppResult<()> {
     for key in keys {
-        sqlx::query(
-            "INSERT OR IGNORE INTO role_permissions (role_id, permission_id) VALUES (?, ?)",
+        crate::sql!(
+            "INSERT INTO role_permissions (role_id, permission_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
         )
         .bind(role_id)
         .bind(key)

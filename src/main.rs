@@ -23,12 +23,21 @@ enum Commands {
         bind: Option<String>,
         #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
+        #[arg(long, env = "DATABASE_URL")]
+        database_url: Option<String>,
         #[arg(long)]
         dev: bool,
     },
     Migrate {
         #[arg(long, env = "THREAT_FORGE_HOME")]
         data_dir: Option<PathBuf>,
+        #[arg(long, env = "DATABASE_URL")]
+        database_url: Option<String>,
+    },
+    /// Probe a running server's /api/v1/health (used by container HEALTHCHECK).
+    Health {
+        #[arg(long, env = "THREAT_FORGE_BIND", default_value = "127.0.0.1:8080")]
+        bind: String,
     },
     Validate {
         #[arg(long)]
@@ -142,9 +151,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Server {
             bind,
             data_dir,
+            database_url,
             dev,
         } => {
-            let config = AppConfig::load(bind, data_dir, dev);
+            let config = AppConfig::load(bind, data_dir, database_url, dev);
             let pool = db::connect(&config).await?;
             let state = AppState::new(pool, config.clone());
             application::spawn_workers(state.clone());
@@ -153,10 +163,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             tracing::info!("listening on http://{}", config.bind);
             axum::serve(listener, app).await?;
         }
-        Commands::Migrate { data_dir } => {
-            let config = AppConfig::load(None, data_dir, false);
+        Commands::Migrate {
+            data_dir,
+            database_url,
+        } => {
+            let config = AppConfig::load(None, data_dir, database_url, false);
             db::connect(&config).await?;
             println!("migrations applied");
+        }
+        Commands::Health { bind } => {
+            health_check(&bind).await?;
         }
         Commands::Validate { model } => {
             let text = std::fs::read_to_string(&model)?;
@@ -284,7 +300,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         Commands::Backup { out, data_dir } => {
-            let config = AppConfig::load(None, data_dir, false);
+            let config = AppConfig::load(None, data_dir, None, false);
+            if config.is_postgres() {
+                return Err(
+                    "sqlite backup is not available when DATABASE_URL points at postgres; use pg_dump"
+                        .into(),
+                );
+            }
             let src = config.data_dir.join("data").join("threat-forge.db");
             db::sqlite_backup(&src, &out).await?;
             println!(
@@ -294,14 +316,20 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         Commands::Restore { file, data_dir } => {
-            let config = AppConfig::load(None, data_dir, false);
+            let config = AppConfig::load(None, data_dir, None, false);
+            if config.is_postgres() {
+                return Err(
+                    "sqlite restore is not available when DATABASE_URL points at postgres; use pg_restore"
+                        .into(),
+                );
+            }
             config.ensure_dirs()?;
             let dest = config.data_dir.join("data").join("threat-forge.db");
             db::sqlite_restore_verified(&file, &dest).await?;
             println!("restored to {}", dest.display());
         }
         Commands::Plugin { action } => {
-            let config = AppConfig::load(None, None, false);
+            let config = AppConfig::load(None, None, None, false);
             let plugins = threat_forge::plugin::installed(&config.data_dir.join("plugins"));
             println!("plugin runtime is deny-by-default ({action}); WASM execution deferred");
             for plugin in plugins {
@@ -340,6 +368,28 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+async fn health_check(bind: &str) -> Result<(), Box<dyn std::error::Error>> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = if bind.starts_with("0.0.0.0:") {
+        format!("127.0.0.1:{}", bind.trim_start_matches("0.0.0.0:"))
+    } else {
+        bind.to_string()
+    };
+    let mut stream = tokio::net::TcpStream::connect(&addr).await?;
+    let host = addr.split(':').next().unwrap_or("127.0.0.1");
+    let req = format!("GET /api/v1/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await?;
+    let mut buf = vec![0u8; 1024];
+    let n = stream.read(&mut buf).await?;
+    let response = String::from_utf8_lossy(&buf[..n]);
+    if response.contains("200") || response.contains("ok") || response.contains("\"status\"") {
+        println!("ok");
+        Ok(())
+    } else {
+        Err(format!("health check failed: {response}").into())
+    }
 }
 
 fn export_format_from_path(path: &std::path::Path) -> String {

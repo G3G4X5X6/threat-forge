@@ -3,19 +3,20 @@
 use tempfile::TempDir;
 use threat_forge::db;
 
-async fn fresh_pool() -> (TempDir, sqlx::SqlitePool) {
+async fn fresh_pool() -> (TempDir, threat_forge::db::DbPool) {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::open_path(&dir.path().join("schema.db")).await.unwrap();
     (dir, pool)
 }
 
-async fn table_exists(pool: &sqlx::SqlitePool, table: &str) -> bool {
-    let count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?")
-            .bind(table)
-            .fetch_one(pool)
-            .await
-            .unwrap();
+async fn table_exists(pool: &threat_forge::db::DbPool, table: &str) -> bool {
+    let count: i64 = threat_forge::sql_scalar!(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?"
+    )
+    .bind(table)
+    .fetch_one(pool)
+    .await
+    .unwrap();
     count > 0
 }
 
@@ -36,13 +37,13 @@ async fn migrations_do_not_carry_dead_tables() {
 async fn fresh_schema_applies_cleanly() {
     let (_dir, pool) = fresh_pool().await;
 
-    let integrity: String = sqlx::query_scalar("PRAGMA integrity_check")
+    let integrity: String = threat_forge::sql_scalar!("PRAGMA integrity_check")
         .fetch_one(&pool)
         .await
         .unwrap();
     assert_eq!(integrity, "ok");
 
-    let violations = sqlx::query("PRAGMA foreign_key_check")
+    let violations = threat_forge::sql!("PRAGMA foreign_key_check")
         .fetch_all(&pool)
         .await
         .unwrap();
@@ -60,7 +61,7 @@ async fn fresh_schema_applies_cleanly() {
 async fn team_membership_carries_no_role() {
     let (_dir, pool) = fresh_pool().await;
     let columns: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM pragma_table_info('team_members')")
+        threat_forge::sql_scalar!("SELECT name FROM pragma_table_info('team_members')")
             .fetch_all(&pool)
             .await
             .unwrap();
@@ -71,6 +72,42 @@ async fn team_membership_carries_no_role() {
     assert!(
         columns.iter().any(|column| column == "user_id"),
         "{columns:?}"
+    );
+}
+
+#[test]
+fn postgres_migration_versions_match_sqlite() {
+    let sqlite: std::collections::BTreeSet<_> = std::fs::read_dir("migrations")
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("sql"))
+        .map(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .split('_')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    let postgres: std::collections::BTreeSet<_> = std::fs::read_dir("migrations/postgres")
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().extension().and_then(|ext| ext.to_str()) == Some("sql"))
+        .map(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .split('_')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        sqlite, postgres,
+        "migrations/ and migrations/postgres/ must share the same version numbers"
     );
 }
 

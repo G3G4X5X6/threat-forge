@@ -1,5 +1,5 @@
+use crate::db::DbPool;
 use serde::{Deserialize, Serialize};
-use sqlx::SqlitePool;
 use tokio::sync::broadcast;
 
 use crate::domain::Job;
@@ -37,7 +37,7 @@ impl JobHub {
 }
 
 pub async fn enqueue(
-    pool: &SqlitePool,
+    pool: &DbPool,
     organization_id: Option<&str>,
     job_type: &str,
     payload: serde_json::Value,
@@ -47,7 +47,7 @@ pub async fn enqueue(
 }
 
 pub async fn enqueue_at(
-    pool: &SqlitePool,
+    pool: &DbPool,
     organization_id: Option<&str>,
     job_type: &str,
     payload: serde_json::Value,
@@ -57,8 +57,8 @@ pub async fn enqueue_at(
     let id = new_id();
     let ts = now();
     let available = available_at.unwrap_or(&ts);
-    sqlx::query(
-        "INSERT INTO jobs (id, organization_id, type, status, priority, payload_json, progress, attempts, max_attempts, available_at, created_by, created_at, updated_at)
+    crate::sql!(
+        "INSERT INTO jobs (id, organization_id, \"type\", status, priority, payload_json, progress, attempts, max_attempts, available_at, created_by, created_at, updated_at)
          VALUES (?, ?, ?, 'queued', 0, ?, 0, 0, 3, ?, ?, ?, ?)",
     )
     .bind(&id)
@@ -74,19 +74,19 @@ pub async fn enqueue_at(
     get(pool, &id).await
 }
 
-pub async fn get(pool: &SqlitePool, id: &str) -> AppResult<Job> {
-    sqlx::query_as::<_, Job>("SELECT * FROM jobs WHERE id = ?")
+pub async fn get(pool: &DbPool, id: &str) -> AppResult<Job> {
+    crate::sql_as!(Job, "SELECT * FROM jobs WHERE id = ?")
         .bind(id)
         .fetch_optional(pool)
         .await?
         .ok_or_else(|| crate::error::AppError::NotFound("job".into()))
 }
 
-pub async fn claim(pool: &SqlitePool, worker_id: &str) -> AppResult<Option<Job>> {
+pub async fn claim(pool: &DbPool, worker_id: &str) -> AppResult<Option<Job>> {
     let ts = now();
     let lease = chrono::Utc::now() + chrono::Duration::seconds(30);
     let lease_until = lease.to_rfc3339();
-    let result = sqlx::query(
+    let result = crate::sql!(
         r#"UPDATE jobs
            SET status = 'running',
                worker_id = ?,
@@ -113,7 +113,7 @@ pub async fn claim(pool: &SqlitePool, worker_id: &str) -> AppResult<Option<Job>>
         return Ok(None);
     }
 
-    let job = sqlx::query_as::<_, Job>(
+    let job = crate::sql_as!(Job,
         "SELECT * FROM jobs WHERE worker_id = ? AND status = 'running' ORDER BY updated_at DESC LIMIT 1",
     )
     .bind(worker_id)
@@ -123,14 +123,14 @@ pub async fn claim(pool: &SqlitePool, worker_id: &str) -> AppResult<Option<Job>>
 }
 
 pub async fn heartbeat(
-    pool: &SqlitePool,
+    pool: &DbPool,
     job_id: &str,
     progress: i64,
     worker_id: &str,
 ) -> AppResult<()> {
     let ts = now();
     let lease = chrono::Utc::now() + chrono::Duration::seconds(30);
-    sqlx::query(
+    crate::sql!(
         "UPDATE jobs SET progress = ?, lease_until = ?, updated_at = ? WHERE id = ? AND worker_id = ?",
     )
     .bind(progress)
@@ -143,8 +143,8 @@ pub async fn heartbeat(
     Ok(())
 }
 
-pub async fn succeed(pool: &SqlitePool, job_id: &str, result: serde_json::Value) -> AppResult<()> {
-    sqlx::query(
+pub async fn succeed(pool: &DbPool, job_id: &str, result: serde_json::Value) -> AppResult<()> {
+    crate::sql!(
         "UPDATE jobs SET status = 'succeeded', progress = 100, result_json = ?, updated_at = ?, error = NULL WHERE id = ?",
     )
     .bind(result.to_string())
@@ -155,8 +155,8 @@ pub async fn succeed(pool: &SqlitePool, job_id: &str, result: serde_json::Value)
     Ok(())
 }
 
-pub async fn fail(pool: &SqlitePool, job_id: &str, error: &str) -> AppResult<()> {
-    sqlx::query("UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
+pub async fn fail(pool: &DbPool, job_id: &str, error: &str) -> AppResult<()> {
+    crate::sql!("UPDATE jobs SET status = 'failed', error = ?, updated_at = ? WHERE id = ?")
         .bind(error)
         .bind(now())
         .bind(job_id)
@@ -165,11 +165,7 @@ pub async fn fail(pool: &SqlitePool, job_id: &str, error: &str) -> AppResult<()>
     Ok(())
 }
 
-pub async fn wait_for(
-    pool: &SqlitePool,
-    job_id: &str,
-    timeout: std::time::Duration,
-) -> AppResult<Job> {
+pub async fn wait_for(pool: &DbPool, job_id: &str, timeout: std::time::Duration) -> AppResult<Job> {
     let start = std::time::Instant::now();
     loop {
         let job = get(pool, job_id).await?;

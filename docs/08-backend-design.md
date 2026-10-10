@@ -21,6 +21,9 @@ Suggested workspace:
 
 Keep domain entities and application services framework-independent.
 
+## Database access
+`src/db.rs` exposes `DbPool` (`sqlx::AnyPool`). Call sites use `crate::sql!` / `sql_as!` / `sql_scalar!`, which rewrite `?` placeholders to `$n` when `DATABASE_URL` selects PostgreSQL. SQLite remains the default when `DATABASE_URL` is unset.
+
 ## Axum
 REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
 

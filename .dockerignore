@@ -3,6 +3,9 @@
 .idea
 .vscode
 .DS_Store
+.env
+.env.*
+!.env.example
 
 # Cargo build output and incremental state
 target

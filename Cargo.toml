@@ -41,6 +41,9 @@ sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = [
     "runtime-tokio",
     "sqlite",
+    "postgres",
+    "any",
+    "tls-rustls-ring",
     "macros",
     "migrate",
     "chrono",

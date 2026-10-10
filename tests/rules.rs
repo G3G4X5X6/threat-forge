@@ -557,14 +557,14 @@ async fn every_rule_references_a_seeded_library_and_control() {
     let dir = tempfile::tempdir().unwrap();
     let pool = db::open_path(&dir.path().join("rules.db")).await.unwrap();
 
-    let libraries: Vec<String> = sqlx::query_scalar(
+    let libraries: Vec<String> = threat_forge::sql_scalar!(
         "SELECT library_id FROM threat_library_items WHERE organization_id IS NULL",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
     let controls: Vec<String> =
-        sqlx::query_scalar("SELECT control_id FROM controls WHERE organization_id IS NULL")
+        threat_forge::sql_scalar!("SELECT control_id FROM controls WHERE organization_id IS NULL")
             .fetch_all(&pool)
             .await
             .unwrap();

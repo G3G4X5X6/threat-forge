@@ -602,7 +602,7 @@ impl CanonicalModel {
                 .iter()
                 .map(|flow| {
                     let mut canonical = CanonicalFlow::from_flow(flow);
-                    let crosses = flow.crosses_trust_boundary
+                    let crosses = flow.crosses_trust_boundary.as_bool()
                         || flow_crosses_memberships(
                             &flow.source_id,
                             &flow.target_id,

@@ -26,6 +26,7 @@ data/*
 # Env and IDE
 .env
 .env.*
+!.env.example
 .idea/
 .vscode/
 .DS_Store

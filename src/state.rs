@@ -1,8 +1,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::db::DbPool;
 use parking_lot::Mutex;
-use sqlx::SqlitePool;
 use std::collections::HashMap;
 
 use crate::config::AppConfig;
@@ -12,7 +12,7 @@ use crate::storage::LocalStorage;
 
 #[derive(Clone)]
 pub struct AppState {
-    pub pool: SqlitePool,
+    pub pool: DbPool,
     pub config: AppConfig,
     pub jobs: JobHub,
     pub storage: LocalStorage,
@@ -20,7 +20,7 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(pool: SqlitePool, config: AppConfig) -> Self {
+    pub fn new(pool: DbPool, config: AppConfig) -> Self {
         let storage = LocalStorage::new(config.data_dir.join("attachments"));
         Self {
             pool,

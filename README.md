@@ -30,21 +30,31 @@ secret. The account menu has a Two-factor authentication panel; sign-in asks for
 recovery code once a factor is confirmed.
 
 ## Docker
+SQLite (default, single container):
 ```bash
 openssl rand -base64 32   # put this in THREAT_FORGE_ENCRYPTION_KEY
 docker compose up --build # http://127.0.0.1:8080
 ```
 
-The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_FORGE_HOME` on a
-named volume. No external database or middleware is required.
+PostgreSQL production stack (one-shot):
+```bash
+cp .env.example .env
+# set POSTGRES_PASSWORD and THREAT_FORGE_ENCRYPTION_KEY in .env
+docker compose -f docker-compose.prod.yml up -d --build   # http://127.0.0.1:8080
+```
 
-To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
-requires it to migrate, answer `/api/v1/health`, serve the embedded UI, and report a non-root uid.
+The image embeds the frontend bundle and runs as a non-root user. SQLite compose keeps
+`THREAT_FORGE_HOME` on a named volume with no external database. Prod compose adds Postgres and
+selects it via `DATABASE_URL`.
+
+To verify the image rather than trust it, run `scripts/verify-image.sh` (SQLite) or
+`scripts/verify-postgres.sh` (Postgres compose). Both require the image to migrate, answer
+`/api/v1/health`, and serve the embedded UI.
 `python3 scripts/check_docker_context.py` checks offline that `.dockerignore` still keeps everything
 the compile-time `include_str!` and rust-embed reads need.
 
 ## Runtime
-A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent SQLite-backed jobs.
+A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent jobs (SQLite by default, or PostgreSQL when `DATABASE_URL` starts with `postgres://`).
 
 ```bash
 # backend
@@ -77,7 +87,7 @@ cd web && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ## v1 stack
-Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + SSE.
+Rust + Axum + Tokio + SQLx + SQLite (default) / PostgreSQL (optional) + React/TypeScript/Vite + XYFlow + utoipa + SSE.
 
 ## Repository layout
 - `docs/`: the engineering specification, one document per topic.

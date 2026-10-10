@@ -110,7 +110,7 @@ pub struct ThreatModel {
     pub description: Option<String>,
     pub environment: Option<String>,
     pub status: String,
-    pub architecture_locked: bool,
+    pub architecture_locked: crate::db_bool::DbBool,
     pub tags_json: String,
     pub profile: Option<String>,
     #[serde(
@@ -199,7 +199,7 @@ pub struct DataFlow {
     pub authentication_json: String,
     pub encryption_json: String,
     pub data_ids_json: String,
-    pub crosses_trust_boundary: bool,
+    pub crosses_trust_boundary: crate::db_bool::DbBool,
     pub properties_json: String,
     pub created_at: String,
     pub updated_at: String,
@@ -808,7 +808,7 @@ pub struct ControlPack {
     pub version: String,
     pub name: String,
     pub status: String,
-    pub immutable: bool,
+    pub immutable: crate::db_bool::DbBool,
     pub created_at: String,
 }
 
@@ -1001,7 +1001,7 @@ pub struct Role {
     pub organization_id: Option<String>,
     pub name: String,
     pub description: Option<String>,
-    pub is_system: bool,
+    pub is_system: crate::db_bool::DbBool,
     pub created_at: String,
 }
 
@@ -1012,7 +1012,7 @@ pub struct RiskModel {
     pub name: String,
     pub version: String,
     pub definition_json: String,
-    pub is_default: bool,
+    pub is_default: crate::db_bool::DbBool,
     pub created_at: String,
 }
 

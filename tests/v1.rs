@@ -18,7 +18,7 @@ struct TestApp {
     _dir: TempDir,
     router: axum::Router,
     token: String,
-    pool: sqlx::SqlitePool,
+    pool: threat_forge::db::DbPool,
 }
 
 impl TestApp {
@@ -31,6 +31,7 @@ impl TestApp {
                 bind: "127.0.0.1:0".into(),
                 data_dir: dir.path().to_path_buf(),
                 database_url: String::new(),
+                db_max_connections: 8,
                 dev: false,
                 session_ttl_hours: 12,
                 mfa_encryption_key: Some(TEST_MFA_KEY.to_string()),
@@ -3340,7 +3341,7 @@ async fn candidates_inbox_lists_pending_org_rows() {
 
     let ts = threat_forge::ids::now();
     let hash = threat_forge::auth::hash_password("password123").unwrap();
-    sqlx::query(
+    threat_forge::sql!(
         "INSERT INTO organizations (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
     )
     .bind("org-other")
@@ -3351,7 +3352,7 @@ async fn candidates_inbox_lists_pending_org_rows() {
     .execute(&app.pool)
     .await
     .unwrap();
-    sqlx::query(
+    threat_forge::sql!(
         "INSERT INTO users (id, organization_id, email, display_name, password_hash, role_id, status, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, 'role-owner', 'active', ?, ?)",
     )
@@ -4118,12 +4119,12 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
 
     // Seed an aged routine audit event and a critical one.
     let pool = app.pool.clone();
-    let org: String = sqlx::query_scalar("SELECT organization_id FROM users LIMIT 1")
+    let org: String = threat_forge::sql_scalar!("SELECT organization_id FROM users LIMIT 1")
         .fetch_one(&pool)
         .await
         .unwrap();
     let old = "2000-01-01T00:00:00Z";
-    sqlx::query(
+    threat_forge::sql!(
         "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
          VALUES (?, ?, NULL, 'model_comment', 'c1', 'create', NULL, '{}', ?)",
     )
@@ -4133,7 +4134,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .execute(&pool)
     .await
     .unwrap();
-    sqlx::query(
+    threat_forge::sql!(
         "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
          VALUES (?, ?, NULL, 'threat_model', 'm1', 'password_change', NULL, '{}', ?)",
     )
@@ -4144,7 +4145,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .await
     .unwrap();
 
-    sqlx::query(
+    threat_forge::sql!(
         "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
          VALUES (?, ?, NULL, 'risk', 'r1', 'status', NULL, '{}', ?)",
     )
@@ -4155,7 +4156,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .await
     .unwrap();
     for action in ["import", "import_commit", "attack_catalog_import"] {
-        sqlx::query(
+        threat_forge::sql!(
             "INSERT INTO audit_events (id, organization_id, actor_id, resource_type, resource_id, action, ip, metadata_json, created_at)
              VALUES (?, ?, NULL, 'threat_model', 'm1', ?, NULL, '{}', ?)",
         )
@@ -4177,7 +4178,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
         "{purged}"
     );
 
-    let remaining_critical: i64 = sqlx::query_scalar(
+    let remaining_critical: i64 = threat_forge::sql_scalar!(
         "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND action='password_change' AND created_at=?",
     )
     .bind(&org)
@@ -4187,7 +4188,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
     .unwrap();
     assert_eq!(remaining_critical, 1);
     for action in ["status", "import", "import_commit", "attack_catalog_import"] {
-        let kept: i64 = sqlx::query_scalar(
+        let kept: i64 = threat_forge::sql_scalar!(
             "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND action=? AND created_at=?",
         )
         .bind(&org)
@@ -4199,7 +4200,7 @@ async fn retention_policy_purges_routine_but_keeps_critical_audit() {
         assert_eq!(kept, 1, "expected to retain {action}");
     }
 
-    let remaining_routine: i64 = sqlx::query_scalar(
+    let remaining_routine: i64 = threat_forge::sql_scalar!(
         "SELECT COUNT(*) FROM audit_events WHERE organization_id=? AND resource_type='model_comment' AND created_at=?",
     )
     .bind(&org)
@@ -12869,7 +12870,7 @@ async fn mfa_enrolment_issues_a_challenge_and_recovery_codes_are_single_use() {
     );
 
     // The shared secret is encrypted at rest, so it must not appear verbatim in the database.
-    let stored: String = sqlx::query_scalar("SELECT secret_enc FROM user_mfa")
+    let stored: String = threat_forge::sql_scalar!("SELECT secret_enc FROM user_mfa")
         .fetch_one(&app.pool)
         .await
         .unwrap();
@@ -13051,6 +13052,7 @@ async fn mfa_enrolment_fails_closed_without_an_encryption_key() {
                 bind: "127.0.0.1:0".into(),
                 data_dir: std::path::PathBuf::from("."),
                 database_url: String::new(),
+                db_max_connections: 8,
                 dev: false,
                 session_ttl_hours: 12,
                 mfa_encryption_key: None,
@@ -13443,7 +13445,7 @@ async fn record_lifecycle_enforces_reference_guards_then_cascades() {
         .iter()
         .any(|row| row["id"] == risk_id.as_str()));
     let treatments: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM risk_treatments WHERE risk_id=?")
+        threat_forge::sql_scalar!("SELECT COUNT(*) FROM risk_treatments WHERE risk_id=?")
             .bind(&risk_id)
             .fetch_one(&app.pool)
             .await
@@ -13517,7 +13519,7 @@ async fn record_lifecycle_enforces_reference_guards_then_cascades() {
         .await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let verifications: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM verifications WHERE implementation_id=?")
+        threat_forge::sql_scalar!("SELECT COUNT(*) FROM verifications WHERE implementation_id=?")
             .bind(&control_id)
             .fetch_one(&app.pool)
             .await
@@ -13652,17 +13654,18 @@ async fn evidence_delete_clears_file_bytes_but_never_unbacks_a_passed_verificati
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
 
     // The row, the storage metadata, and the bytes on disk all go.
-    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM evidence WHERE id=?")
+    let rows: i64 = threat_forge::sql_scalar!("SELECT COUNT(*) FROM evidence WHERE id=?")
         .bind(&evidence_id)
         .fetch_one(&app.pool)
         .await
         .unwrap();
     assert_eq!(rows, 0);
-    let objects: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_objects WHERE path=?")
-        .bind(&storage_ref)
-        .fetch_one(&app.pool)
-        .await
-        .unwrap();
+    let objects: i64 =
+        threat_forge::sql_scalar!("SELECT COUNT(*) FROM storage_objects WHERE path=?")
+            .bind(&storage_ref)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
     assert_eq!(objects, 0, "the storage row must not be left orphaned");
     assert!(
         !on_disk.exists(),

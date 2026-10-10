@@ -15,9 +15,9 @@ Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and
 
 ## Non-negotiable architecture
 - Backend: Rust, Axum, Tokio, SQLx.
-- Database: SQLite only for v1.
-- Deployment: single Rust binary; frontend assets embedded in the binary.
-- No PostgreSQL, Redis, RabbitMQ, Kafka, Celery, or required external middleware in v1.
+- Database: SQLite is the default (single-binary / local); PostgreSQL is the optional production backend selected by `DATABASE_URL`.
+- Deployment: single Rust binary; frontend assets embedded in the binary. Production compose may bundle Postgres.
+- No Redis, RabbitMQ, Kafka, Celery, or other required external middleware in v1.
 - Default storage: local filesystem; storage abstraction may support S3-compatible backends.
 - Frontend: React + TypeScript + Vite, React Router, TanStack Query, Zustand, Radix UI, XYFlow/React Flow.
 - API: REST `/api/v1` + SSE.
@@ -100,21 +100,31 @@ secret. The account menu has a Two-factor authentication panel; sign-in asks for
 recovery code once a factor is confirmed.
 
 ## Docker
+SQLite (default, single container):
 ```bash
 openssl rand -base64 32   # put this in THREAT_FORGE_ENCRYPTION_KEY
 docker compose up --build # http://127.0.0.1:8080
 ```
 
-The image embeds the frontend bundle, runs as a non-root user, and keeps `THREAT_FORGE_HOME` on a
-named volume. No external database or middleware is required.
+PostgreSQL production stack (one-shot):
+```bash
+cp .env.example .env
+# set POSTGRES_PASSWORD and THREAT_FORGE_ENCRYPTION_KEY in .env
+docker compose -f docker-compose.prod.yml up -d --build   # http://127.0.0.1:8080
+```
 
-To verify the image rather than trust it, run `scripts/verify-image.sh`: it builds the image, then
-requires it to migrate, answer `/api/v1/health`, serve the embedded UI, and report a non-root uid.
+The image embeds the frontend bundle and runs as a non-root user. SQLite compose keeps
+`THREAT_FORGE_HOME` on a named volume with no external database. Prod compose adds Postgres and
+selects it via `DATABASE_URL`.
+
+To verify the image rather than trust it, run `scripts/verify-image.sh` (SQLite) or
+`scripts/verify-postgres.sh` (Postgres compose). Both require the image to migrate, answer
+`/api/v1/health`, and serve the embedded UI.
 `python3 scripts/check_docker_context.py` checks offline that `.dockerignore` still keeps everything
 the compile-time `include_str!` and rust-embed reads need.
 
 ## Runtime
-A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent SQLite-backed jobs.
+A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent jobs (SQLite by default, or PostgreSQL when `DATABASE_URL` starts with `postgres://`).
 
 ```bash
 # backend
@@ -147,7 +157,7 @@ cd web && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ## v1 stack
-Rust + Axum + Tokio + SQLx + SQLite + React/TypeScript/Vite + XYFlow + utoipa + SSE.
+Rust + Axum + Tokio + SQLx + SQLite (default) / PostgreSQL (optional) + React/TypeScript/Vite + XYFlow + utoipa + SSE.
 
 ## Repository layout
 - `docs/`: the engineering specification, one document per topic.
@@ -452,15 +462,31 @@ SQLite WAL, short transactions, bounded worker concurrency and job leases. Avoid
 
 # SOURCE: `docs/06-database-design.md`
 
-# SQLite Database Design
+# Database Design
 
 ## Principles
-- SQLite is the only v1 database.
-- Enable WAL, foreign keys and appropriate busy timeout.
-- Use SQLx migrations.
+- SQLite is the default v1 database (single binary, no external service).
+- PostgreSQL is an optional production backend selected by `DATABASE_URL` (`postgres://` or `postgresql://`).
+- Enable WAL, foreign keys and appropriate busy timeout on SQLite.
+- Use SQLx migrations. SQLite SQL lives in `migrations/`; Postgres SQL is generated into `migrations/postgres/` by `scripts/generate_pg_migrations.py` (same version numbers; never edit the SQLite set for Postgres quirks).
 - Keep business-critical fields relational; use JSON only for extensibility.
 - Use indexes on organization_id, project_id, model_id, status, severity, created_at and foreign keys.
 - Organization-wide search (`GET /search`) uses tenant-scoped `LIKE` queries in v1 for projects, models, threats, scenarios, findings, remediation tasks, risks, controls, pending candidates, assets, data objects, evidence, comments, external references, rule exceptions, and library items. Those model records open the matching tab with that record selected. Assets and data objects both open the Assets tab. Evidence and references open the Evidence tab. Comments open the Activity tab. Rule exceptions open the Review tab. Accepted, rejected, and suppressed candidates are omitted. FTS5 remains the planned acceleration path for large libraries.
+
+## Dual-backend mapping
+| Concern | SQLite | PostgreSQL |
+| --- | --- | --- |
+| Connection | `sqlite://…?mode=rwc` under `THREAT_FORGE_HOME` | `DATABASE_URL=postgres://…` |
+| Migrations | `migrations/*.sql` | `migrations/postgres/*.sql` (generated) |
+| Booleans | `INTEGER` 0/1 | `BOOLEAN` |
+| Integers | `INTEGER` | `BIGINT` |
+| Floats | `REAL` | `DOUBLE PRECISION` |
+| Timestamps | `TEXT` RFC3339 UTC | same |
+| Placeholders | `?` | rewritten to `$1…$n` at runtime |
+| Upserts | `ON CONFLICT …` | same |
+| Backup CLI | `threat-forge backup` / `restore` | use `pg_dump` / `pg_restore` |
+
+Application code talks through `sqlx::Any` (`DbPool`). Flag columns decode via `DbBool` so SQLite integers and Postgres booleans both work. Search queries use `lower(x) LIKE ?` so case folding stays consistent across backends.
 
 ## Important tables
 organizations
@@ -514,8 +540,8 @@ No table stores a generic graph edge: `DataFlow` is a first-class object and oth
 
 `threat_candidates.taxonomy_json` stores Analyze ATT&CK/other mappings for pending candidates. `threat_candidates.assignee` is an optional free-text review owner. `rule_exceptions` stores a model-scoped rule id, reason, and optional expiry that Analyze consults before writing new candidates. `analysis_results.payload_json` stores one row per rule hit for an analysis run, including hits skipped by an active exception (`disposition` `recorded` or `skipped_exception`). `references_table` stores an external title and `http(s)` URL for a record on one model (`model_id`, `related_type`, `related_id`). `threat_model_members` stores a user and role that authorize only that model. `team_members` is a plain `(team_id, user_id)` roster: teams group people for organization and reporting and are deliberately not an authorization scope (see Domain Model), so it carries no role and no query consults it for permissions.
 
-## SQLite-specific
-Use `BEGIN IMMEDIATE` for safe job claiming where needed. Never depend on PostgreSQL-only features. Tenant authorization is enforced by application/repository predicates rather than RLS.
+## Backend-specific notes
+SQLite: use WAL and `busy_timeout`; foreign keys on every connection. Postgres: reserved column name `type` is stored as `"type"`. Tenant authorization is enforced by application/repository predicates rather than RLS.
 
 
 ---
@@ -640,6 +666,9 @@ Suggested workspace:
 - `cli`
 
 Keep domain entities and application services framework-independent.
+
+## Database access
+`src/db.rs` exposes `DbPool` (`sqlx::AnyPool`). Call sites use `crate::sql!` / `sql_as!` / `sql_scalar!`, which rewrite `?` placeholders to `$n` when `DATABASE_URL` selects PostgreSQL. SQLite remains the default when `DATABASE_URL` is unset.
 
 ## Axum
 REST resources under `/api/v1`. SSE endpoints for jobs/analysis/report progress.
@@ -1333,34 +1362,50 @@ The binary embeds the React static build and built-in resources.
 
 ## Data directory
 `THREAT_FORGE_HOME` with:
-config/, data/threat-forge.db, attachments/, reports/, plugins/, cache/, logs/, backups/.
+config/, data/threat-forge.db (SQLite only), attachments/, reports/, plugins/, cache/, logs/, backups/.
+
+When `DATABASE_URL` points at PostgreSQL, the relational store lives in Postgres; `THREAT_FORGE_HOME` still holds attachments, reports, plugins, cache, logs and backups.
 
 ## Configuration precedence
-Defaults → config file → environment variables → CLI arguments.
+Defaults → environment variables → CLI arguments.
 
 ## Environment variables
 - `THREAT_FORGE_HOME` — data directory (default `./.threat-forge-home`).
 - `THREAT_FORGE_BIND` — listen address (default `127.0.0.1:8080`).
+- `DATABASE_URL` — optional. `postgres://` / `postgresql://` selects PostgreSQL; `sqlite:` / omit keeps the default file under `THREAT_FORGE_HOME`.
+- `THREAT_FORGE_DB_MAX_CONNECTIONS` — pool size (default `8`).
 - `THREAT_FORGE_ENCRYPTION_KEY` — base64 of 32 random bytes. Encrypts TOTP shared secrets at rest. When unset, two-factor enrolment is refused (`GET /auth/mfa` reports `available: false`) and the rest of the product is unaffected. Generate with `openssl rand -base64 32`.
 
 Secrets are read from the environment only and are never written to the database or a config file.
 
 ## Default storage
-SQLite + local filesystem. Attachment bytes live under `{THREAT_FORGE_HOME}/attachments/` keyed `{organization_id}/{model_id}/{evidence_id}_{filename}`; the database stores only metadata (`storage_objects`, `evidence.storage_ref`). `StorageBackend` in `src/storage.rs` is the seam a second backend would implement.
+SQLite or PostgreSQL for metadata + local filesystem for attachment bytes. Attachment bytes live under `{THREAT_FORGE_HOME}/attachments/` keyed `{organization_id}/{model_id}/{evidence_id}_{filename}`; the database stores only metadata (`storage_objects`, `evidence.storage_ref`). `StorageBackend` in `src/storage.rs` is the seam a second backend would implement.
 
 ## Upgrade
-Binary and data are separate. Startup runs SQLx pending migrations safely.
+Binary and data are separate. Startup runs SQLx pending migrations safely (SQLite set or Postgres set, matching `DATABASE_URL`).
 
 ## Backup
-Provide CLI backup/restore using SQLite-safe backup and integrity/checksum verification. `threat-forge backup` writes `{out}.sha256` (SHA-256 hex); `restore` verifies the sidecar when present and rejects mismatches. Backups cover the database only; `attachments/` must be copied separately.
+- SQLite: CLI `threat-forge backup` / `restore` with SHA-256 sidecar. Covers the database only; `attachments/` must be copied separately.
+- PostgreSQL: use `pg_dump` / `pg_restore` (compose profile `backup` in `docker-compose.prod.yml`). Copy `attachments/` separately.
 
 ## Docker
-`docker compose up --build` runs the single binary as a non-root user with `THREAT_FORGE_HOME` on a named volume. External database/middleware is not required. The image embeds the React build, so no `web/dist` mount is needed.
+### SQLite (local / minimal)
+`docker compose up --build` runs the single binary as a non-root user with `THREAT_FORGE_HOME` on a named volume. External database/middleware is not required.
+
+### PostgreSQL (one-shot production)
+```bash
+cp .env.example .env
+# set POSTGRES_PASSWORD and THREAT_FORGE_ENCRYPTION_KEY
+docker compose -f docker-compose.prod.yml up -d --build
+```
+Bundles `postgres:17-alpine` (healthcheck, volume, shm) and the app (`DATABASE_URL`, encryption key, healthcheck via `threat-forge health`, `cap_drop: ALL`, `no-new-privileges`). Host port defaults to `127.0.0.1:8080` (`THREAT_FORGE_PORT` overrides). Put TLS termination (Caddy, Traefik, nginx) in front of that bind.
 
 ### Verifying the image
-The image is verified by running the deployed artefact, not by inspecting the Dockerfile. `scripts/verify-image.sh` builds it and then requires that it migrate, answer `GET /api/v1/health`, serve the embedded UI, and report a non-root uid; CI runs the same steps in the `image` job, so a local run and the pipeline agree on what "the image works" means. It needs Docker and network access to pull the base images.
+The image is verified by running the deployed artefact, not by inspecting the Dockerfile. `scripts/verify-image.sh` builds the SQLite path and requires migrate, `GET /api/v1/health`, embedded UI, and a non-root uid. `scripts/verify-postgres.sh` exercises `docker-compose.prod.yml`. CI runs both.
 
 `scripts/check_docker_context.py` covers the failure a developer without Docker cannot reproduce: `cargo build` embeds `rules/`, `templates/`, `examples/`, `data/attack/` and `web/dist` through `include_str!` and rust-embed, so a `.dockerignore` pattern that drops one of those paths breaks only the image build. The check resolves every compile-time input, accounts for the paths the Dockerfile copies in from an earlier stage, and fails listing any input an ignore pattern would exclude. It needs neither Docker nor the network, and CI runs it on every change.
+
+`scripts/generate_pg_migrations.py --check` fails when `migrations/postgres` drifts from `migrations/`.
 
 
 ---
@@ -1370,8 +1415,9 @@ The image is verified by running the deployed artefact, not by inspecting the Do
 # CLI
 
 Commands:
-- `server`
-- `migrate`
+- `server` (`--database-url` / `DATABASE_URL` selects SQLite or PostgreSQL)
+- `migrate` (same database URL flags as `server`)
+- `health` (probe `/api/v1/health`; used by container HEALTHCHECK)
 - `import` (parse/validate a canonical JSON/YAML file, or Markdown/HTML wrapping that payload; does not write a stored model)
 - `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; canonical PDF is deferred)
 - `analyze`
@@ -1382,8 +1428,8 @@ Commands:
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)
 - `plugin`
-- `backup`
-- `restore`
+- `backup` (SQLite only; refuse with guidance when `DATABASE_URL` is Postgres)
+- `restore` (SQLite only; refuse with guidance when `DATABASE_URL` is Postgres)
 
 ## CI mode
 Headless commands read canonical JSON/YAML (or Markdown fenced / HTML `<pre>` wrappers) and return stable exit codes:

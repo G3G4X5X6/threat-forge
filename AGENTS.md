@@ -5,9 +5,9 @@ Build a professional Security Engineering IDE for SDL, Web/API, Cloud-Native and
 
 ## Non-negotiable architecture
 - Backend: Rust, Axum, Tokio, SQLx.
-- Database: SQLite only for v1.
-- Deployment: single Rust binary; frontend assets embedded in the binary.
-- No PostgreSQL, Redis, RabbitMQ, Kafka, Celery, or required external middleware in v1.
+- Database: SQLite is the default (single-binary / local); PostgreSQL is the optional production backend selected by `DATABASE_URL`.
+- Deployment: single Rust binary; frontend assets embedded in the binary. Production compose may bundle Postgres.
+- No Redis, RabbitMQ, Kafka, Celery, or other required external middleware in v1.
 - Default storage: local filesystem; storage abstraction may support S3-compatible backends.
 - Frontend: React + TypeScript + Vite, React Router, TanStack Query, Zustand, Radix UI, XYFlow/React Flow.
 - API: REST `/api/v1` + SSE.

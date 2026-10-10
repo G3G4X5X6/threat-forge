@@ -4,6 +4,7 @@ pub mod auth;
 pub mod canonical;
 pub mod config;
 pub mod db;
+pub mod db_bool;
 pub mod domain;
 pub mod embed;
 pub mod engines;

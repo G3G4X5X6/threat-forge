@@ -1,0 +1,88 @@
+# One-shot production stack: Threat Forge + PostgreSQL.
+#
+#   cp .env.example .env   # set POSTGRES_PASSWORD and THREAT_FORGE_ENCRYPTION_KEY
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   open http://127.0.0.1:8080
+#
+# Optional database dump:
+#   docker compose -f docker-compose.prod.yml --profile backup run --rm backup
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: threatforge
+      POSTGRES_USER: threatforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U threatforge -d threatforge"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    shm_size: 256mb
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  threat-forge:
+    build: .
+    image: threat-forge:prod
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${THREAT_FORGE_PORT:-8080}:8080"
+    environment:
+      THREAT_FORGE_BIND: 0.0.0.0:8080
+      THREAT_FORGE_HOME: /data
+      DATABASE_URL: postgres://threatforge:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/threatforge
+      THREAT_FORGE_ENCRYPTION_KEY: ${THREAT_FORGE_ENCRYPTION_KEY:?set THREAT_FORGE_ENCRYPTION_KEY in .env}
+      THREAT_FORGE_DB_MAX_CONNECTIONS: ${THREAT_FORGE_DB_MAX_CONNECTIONS:-16}
+      RUST_LOG: threat_forge=info,tower_http=info
+    volumes:
+      - threat-forge-data:/data
+    healthcheck:
+      test: ["CMD", "threat-forge", "health", "--bind", "127.0.0.1:8080"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: false
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+  backup:
+    profiles: ["backup"]
+    image: postgres:17-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - threat-forge-backups:/backups
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        ts=$$(date -u +%Y%m%dT%H%M%SZ)
+        pg_dump -h postgres -U threatforge -d threatforge -Fc -f "/backups/threatforge-$$ts.dump"
+        echo "wrote /backups/threatforge-$$ts.dump"
+
+volumes:
+  pgdata:
+  threat-forge-data:
+  threat-forge-backups:

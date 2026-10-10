@@ -9,6 +9,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=web/dist/index.html");
     println!("cargo:rerun-if-changed=migrations");
+    println!("cargo:rerun-if-changed=migrations/postgres");
     println!("cargo:rerun-if-changed=rules");
     println!("cargo:rerun-if-changed=templates");
 }

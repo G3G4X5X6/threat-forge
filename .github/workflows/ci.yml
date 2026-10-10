@@ -25,6 +25,9 @@ jobs:
       - name: Check Docker build context
         run: python3 scripts/check_docker_context.py
 
+      - name: Check Postgres migrations stay in sync
+        run: python3 scripts/generate_pg_migrations.py --check
+
   backend:
     name: Backend (fmt, clippy, test)
     runs-on: ubuntu-latest
@@ -47,6 +50,37 @@ jobs:
       # previously hid the whole tests/v1.rs suite behind one failing tests/mvp.rs test.
       - name: Test
         run: cargo test --locked --no-fail-fast
+
+  backend-postgres:
+    name: Backend against PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: threatforge
+          POSTGRES_PASSWORD: threatforge
+          POSTGRES_DB: threatforge
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U threatforge -d threatforge"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://threatforge:threatforge@localhost:5432/threatforge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Only the postgres integration binary: a shared Atomic backend would race if the
+      # SQLite suite ran in the same process while DATABASE_URL pointed at Postgres.
+      - name: Postgres migration and bool round-trip
+        run: cargo test --locked --test postgres -- --nocapture
 
   frontend:
     name: Frontend (lint, typecheck, test, build)
@@ -150,3 +184,17 @@ jobs:
       - name: Container logs
         if: always()
         run: docker rm --force threat-forge-ci || true
+
+  image-postgres:
+    name: Postgres compose stack builds and runs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Verify Postgres production compose
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+          THREAT_FORGE_ENCRYPTION_KEY: BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=
+        run: bash scripts/verify-postgres.sh
