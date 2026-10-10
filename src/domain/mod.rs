@@ -307,7 +307,7 @@ pub struct TaxonomyItem {
     #[serde(default)]
     pub tactics_json: Option<String>,
     #[serde(default)]
-    pub revoked: i64,
+    pub revoked: crate::db_bool::DbBool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]

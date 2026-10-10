@@ -20,7 +20,8 @@ Defaults → environment variables → CLI arguments.
 ## Environment variables
 - `THREAT_FORGE_HOME` — data directory (default `./.threat-forge-home`).
 - `THREAT_FORGE_BIND` — listen address (default `127.0.0.1:8080`).
-- `DATABASE_URL` — optional. `postgres://` / `postgresql://` selects PostgreSQL; `sqlite:` / omit keeps the default file under `THREAT_FORGE_HOME`.
+- `DATABASE_URL` — optional. `postgres://` / `postgresql://` selects PostgreSQL; `sqlite:` / omit keeps the default file under `THREAT_FORGE_HOME`. Credentials in the URL must be percent-encoded (e.g. `/` → `%2F`).
+- `POSTGRES_HOST` / `POSTGRES_PORT` / `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` — alternative to `DATABASE_URL` for compose and other deployments; the app builds a correctly encoded URL. (`PGHOST` / `PGPORT` / `PGUSER` / `PGPASSWORD` / `PGDATABASE` are also accepted.)
 - `THREAT_FORGE_DB_MAX_CONNECTIONS` — pool size (default `8`).
 - `THREAT_FORGE_ENCRYPTION_KEY` — base64 of 32 random bytes. Encrypts TOTP shared secrets at rest. When unset, two-factor enrolment is refused (`GET /auth/mfa` reports `available: false`) and the rest of the product is unaffected. Generate with `openssl rand -base64 32`.
 

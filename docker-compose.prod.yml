@@ -41,7 +41,13 @@ services:
     environment:
       THREAT_FORGE_BIND: 0.0.0.0:8080
       THREAT_FORGE_HOME: /data
-      DATABASE_URL: postgres://threatforge:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/threatforge
+      # Discrete Postgres vars (not DATABASE_URL): passwords from openssl/base64 often
+      # contain /+:=@ which break URL parsing if interpolated into postgres://...
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_USER: threatforge
+      POSTGRES_DB: threatforge
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       THREAT_FORGE_ENCRYPTION_KEY: ${THREAT_FORGE_ENCRYPTION_KEY:?set THREAT_FORGE_ENCRYPTION_KEY in .env}
       THREAT_FORGE_DB_MAX_CONNECTIONS: ${THREAT_FORGE_DB_MAX_CONNECTIONS:-16}
       RUST_LOG: threat_forge=info,tower_http=info

@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1
-
 # Frontend: produce the Vite bundle that rust-embed compiles into the binary.
 FROM node:22-bookworm-slim AS web
 WORKDIR /app/web

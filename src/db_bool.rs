@@ -23,6 +23,12 @@ impl DbBool {
     }
 }
 
+impl Default for DbBool {
+    fn default() -> Self {
+        Self(false)
+    }
+}
+
 impl From<bool> for DbBool {
     fn from(value: bool) -> Self {
         Self(value)

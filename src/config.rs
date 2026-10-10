@@ -76,23 +76,78 @@ fn resolve_database_url(override_url: Option<String>, sqlite_path: &std::path::P
         .or_else(|| std::env::var("DATABASE_URL").ok())
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-    match raw {
-        Some(url) => {
-            let lower = url.to_ascii_lowercase();
-            if lower.starts_with("postgres://")
-                || lower.starts_with("postgresql://")
-                || lower.starts_with("sqlite:")
-                || lower.starts_with("sqlite://")
-            {
-                url
-            } else {
-                panic!(
-                    "DATABASE_URL must start with postgres://, postgresql://, or sqlite:; got {url}"
-                );
-            }
+    if let Some(url) = raw {
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("postgres://")
+            || lower.starts_with("postgresql://")
+            || lower.starts_with("sqlite:")
+            || lower.starts_with("sqlite://")
+        {
+            return url;
         }
-        None => sqlite_url(sqlite_path),
+        panic!("DATABASE_URL must start with postgres://, postgresql://, or sqlite:; got {url}");
     }
+    if let Some(url) = postgres_url_from_parts() {
+        return url;
+    }
+    sqlite_url(sqlite_path)
+}
+
+/// Assemble `postgres://` from discrete env vars so passwords with `/+:=@` do not break URL parsing.
+/// Prefers `POSTGRES_*`, falls back to `PG*` where present. Requires at least a password (compose)
+/// or an explicit host; defaults host=`localhost`, port=`5432`, user/db=`threatforge`.
+fn postgres_url_from_parts() -> Option<String> {
+    let password = std::env::var("POSTGRES_PASSWORD")
+        .ok()
+        .or_else(|| std::env::var("PGPASSWORD").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())?;
+    let host = std::env::var("POSTGRES_HOST")
+        .ok()
+        .or_else(|| std::env::var("PGHOST").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "localhost".into());
+    let port = std::env::var("POSTGRES_PORT")
+        .ok()
+        .or_else(|| std::env::var("PGPORT").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "5432".into());
+    let user = std::env::var("POSTGRES_USER")
+        .ok()
+        .or_else(|| std::env::var("PGUSER").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "threatforge".into());
+    let database = std::env::var("POSTGRES_DB")
+        .ok()
+        .or_else(|| std::env::var("PGDATABASE").ok())
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "threatforge".into());
+    Some(format!(
+        "postgres://{}:{}@{}:{}/{}",
+        percent_encode_userinfo(&user),
+        percent_encode_userinfo(&password),
+        host,
+        port,
+        database
+    ))
+}
+
+/// Percent-encode credentials for the URL userinfo component (RFC 3986).
+pub fn percent_encode_userinfo(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 /// Build a `sqlite:` URL that survives `url::Url` parsing (required by sqlx `Any`) on Windows.
@@ -112,4 +167,18 @@ fn dirs_fallback() -> PathBuf {
     std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".threat-forge-home")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_encode_protects_base64_passwords() {
+        let encoded = percent_encode_userinfo("ab+c/d=e@f:g");
+        assert_eq!(encoded, "ab%2Bc%2Fd%3De%40f%3Ag");
+        let url = format!("postgres://u:{encoded}@postgres:5432/db");
+        assert!(url.contains("@postgres:5432/db"));
+        assert!(!url.contains("d=e@f"));
+    }
 }

@@ -1301,7 +1301,7 @@ pub async fn replace_global_attack_taxonomy(
         .bind(&item.parent_key)
         .bind(&item.short_name)
         .bind(&tactics_json)
-        .bind(if item.revoked { 1_i64 } else { 0 })
+        .bind(item.revoked)
         .execute(&mut *tx)
         .await?;
     }
@@ -1393,7 +1393,7 @@ struct AttackTaxonomyRow {
     parent_key: Option<String>,
     short_name: Option<String>,
     tactics_json: Option<String>,
-    revoked: i64,
+    revoked: crate::db_bool::DbBool,
 }
 
 async fn load_attack_catalog_from_db(
@@ -1425,7 +1425,7 @@ async fn load_attack_catalog_from_db(
             parent_key: row.parent_key,
             tactics: serde_json::from_str(row.tactics_json.as_deref().unwrap_or("[]"))
                 .unwrap_or_default(),
-            revoked: row.revoked != 0,
+            revoked: row.revoked.as_bool(),
         })
         .collect();
     Ok((
@@ -3283,7 +3283,7 @@ pub async fn create_role(pool: &DbPool, ctx: &TenantCtx, req: CreateRole) -> App
     let ts = now();
     crate::sql!(
         "INSERT INTO roles (id, organization_id, name, description, is_system, created_at)
-         VALUES (?, ?, ?, ?, 0, ?)",
+         VALUES (?, ?, ?, ?, FALSE, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -3436,7 +3436,7 @@ pub async fn set_default_risk_model(
         let ts = now();
         crate::sql!(
             "INSERT INTO risk_models (id, organization_id, name, version, definition_json, is_default, created_at)
-             VALUES (?, ?, ?, ?, ?, 0, ?)",
+             VALUES (?, ?, ?, ?, ?, FALSE, ?)",
         )
         .bind(&id)
         .bind(&ctx.organization_id)

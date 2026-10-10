@@ -1949,7 +1949,7 @@ pub async fn create_model(
     let profile = modeling_profile(req.profile)?;
     crate::sql!(
         "INSERT INTO threat_models (id, organization_id, project_id, name, description, environment, status, architecture_locked, tags_json, profile, created_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'draft', 0, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, 'draft', FALSE, ?, ?, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&ctx.organization_id)
@@ -2130,7 +2130,7 @@ pub async fn set_lock(
 ) -> AppResult<ThreatModel> {
     let _ = get_model_for(pool, ctx, id, Permission::ModelLock).await?;
     crate::sql!("UPDATE threat_models SET architecture_locked=?, updated_at=? WHERE id=? AND organization_id=?")
-        .bind(if locked { 1 } else { 0 })
+        .bind(locked)
         .bind(now())
         .bind(id)
         .bind(&ctx.organization_id)
@@ -2390,7 +2390,7 @@ pub async fn put_architecture(
         .bind(flow.authentication.to_string())
         .bind(flow.encryption.to_string())
         .bind(serde_json::to_string(&flow.data_ids)?)
-        .bind(if crosses { 1 } else { 0 })
+        .bind(crosses)
         .bind(properties.to_string())
         .bind(&ts)
         .bind(&ts)

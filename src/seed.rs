@@ -79,13 +79,13 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
     // organization points itself at another by storing its own model and setting it as the org
     // default, which is what overrides these rows.
     for (id, name, method, is_default) in [
-        ("risk-dread", "Default DREAD", RiskMethod::Dread, 1),
-        ("risk-cvss31", "CVSS v3.1 base", RiskMethod::Cvss31, 0),
+        ("risk-dread", "Default DREAD", RiskMethod::Dread, true),
+        ("risk-cvss31", "CVSS v3.1 base", RiskMethod::Cvss31, false),
         (
             "risk-matrix",
             "Likelihood x Impact 5x5",
             RiskMethod::Matrix,
-            0,
+            false,
         ),
     ] {
         let definition = serde_json::to_string(&RiskModelDef::for_method(method))?;
@@ -104,7 +104,7 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
 
     crate::sql!(
         "INSERT INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
-         VALUES ('pack-core', NULL, 'core', 'Core + STRIDE + API', '1.0.0', 'published', 1, ?) ON CONFLICT DO NOTHING",
+         VALUES ('pack-core', NULL, 'core', 'Core + STRIDE + API', '1.0.0', 'published', TRUE, ?) ON CONFLICT DO NOTHING",
     )
     .bind(&ts)
     .execute(pool)
@@ -118,7 +118,7 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
     ] {
         crate::sql!(
             "INSERT INTO rule_packs (id, organization_id, pack_id, name, version, status, immutable, created_at)
-             VALUES (?, NULL, ?, ?, '1.0.0', 'published', 1, ?) ON CONFLICT DO NOTHING",
+             VALUES (?, NULL, ?, ?, '1.0.0', 'published', TRUE, ?) ON CONFLICT DO NOTHING",
         )
         .bind(id)
         .bind(pack_id)
@@ -782,7 +782,7 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
 
     crate::sql!(
         "INSERT INTO control_packs (id, organization_id, pack_id, version, name, status, immutable, created_at)
-         VALUES ('cpack-core', NULL, 'core', '1.0.0', 'Core control pack', 'published', 1, ?) ON CONFLICT DO NOTHING",
+         VALUES ('cpack-core', NULL, 'core', '1.0.0', 'Core control pack', 'published', TRUE, ?) ON CONFLICT DO NOTHING",
     )
     .bind(&ts)
     .execute(pool)
