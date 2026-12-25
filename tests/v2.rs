@@ -1,0 +1,317 @@
+//! Threat Forge 2.0.0 feature smoke tests.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use serde_json::{json, Value};
+use threat_forge::api;
+use threat_forge::config::AppConfig;
+use threat_forge::db;
+use threat_forge::state::AppState;
+use tower::ServiceExt;
+
+async fn boot() -> (axum::Router, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = db::open_path(&dir.path().join("v2.db")).await.unwrap();
+    let state = AppState::new(
+        pool,
+        AppConfig {
+            bind: "127.0.0.1:0".into(),
+            data_dir: dir.path().to_path_buf(),
+            database_url: String::new(),
+            db_max_connections: 8,
+            dev: true,
+            session_ttl_hours: 12,
+            mfa_encryption_key: None,
+        },
+    );
+    (api::router(state), dir)
+}
+
+async fn json_body(response: axum::response::Response) -> Value {
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+async fn setup_and_login(app: &axum::Router) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/setup")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "organization_name": "V2 Org",
+                "email": "owner@example.com",
+                "password": "password-password-1",
+                "display_name": "Owner"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{:?}", res.status());
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({
+                "email": "owner@example.com",
+                "password": "password-password-1"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    body["token"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn health_reports_version_2() {
+    let (app, _dir) = boot().await;
+    let res = app
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["status"], "ok");
+    assert_eq!(body["version"], "2.0.0");
+}
+
+#[tokio::test]
+async fn attack_paths_and_agent_and_presence() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+
+    // project + model
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": "P"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "create project {}",
+        res.status()
+    );
+    let project_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/projects/{project_id}/threat-models"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"name": "M"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "create model {}",
+        res.status()
+    );
+    let model_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    // Import example architecture via put architecture-ish: use import draft from example yaml
+    let yaml = include_str!("../examples/example-threat-model.yaml");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/import"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"content": yaml}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "import draft");
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/threat-models/{model_id}/import-draft/commit"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "commit draft");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/attack-paths"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "paths");
+    let paths = json_body(res).await;
+    assert!(!paths["paths"].as_array().unwrap().is_empty());
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/agent/sessions"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"title": "t"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let session_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/threat-models/{model_id}/agent/sessions/{session_id}/messages"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"content": "validate and show attack paths"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let messages = json_body(res).await;
+    assert_eq!(messages.as_array().unwrap().len(), 2);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/collab/presence"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"action": "view", "selection": "api"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/collab/presence"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!json_body(res).await.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn openapi_code_assist_import_draft_format() {
+    let parsed = threat_forge::engines::import::parse_import(
+        r#"{"openapi":"3.0.3","info":{"title":"X","version":"1"},"paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#,
+    )
+    .unwrap();
+    assert_eq!(parsed.1, "openapi");
+    assert!(parsed.0.elements.iter().any(|e| e.id == "api"));
+}
+
+#[test]
+fn webhook_header_redaction_strips_secrets_before_storage() {
+    use threat_forge::application::v2::redact_webhook_headers;
+    let raw = json!({
+        "Authorization": "Bearer leak-me",
+        "Cookie": "tf_session=abc",
+        "Set-Cookie": "x=1",
+        "X-Api-Key": "key-123",
+        "X-Request-Id": "keep-me",
+        "Content-Type": "application/json"
+    });
+    let safe = redact_webhook_headers(&raw);
+    assert_eq!(safe["Authorization"], "[redacted]");
+    assert_eq!(safe["Cookie"], "[redacted]");
+    assert_eq!(safe["Set-Cookie"], "[redacted]");
+    assert_eq!(safe["X-Api-Key"], "[redacted]");
+    assert_eq!(safe["X-Request-Id"], "keep-me");
+    assert_eq!(safe["Content-Type"], "application/json");
+    let encoded = safe.to_string();
+    assert!(!encoded.contains("leak-me"));
+    assert!(!encoded.contains("key-123"));
+}
+
+#[tokio::test]
+async fn webhook_intake_accepts_redacted_storage_path() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/integrations/webhooks/jira")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "headers": {
+                            "Authorization": "Bearer leak-me",
+                            "X-Request-Id": "keep-me"
+                        },
+                        "payload": { "ok": true }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let body = json_body(res).await;
+    assert_eq!(body["status"], "received");
+    assert!(body["id"].as_str().unwrap().len() > 8);
+}
