@@ -21,6 +21,11 @@ export const FINDING_SECTIONS = [
     blurb: "Implementations that are not yet verified or marked not applicable.",
   },
   {
+    id: "risks",
+    label: "Risks",
+    blurb: "Open risks that still need a treatment decision on the model.",
+  },
+  {
     id: "findings",
     label: "Findings",
     blurb: "Accepted threats and imported SARIF results, newest first.",

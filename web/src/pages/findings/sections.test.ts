@@ -6,6 +6,7 @@ describe("findings center sections", () => {
     expect(FINDING_SECTIONS.map((section) => section.id)).toEqual([
       "candidates",
       "controls",
+      "risks",
       "findings",
       "remediation",
     ]);
