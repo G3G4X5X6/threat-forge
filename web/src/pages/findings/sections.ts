@@ -23,7 +23,7 @@ export const FINDING_SECTIONS = [
   {
     id: "risks",
     label: "Risks",
-    blurb: "Open risks that still need a treatment decision on the model.",
+    blurb: "Risks still awaiting closure (including treatment planned), newest first.",
   },
   {
     id: "findings",
