@@ -72,7 +72,7 @@ export function inboxWorkHint(
     return {
       kind: "risks",
       href: "/findings/risks",
-      text: `${d.open_risks} open risks remain untreated.`,
+      text: `${d.open_risks} risks still need closure.`,
     };
   }
   if (d.open_remediation > 0) {

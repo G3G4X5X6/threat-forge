@@ -52,7 +52,7 @@ describe("inboxWorkHint", () => {
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 4, open_remediation: 1 })).toEqual({
       kind: "risks",
       href: "/findings/risks",
-      text: "4 open risks remain untreated.",
+      text: "4 risks still need closure.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 5 })).toEqual({
       kind: "remediation",
