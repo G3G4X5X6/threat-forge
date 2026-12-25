@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { candidateReviewHref, controlWorkspaceHref, findingWorkspaceHref, inboxWorkHint, remediationWorkspaceHref, selectedQueryValue } from "./inbox";
+import { candidateReviewHref, controlWorkspaceHref, findingWorkspaceHref, inboxWorkHint, remediationWorkspaceHref, riskWorkspaceHref, selectedQueryValue } from "./inbox";
 
 describe("candidateReviewHref", () => {
   it("deep-links to the model Review tab with the candidate selected", () => {
@@ -14,6 +14,9 @@ describe("candidateReviewHref", () => {
     );
     expect(findingWorkspaceHref("model-1", "find-9")).toBe(
       "/models/model-1?tab=findings&selected=find-9",
+    );
+    expect(riskWorkspaceHref("model-1", "risk-9")).toBe(
+      "/models/model-1?tab=risks&selected=risk-9",
     );
   });
 });
@@ -30,7 +33,7 @@ describe("selectedQueryValue", () => {
 });
 
 describe("inboxWorkHint", () => {
-  it("links candidate, finding, and remediation counts; leaves risks as text", () => {
+  it("links candidate, finding, control, risk, and remediation counts", () => {
     expect(inboxWorkHint({ open_candidates: 2, open_findings: 1, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "candidates",
       href: "/findings/candidates",
@@ -48,6 +51,7 @@ describe("inboxWorkHint", () => {
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 4, open_remediation: 1 })).toEqual({
       kind: "risks",
+      href: "/findings/risks",
       text: "4 open risks remain untreated.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 5 })).toEqual({

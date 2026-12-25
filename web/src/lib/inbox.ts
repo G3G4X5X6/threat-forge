@@ -18,6 +18,11 @@ export function findingWorkspaceHref(modelId: string, findingId: string): string
   return `/models/${modelId}?${params.toString()}`;
 }
 
+export function riskWorkspaceHref(modelId: string, riskId: string): string {
+  const params = new URLSearchParams({ tab: "risks", selected: riskId });
+  return `/models/${modelId}?${params.toString()}`;
+}
+
 export function selectedQueryValue(raw: string | null | undefined): string | null {
   const value = (raw ?? "").trim();
   return value.length === 0 ? null : value;
@@ -66,6 +71,7 @@ export function inboxWorkHint(
   if (d.open_risks > 0) {
     return {
       kind: "risks",
+      href: "/findings/risks",
       text: `${d.open_risks} open risks remain untreated.`,
     };
   }
