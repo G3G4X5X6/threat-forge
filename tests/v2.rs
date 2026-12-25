@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.1");
+    assert_eq!(body["version"], "2.0.2");
 }
 
 #[tokio::test]
@@ -530,7 +530,190 @@ async fn security_engineer_lifecycle_connects_end_to_end() {
         )
         .await
         .unwrap();
+
     assert_eq!(res.status(), StatusCode::OK, "treat risk");
+
+    // Mitigate leaves the risk in the Findings Center queue until controls are verified.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/risks")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "risks inbox after treat");
+    let inbox_after_treat = json_body(res).await;
+    assert!(
+        inbox_after_treat
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == risk_id && row["status"] == "treatment_planned"),
+        "treatment_planned risk must stay in inbox: {inbox_after_treat}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/controls"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "list controls");
+    let controls = json_body(res).await;
+    let control = controls
+        .as_array()
+        .and_then(|rows| rows.first())
+        .expect("accept materializes a control");
+    let control_id = control["id"].as_str().expect("control id").to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/evidence"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({
+                        "kind": "note",
+                        "title": "Auth middleware deployed",
+                        "body": "Verified JWT required on /api",
+                        "related_type": "control",
+                        "related_id": control_id,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "evidence for control {}",
+        res.status()
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/controls/{control_id}/verify"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"result": "pass", "notes": "Verified in staging"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "verify control");
+    let verified = json_body(res).await;
+    assert_eq!(verified["status"], "verified", "{verified}");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/risks"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let risks_after = json_body(res).await;
+    let risk_after = risks_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == risk_id || row["risk"]["id"] == risk_id)
+        .expect("risk still listed");
+    let status = risk_after
+        .get("status")
+        .or_else(|| risk_after.pointer("/risk/status"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    assert_eq!(
+        status, "mitigated",
+        "verified mitigate controls must close the risk: {risk_after}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/risks")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let inbox_after_verify = json_body(res).await;
+    assert!(
+        inbox_after_verify
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != risk_id),
+        "mitigated risk must leave inbox: {inbox_after_verify}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/findings"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let findings = json_body(res).await;
+    assert!(
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["source"] == "accepted_candidate")
+            .all(|row| row["status"] == "resolved"),
+        "accepted-candidate findings resolve with mitigated risk: {findings}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/release-gate"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "release-gate");
+    let gate = json_body(res).await;
+    assert!(
+        gate["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|b| b["subject_id"] != risk_id),
+        "mitigated risk must not block release: {gate}"
+    );
 
     // Attack paths are reachable and feed the technical report.
     let res = app
