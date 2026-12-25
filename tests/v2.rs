@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.2");
+    assert_eq!(body["version"], "2.0.3");
 }
 
 #[tokio::test]
@@ -759,4 +759,766 @@ async fn security_engineer_lifecycle_connects_end_to_end() {
         body.contains("Risks") || body.contains("risk"),
         "report risks: {body}"
     );
+}
+
+async fn call(
+    app: &axum::Router,
+    token: &str,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("authorization", format!("Bearer {token}"));
+    let body = match body {
+        Some(value) => {
+            builder = builder.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
+        None => Body::empty(),
+    };
+    let res = app
+        .clone()
+        .oneshot(builder.body(body).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    (status, value)
+}
+
+/// Project → model → REST API template → validate → analyze → accept the first candidate.
+/// Returns (model_id, risk_id, threat_id, linked control ids).
+async fn model_with_accepted_risk(
+    app: &axum::Router,
+    token: &str,
+    project_id: &str,
+    name: &str,
+) -> (String, String, String, Vec<String>) {
+    let (status, model) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": name, "profile": "web-api", "environment": "production"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "model {status} {model}"
+    );
+    let model_id = model["id"].as_str().unwrap().to_string();
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/apply-template"),
+        Some(json!({"template_id": "tmpl-rest-api"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "apply-template {body}");
+    let (status, _) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/validate"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "validate");
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "analyze {body}");
+    let (_, candidates) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/candidates"),
+        None,
+    )
+    .await;
+    let candidate_id = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["status"] == "candidate")
+        .expect("pending candidate")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/candidates/{candidate_id}/accept"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "accept {body}");
+    let (_, risks) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        None,
+    )
+    .await;
+    let risk = &risks.as_array().unwrap()[0];
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+    let threat_id = risk["threat_id"].as_str().unwrap().to_string();
+    let controls = linked_control_ids(app, token, &model_id, &threat_id).await;
+    assert!(!controls.is_empty(), "accept materializes a linked control");
+    (model_id, risk_id, threat_id, controls)
+}
+
+async fn linked_control_ids(
+    app: &axum::Router,
+    token: &str,
+    model_id: &str,
+    threat_id: &str,
+) -> Vec<String> {
+    let (_, controls) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        None,
+    )
+    .await;
+    controls
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["threat_id"] == threat_id)
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+async fn risk_state(app: &axum::Router, token: &str, model_id: &str, risk_id: &str) -> String {
+    let (_, risks) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        None,
+    )
+    .await;
+    risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == risk_id)
+        .expect("risk listed")["status"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn risk_in_inbox(app: &axum::Router, token: &str, risk_id: &str) -> bool {
+    let (_, inbox) = call(app, token, "GET", "/api/v1/risks", None).await;
+    inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["id"] == risk_id)
+}
+
+async fn gate_blocks_risk(app: &axum::Router, token: &str, model_id: &str, risk_id: &str) -> bool {
+    let (status, gate) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "release-gate {gate}");
+    gate["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["subject_id"] == risk_id)
+}
+
+async fn accepted_findings_resolved(app: &axum::Router, token: &str, model_id: &str) -> bool {
+    let (_, findings) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/findings"),
+        None,
+    )
+    .await;
+    findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["source"] == "accepted_candidate")
+        .all(|row| row["status"] == "resolved")
+}
+
+async fn verify_pass(app: &axum::Router, token: &str, model_id: &str, control_id: &str) {
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/evidence"),
+        Some(json!({
+            "kind": "note",
+            "title": "Evidence",
+            "body": "Checked in staging",
+            "related_type": "control",
+            "related_id": control_id,
+        })),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "evidence {status} {body}"
+    );
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/controls/{control_id}/verify"),
+        Some(json!({"result": "pass", "notes": "Verified in staging"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "verify {body}");
+    assert_eq!(body["status"], "verified", "{body}");
+}
+
+async fn treat(app: &axum::Router, token: &str, risk_id: &str, strategy: &str) -> String {
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/risks/{risk_id}/treat"),
+        Some(json!({"strategy": strategy, "notes": "regression"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "treat {body}");
+    body["status"].as_str().unwrap().to_string()
+}
+
+async fn new_project(app: &axum::Router, token: &str) -> String {
+    let (_, project) = call(
+        app,
+        token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "Regression", "description": "2.0.3"})),
+    )
+    .await;
+    project["id"].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn mitigate_closes_risk_when_controls_were_verified_first() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "verify then mitigate").await;
+
+    for control in &controls {
+        verify_pass(&app, &token, &model_id, control).await;
+    }
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "open",
+        "verification before any treatment leaves the risk open"
+    );
+
+    let status = treat(&app, &token, &risk_id, "mitigate").await;
+    assert_eq!(
+        status, "mitigated",
+        "mitigate after every linked control passed must close the risk"
+    );
+    assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+    assert!(accepted_findings_resolved(&app, &token, &model_id).await);
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+}
+
+#[tokio::test]
+async fn not_applicable_controls_settle_mitigate_risks() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+
+    // Mitigate first, then mark the only control not applicable.
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "mitigate then n/a").await;
+    assert_eq!(
+        treat(&app, &token, &risk_id, "mitigate").await,
+        "treatment_planned"
+    );
+    for control in &controls {
+        let (status, body) = call(
+            &app,
+            &token,
+            "PATCH",
+            &format!("/api/v1/controls/{control}"),
+            Some(json!({"status": "not_applicable"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "patch {body}");
+    }
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated"
+    );
+    assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+    assert!(accepted_findings_resolved(&app, &token, &model_id).await);
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+
+    // Not applicable first, then mitigate.
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "n/a then mitigate").await;
+    for control in &controls {
+        let (status, _) = call(
+            &app,
+            &token,
+            "PATCH",
+            &format!("/api/v1/controls/{control}"),
+            Some(json!({"status": "not_applicable"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    assert_eq!(treat(&app, &token, &risk_id, "mitigate").await, "mitigated");
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+
+    // One control verified, a second one not applicable.
+    let (model_id, risk_id, threat_id, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "mixed").await;
+    let (_, model_controls) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        None,
+    )
+    .await;
+    let control = model_controls
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == controls[0].as_str())
+        .unwrap()
+        .clone();
+    let (status, second) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        Some(json!({"control_id": control["control_id"], "threat_id": threat_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "second control {second}");
+    let second_id = second["id"].as_str().unwrap().to_string();
+    treat(&app, &token, &risk_id, "mitigate").await;
+    verify_pass(&app, &token, &model_id, &controls[0]).await;
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned",
+        "an unsettled second control keeps the risk planned"
+    );
+    let (status, _) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/controls/{second_id}"),
+        Some(json!({"status": "not_applicable"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated"
+    );
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+
+    // A failed verification is not settled.
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "failed").await;
+    treat(&app, &token, &risk_id, "mitigate").await;
+    for control in &controls {
+        let (status, body) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/controls/{control}/verify"),
+            Some(json!({"result": "fail", "notes": "Not in place"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "fail {body}");
+    }
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned"
+    );
+    assert!(gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+}
+
+#[tokio::test]
+async fn deleting_or_linking_controls_reevaluates_mitigate_risks() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+
+    // Delete the unsettled control; the remaining verified control settles the risk.
+    let (model_id, risk_id, threat_id, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "delete unsettled").await;
+    let (_, model_controls) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        None,
+    )
+    .await;
+    let control = model_controls
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == controls[0].as_str())
+        .unwrap()
+        .clone();
+    let (_, second) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        Some(json!({"control_id": control["control_id"], "threat_id": threat_id})),
+    )
+    .await;
+    let second_id = second["id"].as_str().unwrap().to_string();
+    treat(&app, &token, &risk_id, "mitigate").await;
+    verify_pass(&app, &token, &model_id, &controls[0]).await;
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned"
+    );
+    let (status, _) = call(
+        &app,
+        &token,
+        "DELETE",
+        &format!("/api/v1/controls/{second_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated"
+    );
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+
+    // Deleting the only control leaves an unbacked mitigation open.
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "delete only").await;
+    treat(&app, &token, &risk_id, "mitigate").await;
+    for control in &controls {
+        call(
+            &app,
+            &token,
+            "DELETE",
+            &format!("/api/v1/controls/{control}"),
+            None,
+        )
+        .await;
+    }
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned"
+    );
+
+    // A control verified before it is linked settles the risk once linked.
+    let (model_id, risk_id, threat_id, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "link verified").await;
+    treat(&app, &token, &risk_id, "mitigate").await;
+    let (_, model_controls) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        None,
+    )
+    .await;
+    let control = model_controls
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == controls[0].as_str())
+        .unwrap()
+        .clone();
+    for control in &controls {
+        call(
+            &app,
+            &token,
+            "DELETE",
+            &format!("/api/v1/controls/{control}"),
+            None,
+        )
+        .await;
+    }
+    let (status, unlinked) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        Some(json!({"control_id": control["control_id"]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{unlinked}");
+    let unlinked_id = unlinked["id"].as_str().unwrap().to_string();
+    verify_pass(&app, &token, &model_id, &unlinked_id).await;
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned"
+    );
+    let (status, body) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/controls/{unlinked_id}/threats"),
+        Some(json!({"threat_id": threat_id})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "link {body}");
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated"
+    );
+    assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+}
+
+#[tokio::test]
+async fn avoid_and_transfer_stay_planned_until_closed_manually() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    for strategy in ["avoid", "transfer"] {
+        let (model_id, risk_id, _threat, controls) =
+            model_with_accepted_risk(&app, &token, &project_id, strategy).await;
+        for control in &controls {
+            verify_pass(&app, &token, &model_id, control).await;
+        }
+        assert_eq!(
+            treat(&app, &token, &risk_id, strategy).await,
+            "treatment_planned",
+            "{strategy} is a decision closed by a person, not by control verification"
+        );
+        assert!(risk_in_inbox(&app, &token, &risk_id).await);
+        let (status, body) = call(
+            &app,
+            &token,
+            "PATCH",
+            &format!("/api/v1/risks/{risk_id}/status"),
+            Some(json!({"status": "mitigated", "notes": "done"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+        assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+    }
+}
+
+fn architecture_ids(architecture: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    for key in ["elements", "flows", "boundaries"] {
+        for row in architecture[key].as_array().into_iter().flatten() {
+            ids.push(row["id"].as_str().unwrap().to_string());
+        }
+    }
+    ids.sort();
+    ids
+}
+
+#[tokio::test]
+async fn template_and_export_import_work_on_a_second_model() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+
+    let mut models = Vec::new();
+    for name in ["first", "second"] {
+        let (_, model) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": name})),
+        )
+        .await;
+        models.push(model["id"].as_str().unwrap().to_string());
+    }
+    let mut applied = Vec::new();
+    for model_id in &models {
+        let (status, body) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/apply-template"),
+            Some(json!({"template_id": "tmpl-rest-api"})),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "apply-template on {model_id}: {body}"
+        );
+        applied.push(architecture_ids(&body));
+    }
+    assert!(applied[0].contains(&"api".to_string()), "{:?}", applied[0]);
+    assert_eq!(applied[0].len(), applied[1].len());
+    assert!(
+        applied[1].iter().all(|id| !applied[0].contains(id)),
+        "second model gets its own architecture ids: {applied:?}"
+    );
+    let (_, flows) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{}/architecture", models[1]),
+        None,
+    )
+    .await;
+    let element_ids: Vec<String> = flows["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().to_string())
+        .collect();
+    for flow in flows["flows"].as_array().unwrap() {
+        assert!(element_ids.contains(&flow["source_id"].as_str().unwrap().to_string()));
+        assert!(element_ids.contains(&flow["target_id"].as_str().unwrap().to_string()));
+    }
+
+    // Re-applying on the second model keeps its ids.
+    let (status, again) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{}/apply-template", models[1]),
+        Some(json!({"template_id": "tmpl-rest-api"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(architecture_ids(&again), applied[1]);
+
+    // Analyze the first model, then import its export into a third model.
+    let (status, _) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{}/analyze?wait=true", models[0]),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/threat-models/{}/export?format=yaml",
+                    models[0]
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let export = String::from_utf8(
+        axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap();
+    let (_, third) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "third"})),
+    )
+    .await;
+    let third_id = third["id"].as_str().unwrap().to_string();
+    let mut imported = Vec::new();
+    for _ in 0..2 {
+        let (status, draft) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/threat-models/{third_id}/import"),
+            Some(json!({"content": export})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "draft {draft}");
+        let (status, body) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/threat-models/{third_id}/import-draft/commit"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "commit export into another model: {body}"
+        );
+        imported.push(architecture_ids(&body));
+    }
+    assert_eq!(imported[0], imported[1], "re-import keeps the remapped ids");
+    let (_, architecture) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{third_id}/architecture"),
+        None,
+    )
+    .await;
+    let ids = architecture_ids(&architecture);
+    let (_, candidates) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{third_id}/candidates"),
+        None,
+    )
+    .await;
+    let mut refs = 0;
+    for candidate in candidates.as_array().unwrap() {
+        let affected: Vec<String> = serde_json::from_str(
+            candidate["affected_element_ids_json"]
+                .as_str()
+                .unwrap_or("[]"),
+        )
+        .unwrap();
+        for id in affected {
+            refs += 1;
+            assert!(
+                ids.contains(&id),
+                "imported candidate points at missing element {id}: {ids:?}"
+            );
+        }
+    }
+    assert!(refs > 0, "exported candidates carry affected elements");
 }

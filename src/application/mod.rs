@@ -2199,6 +2199,256 @@ pub async fn get_architecture(
     })
 }
 
+/// Architecture ids are global primary keys, while canonical files and templates use readable
+/// ids such as `api` or `flow-1`. Applying the same template, or importing one model's export,
+/// into a second model therefore collided with the first model's rows and failed with a 500.
+/// Ids already owned by another model are replaced with fresh ids here; ids that are free, or
+/// that belonged to this model before the rewrite, are kept so a re-import stays stable.
+#[derive(Debug, Default)]
+struct ArchitectureIdRemap {
+    elements: std::collections::HashMap<String, String>,
+    flows: std::collections::HashMap<String, String>,
+    boundaries: std::collections::HashMap<String, String>,
+}
+
+impl ArchitectureIdRemap {
+    fn is_empty(&self) -> bool {
+        self.elements.is_empty() && self.flows.is_empty() && self.boundaries.is_empty()
+    }
+
+    /// Map an id that a threat, candidate, requirement, or link uses to point at an element,
+    /// flow, or boundary.
+    fn map_reference(&self, id: &str) -> String {
+        self.elements
+            .get(id)
+            .or_else(|| self.flows.get(id))
+            .or_else(|| self.boundaries.get(id))
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    }
+
+    fn map_references(&self, ids: &mut [String]) {
+        for id in ids {
+            *id = self.map_reference(id);
+        }
+    }
+}
+
+async fn architecture_id_owned_elsewhere(pool: &DbPool, table: &str, id: &str) -> AppResult<bool> {
+    let found: Option<String> = match table {
+        "architecture_elements" => {
+            crate::sql_scalar!("SELECT id FROM architecture_elements WHERE id=?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
+        "data_flows" => {
+            crate::sql_scalar!("SELECT id FROM data_flows WHERE id=?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
+        "trust_boundaries" => {
+            crate::sql_scalar!("SELECT id FROM trust_boundaries WHERE id=?")
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+        }
+        other => {
+            return Err(AppError::Validation(format!(
+                "unknown architecture table {other}"
+            )))
+        }
+    };
+    Ok(found.is_some())
+}
+
+/// Rewrite ids in `body` that another model already owns. Call after this model's own
+/// architecture rows have been deleted, so its own ids count as free.
+/// Fresh id for an architecture row whose canonical id another model owns. Derived from the
+/// target model and the original id, so importing the same file into the same model again keeps
+/// the ids (and anything that refers to them) stable. Falls back to a random id if that derived
+/// id is itself taken.
+async fn fresh_architecture_id(
+    pool: &DbPool,
+    model_id: &str,
+    kind: &str,
+    original: &str,
+) -> AppResult<String> {
+    let mut hasher = Sha256::new();
+    hasher.update(b"threat-forge architecture id");
+    hasher.update([0]);
+    hasher.update(model_id.as_bytes());
+    hasher.update([0]);
+    hasher.update(kind.as_bytes());
+    hasher.update([0]);
+    hasher.update(original.as_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let derived = uuid::Uuid::from_bytes(bytes).to_string();
+    let table = match kind {
+        "flow" => "data_flows",
+        "boundary" => "trust_boundaries",
+        _ => "architecture_elements",
+    };
+    if architecture_id_owned_elsewhere(pool, table, &derived).await? {
+        return Ok(new_id());
+    }
+    Ok(derived)
+}
+
+async fn remap_colliding_architecture_ids(
+    pool: &DbPool,
+    model_id: &str,
+    body: &mut ArchitectureWrite,
+) -> AppResult<ArchitectureIdRemap> {
+    let mut remap = ArchitectureIdRemap::default();
+    for element in &body.elements {
+        if let Some(id) = element.id.as_deref().filter(|id| !id.is_empty()) {
+            if !remap.elements.contains_key(id)
+                && architecture_id_owned_elsewhere(pool, "architecture_elements", id).await?
+            {
+                remap.elements.insert(
+                    id.to_string(),
+                    fresh_architecture_id(pool, model_id, "element", id).await?,
+                );
+            }
+        }
+    }
+    for flow in &body.flows {
+        if let Some(id) = flow.id.as_deref().filter(|id| !id.is_empty()) {
+            if !remap.flows.contains_key(id)
+                && architecture_id_owned_elsewhere(pool, "data_flows", id).await?
+            {
+                remap.flows.insert(
+                    id.to_string(),
+                    fresh_architecture_id(pool, model_id, "flow", id).await?,
+                );
+            }
+        }
+    }
+    for boundary in &body.boundaries {
+        if let Some(id) = boundary.id.as_deref().filter(|id| !id.is_empty()) {
+            if !remap.boundaries.contains_key(id)
+                && architecture_id_owned_elsewhere(pool, "trust_boundaries", id).await?
+            {
+                remap.boundaries.insert(
+                    id.to_string(),
+                    fresh_architecture_id(pool, model_id, "boundary", id).await?,
+                );
+            }
+        }
+    }
+    if remap.is_empty() {
+        return Ok(remap);
+    }
+    for element in &mut body.elements {
+        if let Some(id) = element.id.as_mut() {
+            if let Some(fresh) = remap.elements.get(id.as_str()) {
+                *id = fresh.clone();
+            }
+        }
+        for boundary_id in &mut element.boundary_ids {
+            if let Some(fresh) = remap.boundaries.get(boundary_id.as_str()) {
+                *boundary_id = fresh.clone();
+            }
+        }
+    }
+    for flow in &mut body.flows {
+        if let Some(id) = flow.id.as_mut() {
+            if let Some(fresh) = remap.flows.get(id.as_str()) {
+                *id = fresh.clone();
+            }
+        }
+        if let Some(fresh) = remap.elements.get(flow.source_id.as_str()) {
+            flow.source_id = fresh.clone();
+        }
+        if let Some(fresh) = remap.elements.get(flow.target_id.as_str()) {
+            flow.target_id = fresh.clone();
+        }
+    }
+    for boundary in &mut body.boundaries {
+        if let Some(id) = boundary.id.as_mut() {
+            if let Some(fresh) = remap.boundaries.get(id.as_str()) {
+                *id = fresh.clone();
+            }
+        }
+        if let Some(parent) = boundary.parent_id.as_mut() {
+            if let Some(fresh) = remap.boundaries.get(parent.as_str()) {
+                *parent = fresh.clone();
+            }
+        }
+        for member in &mut boundary.member_ids {
+            if let Some(fresh) = remap.elements.get(member.as_str()) {
+                *member = fresh.clone();
+            }
+        }
+    }
+    Ok(remap)
+}
+
+/// Point imported security records at the architecture ids this model actually stored.
+fn remap_imported_security_references(
+    security: &mut crate::canonical::SecurityExport,
+    remap: &ArchitectureIdRemap,
+) {
+    if remap.is_empty() {
+        return;
+    }
+    for threat in &mut security.threats {
+        remap.map_references(&mut threat.affected_element_ids);
+    }
+    if let Some(candidates) = security.candidates.as_mut() {
+        for candidate in candidates {
+            remap.map_references(&mut candidate.affected_element_ids);
+        }
+    }
+    if let Some(requirements) = security.requirements.as_mut() {
+        for requirement in requirements {
+            remap.map_references(&mut requirement.element_ids);
+        }
+    }
+    let remap_link = |related_type: &str, related_id: &mut String| {
+        if matches!(
+            related_type,
+            "element"
+                | "architecture_element"
+                | "flow"
+                | "data_flow"
+                | "boundary"
+                | "trust_boundary"
+        ) {
+            *related_id = remap.map_reference(related_id);
+        }
+    };
+    if let Some(evidence) = security.evidence.as_mut() {
+        for row in evidence {
+            if let (Some(related_type), Some(related_id)) =
+                (row.related_type.as_deref(), row.related_id.as_mut())
+            {
+                remap_link(related_type, related_id);
+            }
+        }
+    }
+    if let Some(references) = security.references.as_mut() {
+        for row in references {
+            remap_link(&row.related_type.clone(), &mut row.related_id);
+        }
+    }
+    if let Some(comments) = security.comments.as_mut() {
+        for row in comments {
+            if let (Some(related_type), Some(related_id)) =
+                (row.related_type.as_deref(), row.related_id.as_mut())
+            {
+                remap_link(related_type, related_id);
+            }
+        }
+    }
+}
+
 pub async fn put_architecture(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -2206,6 +2456,21 @@ pub async fn put_architecture(
     body: ArchitectureWrite,
     allow_locked: bool,
 ) -> AppResult<Architecture> {
+    Ok(
+        put_architecture_remapped(pool, ctx, model_id, body, allow_locked)
+            .await?
+            .0,
+    )
+}
+
+async fn put_architecture_remapped(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    body: ArchitectureWrite,
+    allow_locked: bool,
+) -> AppResult<(Architecture, ArchitectureIdRemap)> {
+    let mut body = body;
     let model = get_model_for(pool, ctx, model_id, Permission::ModelWrite).await?;
     if model.architecture_locked.as_bool() && !allow_locked {
         return Err(AppError::Locked);
@@ -2233,6 +2498,8 @@ pub async fn put_architecture(
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
+
+    let remap = remap_colliding_architecture_ids(pool, model_id, &mut body).await?;
 
     let mut placed_elements = Vec::new();
     let mut element_ids = Vec::new();
@@ -2442,7 +2709,7 @@ pub async fn put_architecture(
         .bind(&ctx.organization_id)
         .execute(pool)
         .await?;
-    Ok(architecture)
+    Ok((architecture, remap))
 }
 
 /// Persist a CanonicalModel revision that includes architecture + domain summaries.
@@ -6729,6 +6996,25 @@ pub async fn treat_risk(
         json!({"strategy": strategy, "accept_expires_at": expires_at}),
     )
     .await?;
+    // Controls are often verified before the treatment is recorded. Re-check now so a
+    // mitigate decision on already settled controls closes the risk instead of leaving it
+    // treatment_planned with nothing left to verify.
+    if strategy == "mitigate" {
+        if let Some(threat_id) = current
+            .threat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            advance_mitigated_risks_for_threats(
+                pool,
+                ctx,
+                &current.model_id,
+                &[threat_id.to_string()],
+            )
+            .await?;
+        }
+    }
     risk_view(pool, ctx, id).await
 }
 
@@ -7032,11 +7318,10 @@ pub async fn verify_control(
 /// When every control behind a `mitigate` treatment is verified, the risk is mitigated.
 /// Humans still chose the treatment and supplied evidence for the pass; this only closes the
 /// loop so a verified control does not leave `treatment_planned` blocking release forever.
-async fn advance_mitigated_risks_after_control_verified(
+async fn control_threat_ids(
     pool: &DbPool,
-    ctx: &TenantCtx,
     control: &ControlImplementation,
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     let threat_ids: Vec<String> = {
         let mut ids: Vec<String> = Vec::new();
         if let Some(threat_id) = control
@@ -7063,11 +7348,31 @@ async fn advance_mitigated_risks_after_control_verified(
         }
         ids
     };
-    if threat_ids.is_empty() {
-        return Ok(());
-    }
+    Ok(threat_ids)
+}
 
+async fn advance_mitigated_risks_after_control_verified(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    control: &ControlImplementation,
+) -> AppResult<()> {
+    let threat_ids = control_threat_ids(pool, control).await?;
+    advance_mitigated_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await
+}
+
+/// Close `treatment_planned` risks whose latest treatment is `mitigate` once every control
+/// behind the parent threat is settled. A control is settled when it is `verified` or
+/// `not_applicable`, the same pair the release gate and the controls inbox treat as no longer
+/// open work. Failed, implemented and not-implemented controls keep the risk open, and a
+/// mitigation with no control behind it is never closed here.
+async fn advance_mitigated_risks_for_threats(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    threat_ids: &[String],
+) -> AppResult<()> {
     for threat_id in threat_ids {
+        let threat_id = threat_id.as_str();
         let risks: Vec<(String, String)> = sqlx::query_as(
             crate::db::translate(
                 "SELECT id, status FROM risks
@@ -7076,8 +7381,8 @@ async fn advance_mitigated_risks_after_control_verified(
             .as_ref(),
         )
         .bind(&ctx.organization_id)
-        .bind(&control.model_id)
-        .bind(&threat_id)
+        .bind(model_id)
+        .bind(threat_id)
         .fetch_all(pool)
         .await?;
         for (risk_id, _status) in risks {
@@ -7104,7 +7409,7 @@ async fn advance_mitigated_risks_after_control_verified(
                                            AND tc.control_implementation_id = ci.id))),
                     (SELECT COUNT(*) FROM control_implementations ci
                       WHERE ci.organization_id = ? AND ci.model_id = ?
-                        AND ci.status = 'verified'
+                        AND ci.status IN ('verified', 'not_applicable')
                         AND (ci.threat_id = ?
                              OR EXISTS (SELECT 1 FROM threat_controls tc
                                          WHERE tc.threat_id = ?
@@ -7113,17 +7418,17 @@ async fn advance_mitigated_risks_after_control_verified(
                 .as_ref(),
             )
             .bind(&ctx.organization_id)
-            .bind(&control.model_id)
-            .bind(&threat_id)
-            .bind(&threat_id)
+            .bind(model_id)
+            .bind(threat_id)
+            .bind(threat_id)
             .bind(&ctx.organization_id)
-            .bind(&control.model_id)
-            .bind(&threat_id)
-            .bind(&threat_id)
+            .bind(model_id)
+            .bind(threat_id)
+            .bind(threat_id)
             .fetch_one(pool)
             .await?;
-            let (mitigating, verified) = counts;
-            if mitigating == 0 || verified < mitigating {
+            let (mitigating, settled) = counts;
+            if mitigating == 0 || settled < mitigating {
                 continue;
             }
             close_risk_as_mitigated(pool, ctx, &risk_id, "control_verified").await?;
@@ -7146,7 +7451,7 @@ async fn close_risk_as_mitigated(
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(risk_id)
-    .bind(format!("Auto-closed after verified mitigating controls ({reason})"))
+    .bind(format!("Auto-closed after settled mitigating controls ({reason})"))
     .bind(&ctx.user_id)
     .bind(&ts)
     .execute(pool)
@@ -7336,6 +7641,12 @@ pub async fn patch_control(
         json!({"status": status, "owner": owner}),
     )
     .await?;
+    // Marking a control not applicable settles it the way the release gate does, so a mitigate
+    // risk whose other controls are already settled can close now.
+    if status == "not_applicable" {
+        let control = get_control(pool, ctx, id).await?;
+        advance_mitigated_risks_after_control_verified(pool, ctx, &control).await?;
+    }
     get_control(pool, ctx, id).await
 }
 
@@ -7413,6 +7724,10 @@ pub async fn link_control_threat(
         .execute(pool)
         .await?;
     }
+    // A control verified before it was attached to the threat settles that threat's mitigate
+    // risks only once the link exists.
+    let linked = get_control(pool, ctx, id).await?;
+    advance_mitigated_risks_after_control_verified(pool, ctx, &linked).await?;
     list_control_threats(pool, ctx, id).await
 }
 
@@ -7685,6 +8000,7 @@ pub async fn delete_risk(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<
 pub async fn delete_control(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
     let control = get_control(pool, ctx, id).await?;
     let _ = get_model_for(pool, ctx, &control.model_id, Permission::ModelWrite).await?;
+    let threat_ids = control_threat_ids(pool, &control).await?;
 
     // Verification history and threat links only describe this implementation.
     crate::sql!("DELETE FROM verifications WHERE organization_id=? AND implementation_id=?")
@@ -7717,6 +8033,9 @@ pub async fn delete_control(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResu
         json!({"model_id": control.model_id, "control_id": control.control_id, "status": control.status}),
     )
     .await?;
+    // Removing the last unsettled control can leave every remaining control behind a mitigate
+    // risk settled; re-check those threats so the risk does not stay treatment_planned.
+    advance_mitigated_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await?;
     Ok(())
 }
 
@@ -9382,7 +9701,7 @@ pub async fn import_model(
     text: &str,
     apply_identity: bool,
 ) -> AppResult<Architecture> {
-    let (parsed, _) = parse_import_text(text)?;
+    let (mut parsed, _) = parse_import_text(text)?;
     let issues = engines::validate(&parsed);
     if engines::validation::has_errors(&issues) {
         return Err(AppError::Validation(format!(
@@ -9394,7 +9713,7 @@ pub async fn import_model(
     if rewrite_locked {
         let _ = get_model_for(pool, ctx, model_id, Permission::ModelLock).await?;
     }
-    put_architecture(
+    let (_, remap) = put_architecture_remapped(
         pool,
         ctx,
         model_id,
@@ -9402,7 +9721,8 @@ pub async fn import_model(
         rewrite_locked,
     )
     .await?;
-    if let Some(ref security) = parsed.security {
+    if let Some(security) = parsed.security.as_mut() {
+        remap_imported_security_references(security, &remap);
         apply_imported_security(pool, ctx, model_id, security).await?;
     }
     if let Some(ref policy) = parsed.analysis_policy {
@@ -10513,14 +10833,14 @@ pub async fn commit_import_draft(
     model_id: &str,
 ) -> AppResult<Architecture> {
     get_model_for(&state.pool, ctx, model_id, Permission::ModelWrite).await?;
-    let parsed = load_import_payload(&state.pool, ctx, model_id).await?;
+    let mut parsed = load_import_payload(&state.pool, ctx, model_id).await?;
     let issues = engines::validate(&parsed);
     if engines::validation::has_errors(&issues) {
         return Err(AppError::Validation(
             "import draft has validation errors".into(),
         ));
     }
-    let architecture = put_architecture(
+    let (architecture, remap) = put_architecture_remapped(
         &state.pool,
         ctx,
         model_id,
@@ -10528,7 +10848,8 @@ pub async fn commit_import_draft(
         false,
     )
     .await?;
-    if let Some(ref security) = parsed.security {
+    if let Some(security) = parsed.security.as_mut() {
+        remap_imported_security_references(security, &remap);
         apply_imported_security(&state.pool, ctx, model_id, security).await?;
     }
     if let Some(ref policy) = parsed.analysis_policy {
