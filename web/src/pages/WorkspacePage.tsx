@@ -3377,7 +3377,7 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["control-verifications", selected?.id] });
       setNotes("");
-      toast(result === "pass" ? "Control verified" : `Control marked ${result}`);
+      toast(result === "pass" ? "Control verified; linked mitigate risks close when every control is verified" : `Control marked ${result}`);
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
