@@ -6822,6 +6822,9 @@ pub async fn patch_risk_status(
         json!({"status": status, "notes": notes}),
     )
     .await?;
+    if status == "mitigated" || status == "verified" {
+        resolve_findings_for_mitigated_risk(pool, ctx, id).await?;
+    }
     risk_view(pool, ctx, id).await
 }
 
@@ -7017,7 +7020,212 @@ pub async fn verify_control(
         json!({"result": result, "method": method, "notes": body.notes}),
     )
     .await?;
+    // A passed verification is the evidence-backed end of Risk → Treatment → Control →
+    // Verification for mitigate treatments. Advance those risks so the release gate and
+    // Findings queues are not left staring at treatment_planned work with nothing left to do.
+    if result == "pass" {
+        advance_mitigated_risks_after_control_verified(pool, ctx, &control).await?;
+    }
     get_control(pool, ctx, id).await
+}
+
+/// When every control behind a `mitigate` treatment is verified, the risk is mitigated.
+/// Humans still chose the treatment and supplied evidence for the pass; this only closes the
+/// loop so a verified control does not leave `treatment_planned` blocking release forever.
+async fn advance_mitigated_risks_after_control_verified(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    control: &ControlImplementation,
+) -> AppResult<()> {
+    let threat_ids: Vec<String> = {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some(threat_id) = control
+            .threat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ids.push(threat_id.to_string());
+        }
+        let linked: Vec<(String,)> = sqlx::query_as(
+            crate::db::translate(
+                "SELECT threat_id FROM threat_controls WHERE control_implementation_id=?",
+            )
+            .as_ref(),
+        )
+        .bind(&control.id)
+        .fetch_all(pool)
+        .await?;
+        for (threat_id,) in linked {
+            if !ids.iter().any(|existing| existing == &threat_id) {
+                ids.push(threat_id);
+            }
+        }
+        ids
+    };
+    if threat_ids.is_empty() {
+        return Ok(());
+    }
+
+    for threat_id in threat_ids {
+        let risks: Vec<(String, String)> = sqlx::query_as(
+            crate::db::translate(
+                "SELECT id, status FROM risks
+             WHERE organization_id=? AND model_id=? AND threat_id=? AND status='treatment_planned'",
+            )
+            .as_ref(),
+        )
+        .bind(&ctx.organization_id)
+        .bind(&control.model_id)
+        .bind(&threat_id)
+        .fetch_all(pool)
+        .await?;
+        for (risk_id, _status) in risks {
+            let strategy: Option<String> = crate::sql_scalar!(
+                "SELECT strategy FROM risk_treatments
+                 WHERE risk_id=? AND organization_id=?
+                 ORDER BY created_at DESC, id DESC LIMIT 1",
+            )
+            .bind(&risk_id)
+            .bind(&ctx.organization_id)
+            .fetch_optional(pool)
+            .await?;
+            if strategy.as_deref() != Some("mitigate") {
+                continue;
+            }
+            let counts: (i64, i64) = sqlx::query_as(
+                crate::db::translate(
+                    "SELECT
+                    (SELECT COUNT(*) FROM control_implementations ci
+                      WHERE ci.organization_id = ? AND ci.model_id = ?
+                        AND (ci.threat_id = ?
+                             OR EXISTS (SELECT 1 FROM threat_controls tc
+                                         WHERE tc.threat_id = ?
+                                           AND tc.control_implementation_id = ci.id))),
+                    (SELECT COUNT(*) FROM control_implementations ci
+                      WHERE ci.organization_id = ? AND ci.model_id = ?
+                        AND ci.status = 'verified'
+                        AND (ci.threat_id = ?
+                             OR EXISTS (SELECT 1 FROM threat_controls tc
+                                         WHERE tc.threat_id = ?
+                                           AND tc.control_implementation_id = ci.id)))",
+                )
+                .as_ref(),
+            )
+            .bind(&ctx.organization_id)
+            .bind(&control.model_id)
+            .bind(&threat_id)
+            .bind(&threat_id)
+            .bind(&ctx.organization_id)
+            .bind(&control.model_id)
+            .bind(&threat_id)
+            .bind(&threat_id)
+            .fetch_one(pool)
+            .await?;
+            let (mitigating, verified) = counts;
+            if mitigating == 0 || verified < mitigating {
+                continue;
+            }
+            close_risk_as_mitigated(pool, ctx, &risk_id, "control_verified").await?;
+        }
+    }
+    Ok(())
+}
+
+async fn close_risk_as_mitigated(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    risk_id: &str,
+    reason: &str,
+) -> AppResult<()> {
+    let ts = now();
+    crate::sql!(
+        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
+         VALUES (?, ?, ?, 'mitigate', 'mitigated', ?, ?, ?, NULL)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(risk_id)
+    .bind(format!("Auto-closed after verified mitigating controls ({reason})"))
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    crate::sql!(
+        "UPDATE risks SET status='mitigated', updated_at=? WHERE id=? AND organization_id=?"
+    )
+    .bind(&ts)
+    .bind(risk_id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(risk_id),
+        "status",
+        None,
+        json!({"status": "mitigated", "reason": reason}),
+    )
+    .await?;
+    resolve_findings_for_mitigated_risk(pool, ctx, risk_id).await?;
+    Ok(())
+}
+
+/// Findings spawned from the same accepted candidate share the risk id. Once that risk is
+/// mitigated, those findings and their open remediation tasks are resolved so the release gate
+/// is not blocked by the twin tracking row the accept step created.
+async fn resolve_findings_for_mitigated_risk(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    risk_id: &str,
+) -> AppResult<()> {
+    let ts = now();
+    let findings: Vec<(String,)> = sqlx::query_as(
+        crate::db::translate(
+            "SELECT id FROM findings
+         WHERE organization_id=? AND risk_id=? AND source='accepted_candidate'
+           AND status IN ('open', 'in_progress')",
+        )
+        .as_ref(),
+    )
+    .bind(&ctx.organization_id)
+    .bind(risk_id)
+    .fetch_all(pool)
+    .await?;
+    for (finding_id,) in findings {
+        crate::sql!(
+            "UPDATE findings SET status='resolved', updated_at=? WHERE id=? AND organization_id=?",
+        )
+        .bind(&ts)
+        .bind(&finding_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+        crate::sql!(
+            "UPDATE remediation_tasks SET status='done', updated_at=?
+             WHERE organization_id=? AND finding_id=? AND status='open'",
+        )
+        .bind(&ts)
+        .bind(&ctx.organization_id)
+        .bind(&finding_id)
+        .execute(pool)
+        .await?;
+        audit(
+            pool,
+            Some(&ctx.organization_id),
+            Some(&ctx.user_id),
+            "finding",
+            Some(&finding_id),
+            "status",
+            None,
+            json!({"status": "resolved", "reason": "linked_risk_mitigated"}),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 const CONTROL_STATUSES: &[&str] = &[

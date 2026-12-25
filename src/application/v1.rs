@@ -206,7 +206,7 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
     let open_risks = count_scoped(
         pool,
         ctx,
-        "SELECT COUNT(*) FROM risks WHERE organization_id=? AND status='open'",
+        "SELECT COUNT(*) FROM risks WHERE organization_id=? AND status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')",
         "model_id",
     )
     .await?;
@@ -394,7 +394,7 @@ pub async fn list_risks_inbox(
          JOIN threat_models tm ON tm.id = r.model_id AND tm.organization_id = r.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
          WHERE r.organization_id = ?
-           AND r.status = 'open'",
+           AND r.status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')",
     );
     let scoped = !ctx.has(Permission::ModelRead);
     if scoped {
