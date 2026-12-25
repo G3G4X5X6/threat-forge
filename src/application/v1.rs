@@ -382,6 +382,38 @@ pub async fn list_controls_inbox(
     Ok(query.fetch_all(pool).await?)
 }
 
+pub async fn list_risks_inbox(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+) -> AppResult<Vec<crate::domain::RiskInboxItem>> {
+    let mut sql = String::from(
+        "SELECT r.id, r.organization_id, r.model_id, r.threat_id, r.scenario_id, r.title, r.status,
+                r.scoring_method, r.final_score, r.updated_at,
+                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name
+         FROM risks r
+         JOIN threat_models tm ON tm.id = r.model_id AND tm.organization_id = r.organization_id
+         JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
+         WHERE r.organization_id = ?
+           AND r.status = 'open'",
+    );
+    let scoped = !ctx.has(Permission::ModelRead);
+    if scoped {
+        sql.push_str(" AND ");
+        sql.push_str(&model_visibility_sql("r.model_id"));
+    }
+    sql.push_str(" ORDER BY r.updated_at DESC");
+    let sql = crate::db::translate(&sql).into_owned();
+    let mut query =
+        sqlx::query_as::<_, crate::domain::RiskInboxItem>(&sql).bind(&ctx.organization_id);
+    if scoped {
+        query = query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    Ok(query.fetch_all(pool).await?)
+}
+
 pub async fn list_remediation_inbox(
     pool: &DbPool,
     ctx: &TenantCtx,
