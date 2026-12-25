@@ -14,6 +14,7 @@ describe("administration sections", () => {
       "rules",
       "reports",
       "attack",
+      "integrations",
       "retention",
       "audit",
     ]);

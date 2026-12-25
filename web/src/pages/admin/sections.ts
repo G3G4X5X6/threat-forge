@@ -60,6 +60,11 @@ export const ADMIN_SECTIONS = [
     blurb: "The MITRE ATT&CK Enterprise catalog this instance uses.",
   },
   {
+    id: "integrations",
+    label: "Integrations",
+    blurb: "Jira and GitLab connectors, with dry-run issue payloads.",
+  },
+  {
     id: "retention",
     label: "Retention",
     blurb: "How long routine records are kept, and immediate purge.",
