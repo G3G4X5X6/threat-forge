@@ -59,3 +59,21 @@ describe("Administration sections", () => {
     expect(layout.split("\n").length).toBeLessThan(200);
   });
 });
+
+describe("Administration access", () => {
+  it("loads the permissions catalog when creating a custom role", () => {
+    const access = read("admin/AccessSection.tsx");
+    expect(access).toContain("client.permissions");
+    expect(access).toContain("Permission ");
+    expect(access).toContain("Pick at least one permission");
+    expect(api).toMatch(/permissions:\s*\(\)/);
+  });
+
+  it("lets dry-run pick a finding or remediation from the inbox", () => {
+    const integrations = read("admin/IntegrationsSection.tsx");
+    expect(integrations).toContain("findingsInbox");
+    expect(integrations).toContain("remediationInbox");
+    expect(integrations).toContain('aria-label="Dry-run finding"');
+    expect(integrations).toContain('aria-label="Dry-run remediation"');
+  });
+});

@@ -6,6 +6,7 @@ import CandidatesSection from "./findings/CandidatesSection";
 import ControlsSection from "./findings/ControlsSection";
 import FindingsSection from "./findings/FindingsSection";
 import RemediationSection from "./findings/RemediationSection";
+import RisksSection from "./findings/RisksSection";
 import { DEFAULT_FINDING_SECTION, FINDING_SECTIONS, type FindingSection } from "./findings/sections";
 
 /**
@@ -49,6 +50,7 @@ function FindingsBody({ section }: { section: FindingSection }) {
   const bodies: Record<FindingSection, ReactNode> = {
     candidates: <CandidatesSection />,
     controls: <ControlsSection />,
+    risks: <RisksSection />,
     findings: <FindingsSection />,
     remediation: <RemediationSection />,
   };

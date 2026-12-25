@@ -30,6 +30,7 @@ const PAGES: readonly string[] = [
   // The Findings Center is likewise one file per queue.
   "findings/CandidatesSection.tsx",
   "findings/ControlsSection.tsx",
+  "findings/RisksSection.tsx",
   "findings/FindingsSection.tsx",
   "findings/RemediationSection.tsx",
 ];

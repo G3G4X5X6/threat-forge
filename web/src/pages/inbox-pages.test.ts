@@ -9,6 +9,7 @@ const findingsLayout = read("FindingsCenterPage.tsx");
 const findingSections = read("findings/sections.ts");
 const candidatesSection = read("findings/CandidatesSection.tsx");
 const controlsSection = read("findings/ControlsSection.tsx");
+const risksSection = read("findings/RisksSection.tsx");
 const findingsSection = read("findings/FindingsSection.tsx");
 const remediationSection = read("findings/RemediationSection.tsx");
 const findingsPage = [
@@ -16,6 +17,7 @@ const findingsPage = [
   findingSections,
   candidatesSection,
   controlsSection,
+  risksSection,
   findingsSection,
   remediationSection,
 ].join("\n");
@@ -32,18 +34,21 @@ describe("Findings Center queues", () => {
     expect(findingSections).toContain('id: "candidates"');
     expect(findingSections).toContain('id: "controls"');
     expect(findingSections).toContain('id: "findings"');
+    expect(findingSections).toContain('id: "risks"');
     expect(findingSections).toContain('id: "remediation"');
     // Every registered queue needs a body, or it renders blank.
-    for (const queue of ["candidates", "controls", "findings", "remediation"]) {
+    for (const queue of ["candidates", "controls", "risks", "findings", "remediation"]) {
       expect(findingsLayout, `${queue} has no body`).toContain(`${queue}: <`);
     }
     // Candidate review stays on the model; the center only points at it.
     expect(findingsPage).toContain("candidatesInbox");
     expect(findingsPage).toContain("controlsInbox");
+    expect(findingsPage).toContain("risksInbox");
     expect(findingsPage).toContain("candidateReviewHref");
     expect(findingsPage).toContain("controlWorkspaceHref");
     expect(findingsPage).toContain("remediationWorkspaceHref");
     expect(findingsPage).toContain("findingWorkspaceHref");
+    expect(findingsPage).toContain("riskWorkspaceHref");
     expect(findingsPage).not.toMatch(/\b(accept|reject|suppress)\b/i);
   });
 
@@ -54,6 +59,7 @@ describe("Findings Center queues", () => {
     expect(candidatesSection).toContain("row.assignee");
     expect(candidatesSection).toContain("Open");
     expect(controlsSection).toContain("No controls waiting for verification.");
+    expect(risksSection).toContain("No open risks waiting for treatment.");
     expect(findingsSection).toContain("Finding status filter");
     expect(findingsSection).toContain("No findings match this filter.");
     expect(remediationSection).toContain("No open remediation tasks.");
