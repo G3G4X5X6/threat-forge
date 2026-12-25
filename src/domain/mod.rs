@@ -984,6 +984,23 @@ pub struct RemediationInboxItem {
     pub project_name: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct RiskInboxItem {
+    pub id: String,
+    pub organization_id: String,
+    pub model_id: String,
+    pub threat_id: Option<String>,
+    pub scenario_id: Option<String>,
+    pub title: String,
+    pub status: String,
+    pub scoring_method: String,
+    pub final_score: i64,
+    pub model_name: String,
+    pub project_id: String,
+    pub project_name: String,
+    pub updated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Dashboard {
     pub projects: i64,
