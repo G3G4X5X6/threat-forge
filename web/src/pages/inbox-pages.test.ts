@@ -203,7 +203,7 @@ describe("Workspace import draft", () => {
     expect(workspace).toContain("Import draft ready to review");
     expect(workspace).not.toContain("Architecture imported");
     expect(workspace).toContain(
-      ".yaml,.yml,.json,.md,.markdown,.html,.htm,.pdf,text/yaml,application/json,text/markdown,text/html,application/pdf",
+      "applyArchitectureImportAccept",
     );
   });
 });

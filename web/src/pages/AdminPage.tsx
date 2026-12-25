@@ -4,6 +4,7 @@ import type { AuthUser } from "../api";
 import Shell from "../components/Shell";
 import AccessSection from "./admin/AccessSection";
 import AttackSection from "./admin/AttackSection";
+import IntegrationsSection from "./admin/IntegrationsSection";
 import AuditSection from "./admin/AuditSection";
 import CatalogsSection from "./admin/CatalogsSection";
 import LibrariesSection from "./admin/LibrariesSection";
@@ -64,6 +65,7 @@ function AdminBody({ section, user }: { section: AdminSection; user: AuthUser })
     rules: <RulesSection />,
     reports: <ReportsSection />,
     attack: <AttackSection />,
+    integrations: <IntegrationsSection />,
     retention: <RetentionSection />,
     audit: <AuditSection user={user} />,
   };

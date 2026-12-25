@@ -22,7 +22,7 @@ import {
   type GatePolicy,
 } from "../lib/gate-policy";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
-import { cellClass, filterAttackTechniques, navigatorDownloadName } from "../lib/attack";
+import { cellClassWithPath, filterAttackTechniques, navigatorDownloadName, pathTechniqueSet } from "../lib/attack";
 import {
   acceptedThreatForCandidate,
   affectedIdsForRecord,
@@ -49,6 +49,10 @@ import {
 import { commitBlockedMessage, describeTally, hasDiff, inventorySummary, previewLabels } from "../lib/import-draft";
 import { explainCandidate, originForThreat, recommendationLines } from "../lib/explain";
 import { useUi, type WorkspaceTab } from "../store";
+import { applyArchitectureImportAccept, ARCHITECTURE_IMPORT_HINT } from "../lib/import-accept";
+import AgentPanel from "./workspace/AgentPanel";
+import { CollaboratorsStrip, signalCollabEdit, useCollabPresence } from "./workspace/CollabPresence";
+import type { PresenceEvent } from "../api";
 
 function parseTaxonomy(row: Record<string, unknown> | undefined): Array<{ scheme: string; key: string }> {
   if (!row) return [];
@@ -96,6 +100,7 @@ const TABS: { id: WorkspaceTab; label: string; breakBefore?: boolean; primary?: 
   { id: "libraries", label: "Libraries", overflow: true },
   { id: "reports", label: "Reports", overflow: true },
   { id: "attack", label: "ATT&CK", overflow: true },
+  { id: "agent", label: "Agent", overflow: true },
   { id: "activity", label: "Activity", overflow: true },
   { id: "audit", label: "Audit", overflow: true },
 ];
@@ -106,6 +111,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const { modelId = "" } = useParams();
   const [searchParams] = useSearchParams();
   const qc = useQueryClient();
+  const collabRoster = useCollabPresence(modelId, user);
   const tab = useUi((s) => s.tab);
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
@@ -202,6 +208,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     mutationFn: (content: string) => client.importModel(modelId, content),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
+      signalCollabEdit(modelId, user);
       toast("Import draft ready to review");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -219,8 +226,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   const pickImportFile = useCallback(() => {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept =
-      ".yaml,.yml,.json,.md,.markdown,.html,.htm,.pdf,text/yaml,application/json,text/markdown,text/html,application/pdf";
+    // Extensionless names (Dockerfile) cannot be listed in accept; leave it open.
+    applyArchitectureImportAccept(input);
     input.onchange = () => {
       const file = input.files?.[0];
       if (!file) return;
@@ -235,6 +242,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     mutationFn: () => (model.data?.architecture_locked ? client.unlock(modelId) : client.lock(modelId)),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      signalCollabEdit(modelId, user);
       toast(model.data?.architecture_locked ? "Architecture unlocked" : "Architecture locked");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -307,7 +315,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       { id: "export-html", label: "Export architecture as HTML", run: () => exportRun("html") },
       { id: "diagram-svg", label: "Download diagram SVG", run: () => diagramRun("svg") },
       { id: "diagram-png", label: "Download diagram PNG", run: () => diagramRun("png") },
-      { id: "import", label: "Import architecture from file", run: pickImportFile },
+      { id: "import", label: "Import architecture / code-assist draft (" + ARCHITECTURE_IMPORT_HINT + ")", run: pickImportFile },
       { id: "example", label: "Load example architecture", run: () => exampleRun() },
       ...list.map((t) => ({
         id: `template-${String(t.id)}`,
@@ -329,7 +337,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
         {model.isError && (
           <QueryError message={(model.error as Error).message} onRetry={() => void model.refetch()} />
         )}
-        <ImportDraftPanel modelId={modelId} />
+        <ImportDraftPanel modelId={modelId} user={user} />
         {validate.data && issueStrip && (
           <IssueStrip issues={validate.data.issues} onClose={() => setIssueStrip(false)} />
         )}
@@ -574,8 +582,11 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
           <Tabs.Content className="workspace-panel" value="attack">
             <AttackMatrix modelId={modelId} modelName={String(model.data?.name ?? "")} />
           </Tabs.Content>
+          <Tabs.Content className="workspace-panel" value="agent">
+            <AgentPanel modelId={modelId} />
+          </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="activity">
-            <Activity modelId={modelId} user={user} />
+            <Activity modelId={modelId} user={user} roster={collabRoster} />
           </Tabs.Content>
           <Tabs.Content className="workspace-panel" value="audit">
             <Audit modelId={modelId} />
@@ -586,7 +597,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
   );
 }
 
-function ImportDraftPanel({ modelId }: { modelId: string }) {
+function ImportDraftPanel({ modelId, user }: { modelId: string; user: AuthUser }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const setTab = useUi((s) => s.setTab);
@@ -603,6 +614,7 @@ function ImportDraftPanel({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      signalCollabEdit(modelId, user);
       toast("Architecture committed from import");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1513,10 +1525,19 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
   const setTab = useUi((s) => s.setTab);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const toast = useUi((s) => s.toast);
+  const [selectedPathId, setSelectedPathId] = useState<string | null>(null);
   const coverage = useQuery({
     queryKey: ["attack-coverage", modelId],
     queryFn: () => client.attackCoverage(modelId),
   });
+  const paths = useQuery({
+    queryKey: ["attack-paths", modelId],
+    queryFn: () => client.attackPaths(modelId),
+  });
+  const pathKeys = useMemo(
+    () => pathTechniqueSet(paths.data?.paths ?? [], selectedPathId),
+    [paths.data, selectedPathId],
+  );
   const exportLayer = useMutation({
     mutationFn: () => client.attackNavigator(modelId),
     onSuccess: (layer) => {
@@ -1559,7 +1580,7 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
               ATT&amp;CK coverage
             </h2>
             <p className="kicker">
-              Enterprise {coverage.data?.spec_version ?? "…"} · mapped techniques, not an attack path
+              Enterprise {coverage.data?.spec_version ?? "…"} · coverage matrix plus reasoned attack paths
             </p>
           </div>
           <button
@@ -1570,6 +1591,38 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
           >
             Export Navigator
           </button>
+        </div>
+        <div className="attack-paths panel" style={{ marginBottom: 16 }}>
+          <h3 className="panel-title">Attack paths</h3>
+          {paths.isLoading && <div className="busy">Reasoning paths…</div>}
+          {paths.isError && (
+            <QueryError
+              message={(paths.error as Error).message}
+              onRetry={() => void paths.refetch()}
+            />
+          )}
+          <ul className="attack-path-list">
+            {(paths.data?.paths ?? []).map((path) => (
+              <li key={path.id}>
+                <button
+                  type="button"
+                  className={selectedPathId === path.id ? "btn btn-primary" : "btn"}
+                  onClick={() =>
+                    setSelectedPathId((cur) => (cur === path.id ? null : path.id))
+                  }
+                >
+                  {path.summary}
+                </button>
+                <span className="kicker">
+                  {path.technique_keys.join(", ") || "no techniques"}
+                  {path.crosses_trust_boundary ? " · crosses trust boundary" : ""}
+                </span>
+              </li>
+            ))}
+            {!paths.isLoading && (paths.data?.paths?.length ?? 0) === 0 && (
+              <li className="kicker">No entry→asset paths on this architecture yet.</li>
+            )}
+          </ul>
         </div>
         {coverage.isLoading && <div className="busy" role="status" aria-busy="true">Loading ATT&amp;CK matrix…</div>}
         <div className="attack-grid">
@@ -1583,8 +1636,8 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
                 <div key={technique.key} className="attack-tech">
                   <button
                     type="button"
-                    className={cellClass(technique.status)}
-                    disabled={technique.status === "none"}
+                    className={cellClassWithPath(technique.status, technique.key, pathKeys)}
+                    disabled={technique.status === "none" && !pathKeys.has(technique.key)}
                     onClick={() =>
                       openCell(technique.status, technique.candidate_ids, technique.threat_ids)
                     }
@@ -1596,8 +1649,8 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
                     <button
                       key={sub.key}
                       type="button"
-                      className={`${cellClass(sub.status)} attack-cell-sub`}
-                      disabled={sub.status === "none"}
+                      className={`${cellClassWithPath(sub.status, sub.key, pathKeys)} attack-cell-sub`}
+                      disabled={sub.status === "none" && !pathKeys.has(sub.key)}
                       onClick={() => openCell(sub.status, sub.candidate_ids, sub.threat_ids)}
                     >
                       <strong>{sub.key}</strong>
@@ -3753,7 +3806,15 @@ function Reports({ modelId }: { modelId: string }) {
   );
 }
 
-function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
+function Activity({
+  modelId,
+  user,
+  roster,
+}: {
+  modelId: string;
+  user: AuthUser;
+  roster: PresenceEvent[];
+}) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
@@ -3870,10 +3931,12 @@ function Activity({ modelId, user }: { modelId: string; user: AuthUser }) {
       <h2 className="display panel-title">
         Activity
       </h2>
+      <CollaboratorsStrip roster={roster} selfId={user.id} />
       <p className="kicker">
-        Async comments and model-scoped audit events. This is not real-time collaborative editing. A
-        comment may point at a threat, scenario, risk, control, finding, candidate, or remediation
-        that already exists on the model.
+        Async comments and model-scoped audit events, plus live collaboration presence above.
+        Presence is not CRDT co-editing — the architecture lock remains the write gate. A comment
+        may point at a threat, scenario, risk, control, finding, candidate, or remediation that
+        already exists on the model.
       </p>
       <form
         className="stack form-narrow"

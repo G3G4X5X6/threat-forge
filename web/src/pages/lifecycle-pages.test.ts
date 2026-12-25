@@ -24,6 +24,7 @@ const PAGES: readonly string[] = [
   "admin/RulesSection.tsx",
   "admin/ReportsSection.tsx",
   "admin/AttackSection.tsx",
+  "admin/IntegrationsSection.tsx",
   "admin/RetentionSection.tsx",
   "admin/AuditSection.tsx",
   // The Findings Center is likewise one file per queue.
