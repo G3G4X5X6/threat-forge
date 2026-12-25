@@ -76,6 +76,19 @@ const SESSION_COOKIE: &str = "tf_session";
         put_attack_catalog,
         attack_coverage,
         attack_navigator,
+        attack_paths,
+        create_agent_session,
+        list_agent_sessions,
+        agent_message,
+        list_agent_messages,
+        presence_heartbeat,
+        list_presence,
+        collab_events,
+        list_connectors,
+        create_connector,
+        dry_run_finding,
+        dry_run_remediation,
+        integration_webhook,
         import_sarif_findings,
         export_findings_sarif,
         get_report_pdf,
@@ -532,6 +545,33 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/attack-navigator",
             get(attack_navigator),
         )
+        .route("/threat-models/{id}/attack-paths", get(attack_paths))
+        .route(
+            "/threat-models/{id}/agent/sessions",
+            get(list_agent_sessions).post(create_agent_session),
+        )
+        .route(
+            "/threat-models/{id}/agent/sessions/{session_id}/messages",
+            get(list_agent_messages).post(agent_message),
+        )
+        .route(
+            "/threat-models/{id}/collab/presence",
+            get(list_presence).post(presence_heartbeat),
+        )
+        .route("/threat-models/{id}/collab/events", get(collab_events))
+        .route(
+            "/integrations/connectors",
+            get(list_connectors).post(create_connector),
+        )
+        .route(
+            "/integrations/connectors/{id}/dry-run/finding/{finding_id}",
+            post(dry_run_finding),
+        )
+        .route(
+            "/integrations/connectors/{id}/dry-run/remediation/{remediation_id}",
+            post(dry_run_remediation),
+        )
+        .route("/integrations/webhooks/{kind}", post(integration_webhook))
         .route(
             "/threat-models/{id}/findings/export",
             get(export_findings_sarif),
@@ -649,7 +689,11 @@ fn session_cookie(token: &str, dev: bool) -> HeaderValue {
 
 #[utoipa::path(get, path = "/api/v1/health")]
 async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({"status": "ok"}))
+    Json(serde_json::json!({
+        "status": "ok",
+        "version": env!("CARGO_PKG_VERSION"),
+        "product": "threat-forge"
+    }))
 }
 
 #[utoipa::path(get, path = "/api/v1/openapi.json")]
@@ -2580,6 +2624,183 @@ async fn attack_navigator(
     Ok(Json(serde_json::to_value(
         application::v1::attack_navigator(&state.pool, &ctx, &id).await?,
     )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/attack-paths")]
+async fn attack_paths(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::attack_paths(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/agent/sessions")]
+async fn create_agent_session(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v2::AgentSessionCreate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::create_agent_session(&state.pool, &ctx, &id, body).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/agent/sessions")]
+async fn list_agent_sessions(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::list_agent_sessions(&state.pool, &ctx, &id).await?,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/threat-models/{id}/agent/sessions/{session_id}/messages"
+)]
+async fn agent_message(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, session_id)): Path<(String, String)>,
+    Json(body): Json<application::v2::AgentMessageRequest>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::agent_message(&state.pool, &ctx, &id, &session_id, body).await?,
+    )?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/threat-models/{id}/agent/sessions/{session_id}/messages"
+)]
+async fn list_agent_messages(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, session_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::list_agent_messages(&state.pool, &ctx, &id, &session_id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/threat-models/{id}/collab/presence")]
+async fn presence_heartbeat(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<application::v2::PresenceHeartbeat>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _ = application::get_model(&state.pool, &ctx, &id).await?;
+    Ok(Json(serde_json::to_value(
+        application::v2::presence_heartbeat(&state, &ctx, &id, body),
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/collab/presence")]
+async fn list_presence(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Json<serde_json::Value>> {
+    let _ = application::get_model(&state.pool, &ctx, &id).await?;
+    Ok(Json(serde_json::to_value(
+        application::v2::presence_roster(&state, &id),
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/threat-models/{id}/collab/events")]
+async fn collab_events(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+) -> AppResult<Sse<impl tokio_stream::Stream<Item = Result<Event, std::convert::Infallible>>>> {
+    let _ = application::get_model(&state.pool, &ctx, &id).await?;
+    let rx = state.presence.subscribe();
+    let model_id = id.clone();
+    let stream = BroadcastStream::new(rx).filter_map(move |event| {
+        let Ok(event) = event else { return None };
+        if event.model_id != model_id {
+            return None;
+        }
+        Some(Ok(Event::default()
+            .json_data(event)
+            .unwrap_or_else(|_| Event::default().data("{}"))))
+    });
+    Ok(Sse::new(stream))
+}
+
+#[utoipa::path(get, path = "/api/v1/integrations/connectors")]
+async fn list_connectors(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::list_connectors(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/integrations/connectors")]
+async fn create_connector(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Json(body): Json<application::v2::IntegrationConnectorCreate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::create_connector(&state.pool, &ctx, body).await?,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/integrations/connectors/{id}/dry-run/finding/{finding_id}"
+)]
+async fn dry_run_finding(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, finding_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::dry_run_finding_issue(&state.pool, &ctx, &id, &finding_id).await?,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/integrations/connectors/{id}/dry-run/remediation/{remediation_id}"
+)]
+async fn dry_run_remediation(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, remediation_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::dry_run_remediation_issue(&state.pool, &ctx, &id, &remediation_id).await?,
+    )?))
+}
+
+#[utoipa::path(post, path = "/api/v1/integrations/webhooks/{kind}")]
+async fn integration_webhook(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(kind): Path<String>,
+    Json(body): Json<serde_json::Value>,
+) -> AppResult<Json<serde_json::Value>> {
+    let connector_id = body.get("connector_id").and_then(|v| v.as_str());
+    let headers = body
+        .get("headers")
+        .cloned()
+        .unwrap_or_else(|| serde_json::json!({}));
+    let payload = body.get("payload").cloned().unwrap_or(body.clone());
+    Ok(Json(
+        application::v2::record_webhook(&state.pool, &ctx, connector_id, &kind, headers, payload)
+            .await?,
+    ))
 }
 
 #[utoipa::path(post, path = "/api/v1/taxonomy")]

@@ -10,7 +10,7 @@ use utoipa::ToSchema;
 
 /// Boolean column that decodes from both Postgres `BOOLEAN` and SQLite `INTEGER` 0/1
 /// through sqlx's `Any` driver.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(transparent)]
 pub struct DbBool(pub bool);
 
@@ -20,12 +20,6 @@ impl DbBool {
 
     pub fn as_bool(self) -> bool {
         self.0
-    }
-}
-
-impl Default for DbBool {
-    fn default() -> Self {
-        Self(false)
     }
 }
 
