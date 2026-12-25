@@ -70,6 +70,8 @@ Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contr
 
 # Threat Forge
 
+> **提醒：** 本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
+
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
 ## Core flow
