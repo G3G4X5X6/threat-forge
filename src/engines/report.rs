@@ -82,6 +82,36 @@ pub struct ReportComment {
     pub related_type: Option<String>,
 }
 
+fn attack_path_lines(model: &CanonicalModel) -> Vec<String> {
+    let report = crate::engines::attack_path::reason_attack_paths(model, 25);
+    if report.paths.is_empty() {
+        return vec!["No reasoned attack paths for this architecture.".into()];
+    }
+    report
+        .paths
+        .iter()
+        .map(|path| {
+            let techniques = if path.technique_keys.is_empty() {
+                "none".into()
+            } else {
+                path.technique_keys.join(", ")
+            };
+            let boundary = if path.crosses_trust_boundary {
+                "crosses trust boundary"
+            } else {
+                "same trust zone"
+            };
+            format!(
+                "{} — {} hops; techniques {}; {}",
+                path.summary,
+                path.hops.len(),
+                techniques,
+                boundary
+            )
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_technical(
     model: &CanonicalModel,
@@ -142,6 +172,7 @@ pub fn render_technical(
             data => item_list(inventory_lines(&model.data), format),
             diagram => diagram,
         },
+        attack_paths => item_list(attack_path_lines(model).into_iter(), format),
         threats => item_list(threat_lines(threats, candidates), format),
         scenarios => item_list(scenario_lines(scenarios, threats), format),
         candidates => item_list(pending_candidate_lines(candidates), format),
@@ -2036,6 +2067,40 @@ boundaries:
         assert!(
             both.contains("Elevated — high risks and findings remain open"),
             "{both}"
+        );
+    }
+
+    #[test]
+    fn technical_report_includes_reasoned_attack_paths() {
+        let model =
+            CanonicalModel::from_yaml(include_str!("../../examples/example-threat-model.yaml"))
+                .unwrap();
+        let body = render_technical(
+            &model,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "n/a",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(body.contains("## Attack paths"), "{body}");
+        assert!(
+            body.contains("T1190") || body.to_lowercase().contains("internet"),
+            "expected a reasoned path citation, got: {body}"
         );
     }
 }
