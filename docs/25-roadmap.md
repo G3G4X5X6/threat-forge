@@ -11,7 +11,7 @@ Remaining: external format adapters, OIDC, richer integrations, and further rule
 Dropped: an S3-compatible storage backend (ADR-008). File evidence stays on the local filesystem.
 
 ## v2
-AI Agent, code-to-threat-model assistance, advanced Attack View, attack-path reasoning, collaborative editing, Jira/GitLab integrations.
+Delivered in **2.0.0** (see `docs/28-v2-release.md`): local AI Agent (deterministic tool loop; optional OpenAI-compatible provider config remains operator-supplied), code-to-threat-model drafts from OpenAPI / Dockerfile / Kubernetes via import drafts, advanced Attack View with attack-path reasoning, in-product collaborative presence (SSE) alongside model lock/comments, and Jira/GitLab integration connectors with dry-run issue payloads and webhook intake. Live remote create still needs operator credentials at runtime.
 
 ## Explicit principle
 AI must enhance evidence-driven engineering rather than replace deterministic security controls.
