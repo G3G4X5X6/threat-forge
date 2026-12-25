@@ -55,8 +55,11 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v1 exclusions
-AI Agent, code-to-threat-model generation, real-time collaborative editing, automatic attack-path reasoning, real Jira/GitLab integrations.
+## v2 status (2.0.0)
+Delivered: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit). AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+
+## Still out of scope / deferred
+OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
 
 ## Documentation
 Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contract and examples synchronized.
@@ -71,6 +74,10 @@ Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contr
 # Threat Forge
 
 > **提醒：** 本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
+
+## Version 2.0.0
+
+Threat Forge **2.0.0** adds deterministic attack-path reasoning, an advanced ATT&CK Attack View, code-to-threat-model drafts (OpenAPI / Dockerfile / Kubernetes), a local advisory AI Agent tab, in-product collaborative presence on Activity (SSE roster; architecture lock still gates writes — not CRDT co-editing), and Administration → Integrations for Jira/GitLab connectors with dry-run issue payloads. See `docs/28-v2-release.md`.
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
@@ -1490,7 +1497,7 @@ Remaining: external format adapters, OIDC, richer integrations, and further rule
 Dropped: an S3-compatible storage backend (ADR-008). File evidence stays on the local filesystem.
 
 ## v2
-AI Agent, code-to-threat-model assistance, advanced Attack View, attack-path reasoning, collaborative editing, Jira/GitLab integrations.
+Delivered in **2.0.0** (see `docs/28-v2-release.md`): local AI Agent (deterministic tool loop; optional OpenAI-compatible provider config remains operator-supplied), code-to-threat-model drafts from OpenAPI / Dockerfile / Kubernetes via import drafts, advanced Attack View with attack-path reasoning, in-product collaborative presence (SSE) alongside model lock/comments, and Jira/GitLab integration connectors with dry-run issue payloads and webhook intake. Live remote create still needs operator credentials at runtime.
 
 ## Explicit principle
 AI must enhance evidence-driven engineering rather than replace deterministic security controls.
@@ -1572,3 +1579,83 @@ A policy naming a severity the platform does not have is rejected rather than si
 
 ## Testing
 `src/engines/gate.rs` unit-tests each blocker, the settled-status exceptions, a band whose ladder marks a score `critical`, the configurable thresholds, expiry (including `fail_on_expired_acceptance: false` and a stray date on an open risk), and the policy validator. `tests/v1.rs` covers the endpoint on a clean and a blocked model, a policy query parameter, the rejected unknown severity, the publish transition refusing a model with an accepted candidate's risk, and the stored policy: a medium risk that the platform default lets through is blocked once the model stores a stricter bar, the publish transition refuses it too, a query override starts from the stored policy, an invalid severity is refused on write, and clearing the policy restores the defaults.
+
+
+---
+
+# SOURCE: `docs/28-v2-release.md`
+
+# Threat Forge 2.0.0
+
+## Goal
+Ship the roadmap **v2** capabilities as working, tested product behavior: AI Agent assistance that wraps deterministic engines, code-to-threat-model drafts, advanced Attack View with attack-path reasoning, in-product collaborative editing, and Jira/GitLab integration connectors. AI must enhance evidence-driven engineering; it must never invent evidence or replace the rule/candidate/review chain.
+
+## In scope for 2.0.0
+
+### 1. Attack-path reasoning (deterministic)
+- Build a directed graph from the model's architecture (elements + flows + trust boundaries).
+- Enumerate entry-to-asset paths (external entities / internet-exposed processes → data stores / assets).
+- Annotate each hop with inferred ATT&CK techniques from element/flow properties and existing taxonomy mappings.
+- Expose `GET /api/v1/threat-models/{id}/attack-paths` and surface paths in the Attack View.
+- Paths are suggestions for review, not automatic Threats. No path creates a Threat without human acceptance.
+
+### 2. Advanced Attack View
+- Keep the Enterprise coverage matrix and Navigator export.
+- Add path-linked highlighting: selecting a path highlights its techniques and architecture elements.
+- Show path summary (entry, hops, target, technique keys) beside the matrix.
+- Frontend: Attack panel lists paths and links cells to path membership.
+
+### 3. Code-to-threat-model assistance
+- Extend import so OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML produce a **canonical architecture draft** (elements, flows, boundaries) plus structured issues.
+- Drafts still go through import_draft → human commit. Nothing becomes a Threat without review.
+- After commit, callers may run Analyze; the agent can propose that step, not skip it.
+- Formats that need live SaaS credentials stay out of scope.
+
+### 4. AI Agent (evidence-enhancing)
+- In-product agent sessions on a threat model: `POST /api/v1/threat-models/{id}/agent/sessions`, message turn API.
+- Built-in **local** tool loop (no external network): `validate`, `analyze_summary`, `attack_paths`, `code_draft_preview`, `coverage_summary`. Tools call existing engines and return citations (rule ids, element ids, path ids).
+- Optional OpenAI-compatible provider settings (base URL + API key **reference**, never plaintext secret storage beyond the existing secrets pattern). Without a configured provider, local mode remains fully usable.
+- Agent output is advisory: it may create import drafts or comments; it must not auto-accept candidates or fabricate Evidence rows.
+
+### 5. Collaborative editing (in-product)
+- Presence over SSE: who is viewing/editing a model, last activity, optional cursor/selection hint.
+- `GET /api/v1/threat-models/{id}/collab/events` (SSE) + heartbeat `POST .../collab/presence`.
+- Soft awareness alongside existing model lock; lock remains the write gate when architecture is locked.
+- Activity comments remain the durable collaboration log. No external CRDT service required.
+
+### 6. Jira / GitLab integrations
+- Organization-level integration connectors: type (`jira` | `gitlab`), base URL, auth secret **reference**, project/key mapping, enabled flag.
+- Capabilities implemented in-repo: create/update issue **dry-run** payloads from findings/remediation tasks; inbound webhook receiver that records delivery audit events; export of linkable issue stubs.
+- Live create/update against a real Jira/GitLab tenant requires the operator to supply credentials at runtime and is documented as remaining operator setup — not required to call the version 2.0.0.
+
+## Explicitly deferred (not required for 2.0.0)
+| Item | Reason |
+| --- | --- |
+| OIDC | v1.x remainder; auth already has local + MFA. Orthogonal to v2 modeling features. |
+| Further builtin rule depth | Continuous; 34-rule corpus already gated. |
+| External format adapters beyond OpenAPI/Dockerfile/K8s | Broader adapters stay v1.x; 2.0.0 proves the code→model path with three formats. |
+| S3 storage | Dropped in ADR-008. |
+| Auto-accepting AI threats / invented evidence | Violates product principle. |
+| Real-time CRDT co-editing of canvas geometry | Presence + lock + comments deliver collaboration without a new consistency model. |
+
+## Release gate for labeling 2.0.0
+1. Version `2.0.0` in `Cargo.toml` / lock / health or version endpoint if present.
+2. Docs: this file + roadmap v2 marked delivered for the items above; `THREAT-FORGE-ENGINEERING-SPEC.md` regenerated.
+3. Backend: `cargo fmt --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test` pass (machine permitting).
+4. New behavior covered by unit/integration tests (paths, code import formats, agent local tools, presence, integration dry-run).
+5. README research/AI-agent notice preserved.
+6. No secrets, `.env`, or credentials committed.
+
+## Non-negotiables (unchanged)
+Tenant isolation on every tenant-owned query; CLI/HTTP share services; Evidence never invented; rules create candidates; humans accept Threats.
+
+## Product surfaces (web UI)
+
+2.0.0 is reachable from the product UI, not only the API:
+
+- **ATT&CK** tab — coverage matrix and reasoned attack paths (path selection highlights techniques).
+- **Agent** tab — start/list sessions, send advisory messages, inspect tool results. Does not invent Evidence or accept candidates.
+- **Activity** tab — comments plus live collaboration presence (heartbeat + SSE roster). Architecture lock remains the write gate; this is not CRDT co-editing. Peer edits refresh open model data.
+- **Administration → Integrations** — list/create Jira/GitLab connectors (`secret_ref` only) and dry-run issue payloads from a finding or remediation.
+- **Import** — file picker allows extensionless names such as `Dockerfile`; OpenAPI / Dockerfile / Kubernetes still go through import-draft → human commit.
+
