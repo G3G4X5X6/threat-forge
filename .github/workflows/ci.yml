@@ -40,6 +40,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      # web/dist is gitignored. Without a real bundle, build.rs embeds the
+      # "Frontend is not built" placeholder and openapi_and_embedded_ui_are_served fails.
+      - name: Build frontend for embedded UI tests
+        working-directory: web
+        run: npm ci && npm run build
+
       - name: Check formatting
         run: cargo fmt --check
 
