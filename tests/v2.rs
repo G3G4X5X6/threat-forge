@@ -24,6 +24,8 @@ async fn boot() -> (axum::Router, tempfile::TempDir) {
             mfa_encryption_key: None,
         },
     );
+    // Analysis wait=true needs the job worker, same as the v1/mvp harness.
+    threat_forge::application::spawn_workers(state.clone());
     (api::router(state), dir)
 }
 
@@ -85,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.0");
+    assert_eq!(body["version"], "2.0.1");
 }
 
 #[tokio::test]
@@ -314,4 +316,264 @@ async fn webhook_intake_accepts_redacted_storage_path() {
     let body = json_body(res).await;
     assert_eq!(body["status"], "received");
     assert!(body["id"].as_str().unwrap().len() > 8);
+}
+
+#[tokio::test]
+async fn security_engineer_lifecycle_connects_end_to_end() {
+    // Organization → Project → Threat Model → Architecture → Validate → Analyze
+    // → Review → Threat/Scenario/Risk → Treatment → Control verify → Report,
+    // plus risks inbox and attack paths in the technical report.
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"name": "Lifecycle", "description": "e2e"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "project {}",
+        res.status()
+    );
+    let project_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/projects/{project_id}/threat-models"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"name": "Lifecycle model", "profile": "web-api", "environment": "production"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "model {}",
+        res.status()
+    );
+    let model_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    // Apply a known template so architecture + analysis have something to work with.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/apply-template"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"template_id": "tmpl-rest-api"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "apply-template");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/validate"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "validate");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/threat-models/{model_id}/analyze?wait=true"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}".to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let analyze_status = res.status();
+    let analyze_body = json_body(res).await;
+    assert_eq!(
+        analyze_status,
+        StatusCode::OK,
+        "analyze {analyze_status} {analyze_body}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/candidates"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "list candidates");
+    let candidates = json_body(res).await;
+    let candidate = candidates
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["status"] == "candidate")
+                .cloned()
+        })
+        .expect("at least one pending candidate after analyze");
+    let candidate_id = candidate["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/candidates/{candidate_id}/accept"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "accept candidate {}",
+        res.status()
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/risks"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "list risks");
+    let risks = json_body(res).await;
+    let risk = risks
+        .as_array()
+        .and_then(|rows| rows.first())
+        .expect("accept materializes a risk");
+    let risk_id = risk["id"]
+        .as_str()
+        .or_else(|| risk["risk"]["id"].as_str())
+        .expect("risk id")
+        .to_string();
+
+    // Risks inbox must surface the open risk for the Findings Center queue.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/risks")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "risks inbox");
+    let inbox = json_body(res).await;
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == risk_id),
+        "open risk missing from inbox: {inbox}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/risks/{risk_id}/treat"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"strategy": "mitigate", "notes": "Add control and verify"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "treat risk");
+
+    // Attack paths are reachable and feed the technical report.
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/attack-paths"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "attack-paths");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/reports"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"kind": "technical", "format": "markdown"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "report {}",
+        res.status()
+    );
+    let report = json_body(res).await;
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(
+        body.contains("Attack paths") || body.contains("attack path"),
+        "technical report must include attack paths section: {body}"
+    );
+    assert!(
+        body.contains("Risks") || body.contains("risk"),
+        "report risks: {body}"
+    );
 }
