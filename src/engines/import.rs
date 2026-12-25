@@ -8,6 +8,10 @@ pub fn parse_import(text: &str) -> Result<(CanonicalModel, &'static str), String
     if trimmed.starts_with("%PDF") {
         return Err("PDF import is deferred".into());
     }
+    // v2 code-to-threat-model: OpenAPI / Dockerfile / Kubernetes → architecture draft.
+    if let Some(parsed) = super::code_assist::try_parse_code_assist(trimmed)? {
+        return Ok(parsed);
+    }
     if let Some(inner) = fenced_block(trimmed) {
         return parse_canonical(&inner, "markdown");
     }
@@ -151,6 +155,14 @@ mod tests {
         );
         let (model, format) = parse_import(&html).unwrap();
         assert_eq!(format, "html");
+        assert!(model.elements.iter().any(|el| el.id == "api"));
+    }
+
+    #[test]
+    fn openapi_import_builds_draft() {
+        let doc = r#"{"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"paths":{"/x":{"get":{"responses":{"200":{"description":"ok"}}}}}}"#;
+        let (model, format) = parse_import(doc).unwrap();
+        assert_eq!(format, "openapi");
         assert!(model.elements.iter().any(|el| el.id == "api"));
     }
 

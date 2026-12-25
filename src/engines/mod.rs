@@ -1,4 +1,7 @@
+pub mod agent;
 pub mod attack;
+pub mod attack_path;
+pub mod code_assist;
 pub mod diagram;
 pub mod expr;
 pub mod gate;
