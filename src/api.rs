@@ -52,6 +52,7 @@ const SESSION_COOKIE: &str = "tf_session";
         list_candidates,
         list_candidates_inbox,
         list_controls_inbox,
+        list_risks_inbox,
         accept_candidate,
         patch_candidate,
         bulk_review_candidates,
@@ -362,6 +363,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/candidates", get(list_candidates_inbox))
         .route("/controls", get(list_controls_inbox))
+        .route("/risks", get(list_risks_inbox))
         .route("/findings", get(list_findings_inbox))
         .route("/remediation", get(list_remediation_inbox))
         .route(
@@ -1570,6 +1572,16 @@ async fn list_controls_inbox(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v1::list_controls_inbox(&state.pool, &ctx).await?,
+    )?))
+}
+
+#[utoipa::path(get, path = "/api/v1/risks")]
+async fn list_risks_inbox(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v1::list_risks_inbox(&state.pool, &ctx).await?,
     )?))
 }
 
