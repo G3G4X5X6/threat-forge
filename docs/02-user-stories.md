@@ -6,7 +6,7 @@
 - Run validation and deterministic threat analysis.
 - Review candidates with evidence and explanations, and record a model rule exception so a later Analyze skips that rule.
 - Add further scenarios to a formal threat.
-- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario.
+- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario. Open risks also appear in the Findings Center queue (`/findings/risks`) and in the Projects work hint, each row deep-linking to the model's Risks tab.
 - Map threats to controls and verify implementations.
 - Track findings and remediation, including SARIF scanner import into Findings (not Threats).
 - Compare revisions and produce technical/executive reports.

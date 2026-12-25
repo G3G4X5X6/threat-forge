@@ -1,3 +1,5 @@
+> **2.0.1** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
+
 # Threat Forge 2.0.0
 
 ## Goal
@@ -66,7 +68,7 @@ Tenant isolation on every tenant-owned query; CLI/HTTP share services; Evidence 
 
 2.0.0 is reachable from the product UI, not only the API:
 
-- **ATT&CK** tab — coverage matrix and reasoned attack paths (path selection highlights techniques).
+- **ATT&CK** tab — coverage matrix and reasoned attack paths (path selection highlights techniques). Technical reports include a reasoned **Attack paths** section derived from the same engine (suggestions only — never auto-accepted threats).
 - **Agent** tab — start/list sessions, send advisory messages, inspect tool results. Does not invent Evidence or accept candidates.
 - **Activity** tab — comments plus live collaboration presence (heartbeat + SSE roster). Architecture lock remains the write gate; this is not CRDT co-editing. Peer edits refresh open model data.
 - **Administration → Integrations** — list/create Jira/GitLab connectors (`secret_ref` only) and dry-run issue payloads from a finding or remediation.
