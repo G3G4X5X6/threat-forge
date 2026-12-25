@@ -611,6 +611,7 @@ export const client = {
     return api<Array<Record<string, unknown>>>(`/candidates${query}`);
   },
   controlsInbox: () => api<Array<Record<string, unknown>>>("/controls"),
+  risksInbox: () => api<Array<Record<string, unknown>>>("/risks"),
   findingsInbox: () => api<Array<Record<string, unknown>>>("/findings"),
   remediationInbox: () => api<Array<Record<string, unknown>>>("/remediation"),
   patchFinding: (id: string, body: { status: string }) =>
