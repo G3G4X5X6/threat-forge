@@ -230,6 +230,52 @@ export function hasToken() {
   return Boolean(token());
 }
 
+/**
+ * Subscribe to model collaboration SSE. Uses the same Bearer/cookie auth as `api`.
+ * Calls `onEvent` for each presence event belonging to this model.
+ */
+export async function subscribeCollabEvents(
+  modelId: string,
+  onEvent: (event: PresenceEvent) => void,
+  signal: AbortSignal,
+): Promise<void> {
+  const headers = new Headers();
+  const t = token();
+  if (t) headers.set("authorization", `Bearer ${t}`);
+  const res = await fetch(`/api/v1/threat-models/${modelId}/collab/events`, {
+    headers,
+    credentials: "include",
+    signal,
+  });
+  if (!res.ok || !res.body) {
+    throw new ApiError(res.status, "ERROR", res.statusText || "collab events failed");
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const chunks = buffer.split("\n\n");
+    buffer = chunks.pop() ?? "";
+    for (const chunk of chunks) {
+      const dataLine = chunk
+        .split("\n")
+        .map((line) => line.trimEnd())
+        .find((line) => line.startsWith("data:"));
+      if (!dataLine) continue;
+      const raw = dataLine.slice(5).trim();
+      if (!raw || raw === "{}") continue;
+      try {
+        onEvent(JSON.parse(raw) as PresenceEvent);
+      } catch {
+        /* ignore malformed frames */
+      }
+    }
+  }
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body && !(init.body instanceof FormData) && !headers.has("content-type")) {
@@ -955,6 +1001,57 @@ export const client = {
   attackCoverage: (id: string) => api<AttackCoverage>(`/threat-models/${id}/attack-coverage`),
   attackNavigator: (id: string) =>
     api<Record<string, unknown>>(`/threat-models/${id}/attack-navigator`),
+  attackPaths: (id: string) => api<AttackPathReport>(`/threat-models/${id}/attack-paths`),
+  createAgentSession: (id: string, body: { title?: string } = {}) =>
+    api<AgentSession>(`/threat-models/${id}/agent/sessions`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listAgentSessions: (id: string) =>
+    api<AgentSession[]>(`/threat-models/${id}/agent/sessions`),
+  listAgentMessages: (id: string, sessionId: string) =>
+    api<AgentMessage[]>(`/threat-models/${id}/agent/sessions/${sessionId}/messages`),
+  agentMessage: (
+    id: string,
+    sessionId: string,
+    body: { content: string; code_blob?: string },
+  ) =>
+    api<AgentMessage[]>(`/threat-models/${id}/agent/sessions/${sessionId}/messages`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  collabPresence: (id: string) => api<PresenceEvent[]>(`/threat-models/${id}/collab/presence`),
+  heartbeatPresence: (
+    id: string,
+    body: { action?: string; selection?: string; display_name?: string } = {},
+  ) =>
+    api<PresenceEvent>(`/threat-models/${id}/collab/presence`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  listConnectors: () => api<IntegrationConnector[]>("/integrations/connectors"),
+  createConnector: (body: {
+    kind: string;
+    name: string;
+    base_url: string;
+    project_key?: string;
+    secret_ref?: string;
+    enabled?: boolean;
+  }) =>
+    api<IntegrationConnector>("/integrations/connectors", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dryRunFindingIssue: (connectorId: string, findingId: string) =>
+    api<IntegrationDryRun>(
+      `/integrations/connectors/${connectorId}/dry-run/finding/${findingId}`,
+      { method: "POST" },
+    ),
+  dryRunRemediationIssue: (connectorId: string, remediationId: string) =>
+    api<IntegrationDryRun>(
+      `/integrations/connectors/${connectorId}/dry-run/remediation/${remediationId}`,
+      { method: "POST" },
+    ),
   search: (q: string) =>
     api<{ query: string; hits: Array<Record<string, unknown>> }>(
       `/search?q=${encodeURIComponent(q)}`,
@@ -1125,6 +1222,56 @@ export type ImportDraft = {
   diff: ArchitectureDiff;
   summary: { elements: number; flows: number; boundaries: number };
 };
+export type PresenceEvent = {
+  model_id: string;
+  user_id: string;
+  display_name: string;
+  action: string;
+  selection?: string | null;
+  at: string;
+};
+
+export type AgentSession = {
+  id: string;
+  model_id: string;
+  mode: string;
+  title?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type AgentMessage = {
+  id: string;
+  session_id: string;
+  role: string;
+  content: string;
+  tool_results?: unknown;
+  created_at: string;
+};
+
+export type IntegrationConnector = {
+  id: string;
+  organization_id: string;
+  kind: string;
+  name: string;
+  base_url: string;
+  project_key?: string | null;
+  secret_ref?: string | null;
+  enabled: number;
+  config_json: string;
+  created_by: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type IntegrationDryRun = {
+  connector_id: string;
+  kind: string;
+  action: string;
+  payload: Record<string, unknown>;
+  note: string;
+};
+
 export type AttackCatalogMeta = {
   spec_version: string;
   domain: string;
@@ -1149,6 +1296,30 @@ export type AttackCoverageTactic = {
   short_name: string;
   name: string;
   techniques: AttackCoverageTechnique[];
+};
+
+export type AttackPathHop = {
+  from_id: string;
+  to_id: string;
+  flow_id?: string | null;
+  inferred_techniques: string[];
+  rationale: string;
+};
+export type AttackPath = {
+  id: string;
+  entry_id: string;
+  target_id: string;
+  element_ids: string[];
+  hops: AttackPathHop[];
+  technique_keys: string[];
+  crosses_trust_boundary: boolean;
+  summary: string;
+};
+export type AttackPathReport = {
+  model_id: string;
+  paths: AttackPath[];
+  entry_count: number;
+  target_count: number;
 };
 export type AttackCoverage = {
   spec_version: string;

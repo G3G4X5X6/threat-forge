@@ -19,6 +19,8 @@
   --focus: #1d585c;
   --danger: #6f2a1f;
   --warn: #a34b16;
+  --path-mark: #a34b16;
+  --path-mark-wash: rgba(163, 75, 22, 0.35);
   --success: #275c45;
   --notice: #1d585c;
   --sev-medium: #8a5a12;
@@ -2263,4 +2265,23 @@ select:disabled {
   * { box-shadow: none !important; }
   a[href^="http"]::after { content: " (" attr(href) ")"; font-size: var(--text-xs); color: var(--mute); }
   @page { margin: 14mm; }
+}
+
+
+.attack-cell-on-path {
+  outline: 2px solid var(--path-mark);
+  box-shadow: 0 0 0 1px var(--path-mark-wash);
+}
+.attack-path-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 0.5rem;
+}
+.attack-path-list li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
 }

@@ -19,7 +19,8 @@ export type WorkspaceTab =
   | "reports"
   | "activity"
   | "audit"
-  | "attack";
+  | "attack"
+  | "agent";
 
 export type PaletteCommand = { id: string; label: string; hint?: string; run: () => void };
 
