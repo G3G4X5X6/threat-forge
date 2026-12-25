@@ -16,6 +16,14 @@ export default function IntegrationsSection() {
     queryKey: ["integration-connectors"],
     queryFn: client.listConnectors,
   });
+  const findingsInbox = useQuery({
+    queryKey: ["findings-inbox"],
+    queryFn: client.findingsInbox,
+  });
+  const remediationInbox = useQuery({
+    queryKey: ["remediation-inbox"],
+    queryFn: client.remediationInbox,
+  });
 
   const [kind, setKind] = useState("jira");
   const [name, setName] = useState("");
@@ -216,7 +224,37 @@ export default function IntegrationsSection() {
           </select>
         </label>
         <label className="field field-md">
-          <span>Record id</span>
+          <span>Record</span>
+          {drySource === "finding" ? (
+            <select
+              aria-label="Dry-run finding"
+              value={dryRecordId}
+              onChange={(e) => setDryRecordId(e.target.value)}
+            >
+              <option value="">Select finding…</option>
+              {(findingsInbox.data ?? []).map((row) => (
+                <option key={String(row.id)} value={String(row.id)}>
+                  {String(row.title)} · {String(row.model_name)}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <select
+              aria-label="Dry-run remediation"
+              value={dryRecordId}
+              onChange={(e) => setDryRecordId(e.target.value)}
+            >
+              <option value="">Select remediation…</option>
+              {(remediationInbox.data ?? []).map((row) => (
+                <option key={String(row.id)} value={String(row.id)}>
+                  {String(row.title)} · {String(row.model_name)}
+                </option>
+              ))}
+            </select>
+          )}
+        </label>
+        <label className="field field-md">
+          <span>Or paste id</span>
           <input
             className="search"
             value={dryRecordId}

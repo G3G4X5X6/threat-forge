@@ -17,13 +17,15 @@ function RolesPanel() {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const roles = useQuery({ queryKey: ["roles"], queryFn: client.roles });
+  const permissions = useQuery({ queryKey: ["permissions"], queryFn: client.permissions });
   const [name, setName] = useState("contractor");
+  const [selected, setSelected] = useState<string[]>(["project.read", "model.read"]);
   const create = useMutation({
     mutationFn: () =>
       client.createRole({
         name,
         description: "Custom project role",
-        permissions: ["project.read", "model.read"],
+        permissions: selected,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["roles"] });
@@ -31,17 +33,66 @@ function RolesPanel() {
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
+  const toggle = (key: string) => {
+    setSelected((prev) => (prev.includes(key) ? prev.filter((item) => item !== key) : [...prev, key]));
+  };
+  const catalog = permissions.data ?? [];
   return (
     <section className="admin-block">
       <h2 className="display panel-title">Roles</h2>
       <form
-        className="row"
+        className="stack form-narrow"
         onSubmit={(e) => {
           e.preventDefault();
+          if (!name.trim()) {
+            toast("Role name is required", "error");
+            return;
+          }
+          if (selected.length === 0) {
+            toast("Pick at least one permission", "error");
+            return;
+          }
           create.mutate();
         }}
       >
-        <input className="search field-md" value={name} onChange={(e) => setName(e.target.value)} aria-label="Role name" />
+        <label className="field field-md">
+          <span>Name</span>
+          <input className="search" value={name} onChange={(e) => setName(e.target.value)} aria-label="Role name" />
+        </label>
+        <fieldset className="stack">
+          <legend className="kicker">Permissions</legend>
+          {permissions.isError && (
+            <QueryError
+              message={(permissions.error as Error).message}
+              onRetry={() => void permissions.refetch()}
+            />
+          )}
+          {permissions.isLoading && (
+            <div className="busy" role="status" aria-busy="true">
+              Loading permissions…
+            </div>
+          )}
+          <div className="stack" style={{ maxHeight: 220, overflow: "auto" }}>
+            {catalog.map((row) => {
+              const key = String(row.key ?? "");
+              if (!key) return null;
+              return (
+                <label key={key} className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(key)}
+                    onChange={() => toggle(key)}
+                    aria-label={`Permission ${key}`}
+                  />
+                  <span>
+                    <span className="mono">{key}</span>
+                    {row.description ? <span className="kicker"> — {String(row.description)}</span> : null}
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+        </fieldset>
         <button className="btn" type="submit" disabled={create.isPending}>
           {create.isPending ? "Creating…" : "Create custom role"}
         </button>
