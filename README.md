@@ -2,9 +2,9 @@
 
 > **提醒：** 本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
 
-## Version 2.0.1
+## Version 2.0.2
 
-Threat Forge **2.0.1** builds on 2.0.0 by connecting remaining business flows (Findings Center Risks queue, attack paths in technical reports, permissions catalog for custom roles, inbox-backed integration dry-run). 2.0.0 added deterministic attack-path reasoning, an advanced ATT&CK Attack View, code-to-threat-model drafts (OpenAPI / Dockerfile / Kubernetes), a local advisory AI Agent tab, in-product collaborative presence on Activity (SSE roster; architecture lock still gates writes — not CRDT co-editing), and Administration → Integrations for Jira/GitLab connectors with dry-run issue payloads. See `docs/28-v2-release.md`.
+Threat Forge **2.0.2** builds on 2.0.0 by connecting remaining business flows (Findings Center Risks queue, attack paths in technical reports, permissions catalog for custom roles, inbox-backed integration dry-run). 2.0.0 added deterministic attack-path reasoning, an advanced ATT&CK Attack View, code-to-threat-model drafts (OpenAPI / Dockerfile / Kubernetes), a local advisory AI Agent tab, in-product collaborative presence on Activity (SSE roster; architecture lock still gates writes — not CRDT co-editing), and Administration → Integrations for Jira/GitLab connectors with dry-run issue payloads. See `docs/28-v2-release.md`.
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 

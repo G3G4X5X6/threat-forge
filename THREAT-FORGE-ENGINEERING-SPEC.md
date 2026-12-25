@@ -55,7 +55,7 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.1)
+## v2 status (2.0.2)
 Delivered: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit). AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
@@ -75,9 +75,9 @@ Documentation is code. Keep `docs/`, `schemas/`, `rules/`, migrations, API contr
 
 > **提醒：** 本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
 
-## Version 2.0.1
+## Version 2.0.2
 
-Threat Forge **2.0.1** builds on 2.0.0 by connecting remaining business flows (Findings Center Risks queue, attack paths in technical reports, permissions catalog for custom roles, inbox-backed integration dry-run). 2.0.0 added deterministic attack-path reasoning, an advanced ATT&CK Attack View, code-to-threat-model drafts (OpenAPI / Dockerfile / Kubernetes), a local advisory AI Agent tab, in-product collaborative presence on Activity (SSE roster; architecture lock still gates writes — not CRDT co-editing), and Administration → Integrations for Jira/GitLab connectors with dry-run issue payloads. See `docs/28-v2-release.md`.
+Threat Forge **2.0.2** builds on 2.0.0 by connecting remaining business flows (Findings Center Risks queue, attack paths in technical reports, permissions catalog for custom roles, inbox-backed integration dry-run). 2.0.0 added deterministic attack-path reasoning, an advanced ATT&CK Attack View, code-to-threat-model drafts (OpenAPI / Dockerfile / Kubernetes), a local advisory AI Agent tab, in-product collaborative presence on Activity (SSE roster; architecture lock still gates writes — not CRDT co-editing), and Administration → Integrations for Jira/GitLab connectors with dry-run issue payloads. See `docs/28-v2-release.md`.
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
@@ -261,7 +261,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Run validation and deterministic threat analysis.
 - Review candidates with evidence and explanations, and record a model rule exception so a later Analyze skips that rule.
 - Add further scenarios to a formal threat.
-- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario. Open risks also appear in the Findings Center queue (`/findings/risks`) and in the Projects work hint, each row deep-linking to the model's Risks tab.
+- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario. Risks that are not yet closed (`open`, `in_review`, `treatment_planned`, `deferred`) appear in the Findings Center queue (`/findings/risks`) and in the Projects work hint, each row deep-linking to the model's Risks tab. Choosing **mitigate**, implementing the linked control, attaching evidence, and recording a **pass** verification advances the risk to `mitigated` and resolves the twin finding/remediation created on accept, so the release gate is not left stranded on `treatment_planned`.
 - Map threats to controls and verify implementations.
 - Track findings and remediation, including SARIF scanner import into Findings (not Threats).
 - Compare revisions and produce technical/executive reports.
@@ -1585,7 +1585,7 @@ A policy naming a severity the platform does not have is rejected rather than si
 
 # SOURCE: `docs/28-v2-release.md`
 
-> **2.0.1** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
+> **2.0.2** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
 
 # Threat Forge 2.0.0
 
