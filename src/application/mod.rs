@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use utoipa::ToSchema;
 
 pub mod v1;
+pub mod v2;
 
 use crate::auth::{generate_session_token, hash_password, hash_token, verify_password};
 use crate::canonical::{ArchitectureDiff, CanonicalModel};
