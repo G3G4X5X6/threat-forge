@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Threat Forge</title>
+    <meta
+      name="description"
+      content="Threat Forge is a security-engineer-first threat modeling IDE. Rules produce threat candidates; a person reviews them before they become threats."
+    />
+    <link rel="canonical" href="https://g3g4x5x6.github.io/threat-forge/" />
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="alternate icon" href="./favicon.png" type="image/png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Archivo:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Source+Serif+4:opsz,wght@8..60,500;8..60,650&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+
+    <p class="notice" lang="zh-Hans">
+      <strong>提醒：</strong>本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
+    </p>
+
+    <header class="mast">
+      <div class="mast-inner">
+        <a class="brand" href="./">
+          <img src="./favicon.svg" width="32" height="32" alt="" />
+          <span>Threat Forge</span>
+        </a>
+        <nav class="mast-nav" aria-label="Page">
+          <a href="#capabilities">Capabilities</a>
+          <a href="#flow">Core flow</a>
+          <a href="#start">Quick start</a>
+          <a href="https://github.com/G3G4X5X6/threat-forge">GitHub repository</a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main">
+      <section class="hero">
+        <p class="version">Current version: <strong>2.0.3</strong></p>
+        <h1>A security-engineer-first threat modeling IDE.</h1>
+        <p class="lede">
+          Threat Forge takes a security engineer from an architecture model to reviewed threats, risks, controls, and reports.
+          Analysis is driven by YAML rules. A rule produces a threat candidate, and that candidate becomes a threat only after a person reviews it.
+        </p>
+        <p class="lede-zh" lang="zh-Hans">专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。</p>
+        <p class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/G3G4X5X6/threat-forge">Open the GitHub repository</a>
+          <a class="btn" href="#start">Quick start</a>
+        </p>
+      </section>
+
+      <section class="band" id="capabilities">
+        <h2>What you can do</h2>
+        <dl class="caps">
+          <div>
+            <dt>Architecture canvas</dt>
+            <dd>Draw the system under review. The canonical model is the source of truth; the canvas is a view of that model.</dd>
+          </div>
+          <div>
+            <dt>YAML rules</dt>
+            <dd>Analyze the model with rule packs written in the built-in expression DSL, including <code>rule test</code> and <code>rule simulate</code>.</dd>
+          </div>
+          <div>
+            <dt>Human review of threat candidates</dt>
+            <dd>Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own.</dd>
+          </div>
+          <div>
+            <dt>Deterministic attack paths</dt>
+            <dd>Attack-path reasoning over the architecture graph: entry-to-asset paths, with ATT&amp;CK techniques inferred on each hop. Paths are suggestions for review. No path creates a threat without human acceptance.</dd>
+          </div>
+          <div>
+            <dt>ATT&amp;CK Attack View</dt>
+            <dd>Coverage matrix, Navigator export, and path-linked highlighting. Selecting a path highlights its techniques and architecture elements.</dd>
+          </div>
+          <div>
+            <dt>Code-to-threat-model drafts</dt>
+            <dd>OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft. The draft still goes through import review before it is committed.</dd>
+          </div>
+          <div>
+            <dt>Local advisory AI Agent</dt>
+            <dd>The Agent tab can call the existing engines and cite rule, element, and path ids. It does not invent evidence, and it does not accept candidates.</dd>
+          </div>
+          <div>
+            <dt>Reports</dt>
+            <dd>Technical and executive Markdown reports. Technical reports include the reasoned attack paths.</dd>
+          </div>
+          <div>
+            <dt>Findings Center</dt>
+            <dd>Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.</dd>
+          </div>
+          <div>
+            <dt>Mitigate risks</dt>
+            <dd>A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.</dd>
+          </div>
+          <div>
+            <dt>Reuse templates and exports</dt>
+            <dd>A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.</dd>
+          </div>
+          <div>
+            <dt>Custom roles</dt>
+            <dd>Administration → Access loads the permissions catalog when creating a custom role.</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="band band-ink" id="flow">
+        <h2>Core flow</h2>
+        <p class="flow-note">A rule stops at a candidate. Human review is the gate that creates a threat.</p>
+        <ol class="flow">
+          <li>Threat Model</li>
+          <li>Architecture</li>
+          <li>Analysis Run</li>
+          <li>Rule Engine</li>
+          <li class="gate">Threat Candidate</li>
+          <li class="gate">Human Review</li>
+          <li>Threat</li>
+          <li>Threat Scenario</li>
+          <li>Risk</li>
+          <li>Treatment</li>
+          <li>Control</li>
+          <li>Verification</li>
+        </ol>
+      </section>
+
+      <section class="band" id="limits">
+        <h2>Presence and connectors</h2>
+        <div class="split">
+          <article>
+            <h3>Collaboration is presence</h3>
+            <p>
+              Collaboration in the product is presence on the Activity tab (who is viewing or editing, over SSE).
+              The architecture lock still gates writes. This is not CRDT co-editing.
+            </p>
+          </article>
+          <article>
+            <h3>Jira and GitLab dry-run</h3>
+            <p>
+              Administration → Integrations holds Jira and GitLab connectors. Dry-run can pick findings or remediation from the inbox and build issue payloads.
+              Creating or updating issues on a real Jira or GitLab tenant needs credentials supplied by the operator at runtime.
+            </p>
+          </article>
+        </div>
+      </section>
+
+      <section class="band" id="start">
+        <h2>Quick start</h2>
+        <p>SQLite, one container:</p>
+        <figure class="code">
+          <figcaption>
+            <span>SQLite compose</span>
+            <button type="button" class="copy" data-copy="sqlite-compose">Copy</button>
+          </figcaption>
+          <pre id="sqlite-compose"><code>openssl rand -base64 32   # put this in THREAT_FORGE_ENCRYPTION_KEY
+docker compose up --build # http://127.0.0.1:8080</code></pre>
+        </figure>
+        <p>
+          <code>THREAT_FORGE_ENCRYPTION_KEY</code> is optional for running the product.
+          Without it, two-factor enrolment is refused rather than storing a plaintext secret.
+        </p>
+        <p>PostgreSQL production stack:</p>
+        <figure class="code">
+          <figcaption>
+            <span>Postgres compose</span>
+            <button type="button" class="copy" data-copy="pg-compose">Copy</button>
+          </figcaption>
+          <pre id="pg-compose"><code>cp .env.example .env
+# set POSTGRES_PASSWORD and THREAT_FORGE_ENCRYPTION_KEY in .env
+docker compose -f docker-compose.prod.yml up -d --build   # http://127.0.0.1:8080</code></pre>
+        </figure>
+        <p>The image embeds the frontend bundle and runs as a non-root user.</p>
+      </section>
+
+      <section class="band" id="mvp">
+        <h2>MVP</h2>
+        <p>The MVP binary covers the closed loop:</p>
+        <ol class="plain">
+          <li>First-run setup (organization + owner, Argon2id)</li>
+          <li>Projects and threat models</li>
+          <li>Architecture canvas (canonical model is the source of truth)</li>
+          <li>Validation engine and YAML rule analysis (built-in expression DSL) via SQLite jobs</li>
+          <li>Candidate review → Threat / Scenario / Risk / Control / Finding / Evidence</li>
+          <li>Technical and executive Markdown reports</li>
+          <li>CLI <code>server</code>, <code>migrate</code>, <code>validate</code>, <code>analyze</code>, <code>rule test|simulate</code>, <code>backup</code>/<code>restore</code></li>
+          <li>REST <code>/api/v1</code>, OpenAPI at <code>/api/v1/openapi.json</code>, job SSE</li>
+          <li>Optional TOTP second factor with single-use recovery codes</li>
+        </ol>
+      </section>
+
+      <section class="band" id="runtime">
+        <h2>Runtime</h2>
+        <p>
+          A single Rust binary embeds the React frontend and runs HTTP, SSE, domain engines and persistent jobs
+          (SQLite by default, or PostgreSQL when <code>DATABASE_URL</code> starts with <code>postgres://</code>).
+        </p>
+        <figure class="code">
+          <figcaption>
+            <span>Local run</span>
+            <button type="button" class="copy" data-copy="local-run">Copy</button>
+          </figcaption>
+          <pre id="local-run"><code># backend
+cargo run -- server --dev --bind 127.0.0.1:8080
+
+# frontend (dev)
+cd web &amp;&amp; npm install &amp;&amp; npm run dev
+
+# production image of the UI, then one binary
+cd web &amp;&amp; npm install &amp;&amp; npm run build
+cargo run --release -- server</code></pre>
+        </figure>
+        <p>Data directory defaults to <code>./.threat-forge-home</code> or <code>$THREAT_FORGE_HOME</code>.</p>
+        <p>Headless CI:</p>
+        <figure class="code">
+          <figcaption>
+            <span>Validate and analyze</span>
+            <button type="button" class="copy" data-copy="headless">Copy</button>
+          </figcaption>
+          <pre id="headless"><code>cargo run -- validate --model examples/example-threat-model.yaml
+cargo run -- analyze --model examples/example-threat-model.yaml
+# exit 0 pass, 1 findings, 2 validation error, 3 runtime error</code></pre>
+        </figure>
+      </section>
+
+      <section class="band" id="mfa">
+        <h2>Two-factor authentication</h2>
+        <p>Set <code>THREAT_FORGE_ENCRYPTION_KEY</code> to base64-encoded 32 random bytes to enable TOTP enrolment:</p>
+        <figure class="code">
+          <figcaption>
+            <span>Encryption key</span>
+            <button type="button" class="copy" data-copy="mfa-key">Copy</button>
+          </figcaption>
+          <pre id="mfa-key"><code>export THREAT_FORGE_ENCRYPTION_KEY="$(openssl rand -base64 32)"</code></pre>
+        </figure>
+        <p>
+          Without it the product runs normally, but enrolment is refused rather than storing a plaintext secret.
+          The account menu has a Two-factor authentication panel; sign-in asks for a code or a recovery code once a factor is confirmed.
+        </p>
+      </section>
+
+      <section class="band" id="stack">
+        <h2>Stack</h2>
+        <p>Rust + Axum + Tokio + SQLx + SQLite (default) / PostgreSQL (optional) + React/TypeScript/Vite + XYFlow + utoipa + SSE.</p>
+        <p>
+          Source, engineering docs, and the current README live in the
+          <a href="https://github.com/G3G4X5X6/threat-forge">GitHub repository</a>.
+        </p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <p class="notice-foot" lang="zh-Hans">
+        <strong>提醒：</strong>本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
+      </p>
+      <div class="foot-inner">
+        <p>
+          Threat Forge, current version 2.0.3.
+          <a href="https://github.com/G3G4X5X6/threat-forge">github.com/G3G4X5X6/threat-forge</a>
+        </p>
+      </div>
+    </footer>
+
+    <script src="./site.js"></script>
+  </body>
+</html>
