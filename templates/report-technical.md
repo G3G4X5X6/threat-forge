@@ -29,6 +29,9 @@
 ### Data
 {{architecture.data}}
 
+## Attack paths
+{{attack_paths}}
+
 ## Threats
 {{threats}}
 
