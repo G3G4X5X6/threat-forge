@@ -1,4 +1,4 @@
-> **2.0.2** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
+> **2.0.3** closes mitigate risks once every linked control is settled (verified or not applicable), whichever comes first, and re-checks after a control is marked not applicable, deleted, or linked. It also lets a template or an exported model be applied to more than one threat model by giving colliding architecture ids fresh ids. **2.0.2** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
 
 # Threat Forge 2.0.0
 
