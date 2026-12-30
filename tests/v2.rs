@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.5");
+    assert_eq!(body["version"], "2.0.6");
 }
 
 #[tokio::test]
@@ -1018,7 +1018,7 @@ async fn new_project(app: &axum::Router, token: &str) -> String {
         token,
         "POST",
         "/api/v1/projects",
-        Some(json!({"name": "Regression", "description": "2.0.5"})),
+        Some(json!({"name": "Regression", "description": "2.0.6"})),
     )
     .await;
     project["id"].as_str().unwrap().to_string()
@@ -1669,4 +1669,322 @@ async fn template_and_export_import_work_on_a_second_model() {
         }
     }
     assert!(refs > 0, "exported candidates carry affected elements");
+}
+
+#[tokio::test]
+async fn unfinished_findings_and_remediation_stay_in_inbox_and_work_counts() {
+    // Marking work in_progress used to drop it from Findings Center / dashboard counts while the
+    // release gate still treated it as open. Unfinished = open + in_progress.
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/projects")
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"name": "Unfinished Project", "description": null}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "project {}",
+        res.status()
+    );
+    let project_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/projects/{project_id}/threat-models"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"name": "Unfinished Model", "profile": "web-api", "environment": "production"})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(res.status(), StatusCode::OK | StatusCode::CREATED),
+        "model {}",
+        res.status()
+    );
+    let model_id = json_body(res).await["id"].as_str().unwrap().to_string();
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/threat-models/{model_id}/apply-template"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"template_id": "tmpl-rest-api"}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "apply-template");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!(
+                    "/api/v1/threat-models/{model_id}/analyze?wait=true"
+                ))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from("{}".to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let analyze_status = res.status();
+    let analyze_body = json_body(res).await;
+    assert_eq!(
+        analyze_status,
+        StatusCode::OK,
+        "analyze {analyze_status} {analyze_body}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/threat-models/{model_id}/candidates"))
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "list candidates");
+    let candidates = json_body(res).await;
+    let candidate_id = candidates
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["status"] == "candidate")
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_string)
+        })
+        .expect("pending candidate");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/candidates/{candidate_id}/accept"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "accept candidate");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/findings")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "findings inbox");
+    let findings = json_body(res).await;
+    let finding_id = findings
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["model_id"] == model_id)
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_string)
+        })
+        .expect("finding from accept");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/remediation")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "remediation inbox");
+    let rem = json_body(res).await;
+    let task_id = rem
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["finding_id"] == finding_id)
+                .and_then(|row| row["id"].as_str())
+                .map(str::to_string)
+        })
+        .expect("remediation from accept");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/findings/{finding_id}"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"status": "in_progress"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "patch finding");
+    assert_eq!(json_body(res).await["status"], "in_progress");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/remediation/{task_id}"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"status": "in_progress"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "patch remediation");
+    assert_eq!(json_body(res).await["status"], "in_progress");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/remediation")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::OK,
+        "remediation inbox after progress"
+    );
+    let rem_inbox = json_body(res).await;
+    assert!(
+        rem_inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == task_id && row["status"] == "in_progress"),
+        "in_progress remediation must stay in inbox: {rem_inbox}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/dashboard")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "dashboard");
+    let dash = json_body(res).await;
+    assert!(
+        dash["open_findings"].as_i64().unwrap() >= 1,
+        "in_progress finding must count as open work: {dash}"
+    );
+    assert!(
+        dash["open_remediation"].as_i64().unwrap() >= 1,
+        "in_progress remediation must count as open work: {dash}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/findings")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "findings after progress");
+    let findings_after = json_body(res).await;
+    let finding_after = findings_after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == finding_id)
+        .expect("finding still listed");
+    assert!(
+        finding_after["open_remediation"].as_i64().unwrap() >= 1,
+        "finding open_remediation must count in_progress tasks: {finding_after}"
+    );
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/remediation/{task_id}"))
+                .header("authorization", format!("Bearer {token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(json!({"status": "done"}).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "mark remediation done");
+
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/remediation")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "remediation inbox after done");
+    let rem_after_done = json_body(res).await;
+    assert!(
+        rem_after_done
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != task_id),
+        "done remediation must leave inbox: {rem_after_done}"
+    );
 }
