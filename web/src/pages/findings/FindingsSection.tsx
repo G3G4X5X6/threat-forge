@@ -10,7 +10,7 @@ import { useUi } from "../../store";
 export default function FindingsSection() {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
-  const [statusFilter, setStatusFilter] = useState("open");
+  const [statusFilter, setStatusFilter] = useState("unfinished");
   const [query, setQuery] = useState("");
   const findings = useQuery({ queryKey: ["findings-inbox"], queryFn: client.findingsInbox });
   const patchFinding = useMutation({
@@ -27,7 +27,12 @@ export default function FindingsSection() {
   const visibleFindings = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (findings.data ?? []).filter((row) => {
-      if (statusFilter !== "all" && String(row.status) !== statusFilter) return false;
+      const status = String(row.status);
+      if (statusFilter === "unfinished") {
+        if (status !== "open" && status !== "in_progress") return false;
+      } else if (statusFilter !== "all" && status !== statusFilter) {
+        return false;
+      }
       if (!q) return true;
       return [row.title, row.project_name, row.model_name, row.severity, row.status, row.source]
         .map((v) => String(v ?? "").toLowerCase())
@@ -44,6 +49,7 @@ export default function FindingsSection() {
           onChange={(e) => setStatusFilter(e.target.value)}
           aria-label="Finding status filter"
         >
+          <option value="unfinished">Unfinished</option>
           <option value="open">Open</option>
           <option value="in_progress">In progress</option>
           <option value="resolved">Resolved</option>

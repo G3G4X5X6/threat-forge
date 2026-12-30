@@ -28,12 +28,12 @@ export const FINDING_SECTIONS = [
   {
     id: "findings",
     label: "Findings",
-    blurb: "Accepted threats and imported SARIF results, newest first.",
+    blurb: "Accepted threats and imported SARIF results, defaulting to unfinished (open and in progress).",
   },
   {
     id: "remediation",
     label: "Remediation",
-    blurb: "Tasks still marked open across all models.",
+    blurb: "Unfinished tasks (open and in progress) across all models.",
   },
 ] as const;
 

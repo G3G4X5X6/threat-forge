@@ -3,16 +3,22 @@ import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { client } from "../../api";
 import QueryError from "../../components/QueryError";
-import { formatDate } from "../../lib/copy";
+import { formatDate, prettyStatus, statusChipClass } from "../../lib/copy";
 import { remediationWorkspaceHref } from "../../lib/inbox";
+
+/** Unfinished work matches the release-gate idea of open: `open` and `in_progress`. */
+function isUnfinishedRemediation(status: unknown): boolean {
+  const key = String(status ?? "").toLowerCase();
+  return key === "open" || key === "in_progress";
+}
 
 export default function RemediationSection() {
   const remediation = useQuery({
     queryKey: ["remediation-inbox"],
     queryFn: client.remediationInbox,
   });
-  const openRemediation = useMemo(
-    () => (remediation.data ?? []).filter((row) => String(row.status) === "open"),
+  const unfinished = useMemo(
+    () => (remediation.data ?? []).filter((row) => isUnfinishedRemediation(row.status)),
     [remediation.data],
   );
   return (
@@ -29,6 +35,7 @@ export default function RemediationSection() {
             <thead>
               <tr>
                 <th scope="col">Task</th>
+                <th scope="col">Status</th>
                 <th scope="col">Finding</th>
                 <th scope="col">Project</th>
                 <th scope="col">Model</th>
@@ -40,23 +47,28 @@ export default function RemediationSection() {
             <tbody>
               {remediation.isLoading && (
                 <tr>
-                  <td colSpan={7} className="empty-row">
+                  <td colSpan={8} className="empty-row">
                     <span className="busy" role="status" aria-busy="true">Loading…</span>
                   </td>
                 </tr>
               )}
-              {openRemediation.length === 0 ? (
+              {unfinished.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="empty-row">
-                    No open remediation tasks.
+                  <td colSpan={8} className="empty-row">
+                    No unfinished remediation tasks.
                   </td>
                 </tr>
               ) : (
-                openRemediation.map((row) => {
+                unfinished.map((row) => {
                   const href = remediationWorkspaceHref(String(row.model_id), String(row.id));
                   return (
                     <tr key={String(row.id)}>
                       <td>{String(row.title)}</td>
+                      <td>
+                        <span className={statusChipClass(row.status)}>
+                          {prettyStatus(String(row.status))}
+                        </span>
+                      </td>
                       <td>{String(row.finding_title)}</td>
                       <td>{String(row.project_name)}</td>
                       <td>
