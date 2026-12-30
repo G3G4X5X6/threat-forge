@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.40");
+    assert_eq!(body["version"], "2.0.41");
 }
 
 #[tokio::test]
@@ -3633,4 +3633,391 @@ async fn import_and_restore_enforce_risk_override_and_valid_risk_statuses() {
         .find(|r| r["id"] == risk1_id)
         .unwrap();
     assert_eq!(r1["status"], "accepted", "risk1 restored to accepted: {r1}");
+}
+
+#[tokio::test]
+async fn snapshot_restore_enforces_model_approve_and_publish_gate() {
+    let (app, _dir) = boot().await;
+    let owner = setup_and_login(&app).await;
+
+    // A member holds model.write but not model.approve.
+    let (status, invited) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        Some(json!({
+            "email": "member-restore-guard@example.com",
+            "password": "password-password-2",
+            "display_name": "Member Restore Guard",
+            "role": "member"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{invited}");
+    let member = login_as(
+        &app,
+        "member-restore-guard@example.com",
+        "password-password-2",
+    )
+    .await;
+
+    let (_, project) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "Restore Lifecycle Guard"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (status, model) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "Restore Guard Model", "description": "initial"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "{model}"
+    );
+    let model_id = model["id"].as_str().unwrap().to_string();
+
+    let set_arch = |token: String, node_id: &'static str| {
+        let app = app.clone();
+        let model_id = model_id.clone();
+        async move {
+            let (st, body) = call(
+                &app,
+                &token,
+                "PUT",
+                &format!("/api/v1/threat-models/{model_id}/architecture"),
+                Some(json!({
+                    "elements": [
+                        {"id": "api", "type": "process", "name": "API"},
+                        {"id": node_id, "type": "process", "name": node_id}
+                    ],
+                    "flows": [],
+                    "boundaries": []
+                })),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "set_arch({node_id}): {body}");
+        }
+    };
+
+    let take_snapshot = |token: String, name: &'static str| {
+        let app = app.clone();
+        let model_id = model_id.clone();
+        async move {
+            let (st, body) = call(
+                &app,
+                &token,
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/snapshots"),
+                Some(json!({"name": name})),
+            )
+            .await;
+            assert!(
+                matches!(st, StatusCode::OK | StatusCode::CREATED),
+                "take_snapshot({name}): {body}"
+            );
+            body["id"].as_str().unwrap().to_string()
+        }
+    };
+
+    let element_ids = || {
+        let app = app.clone();
+        let owner = owner.clone();
+        let model_id = model_id.clone();
+        async move {
+            let (st, arch) = call(
+                &app,
+                &owner,
+                "GET",
+                &format!("/api/v1/threat-models/{model_id}/architecture"),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{arch}");
+            let mut ids: Vec<String> = arch["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| e["id"].as_str().unwrap().to_string())
+                .collect();
+            ids.sort();
+            ids
+        }
+    };
+
+    let model_status = || {
+        let app = app.clone();
+        let owner = owner.clone();
+        let model_id = model_id.clone();
+        async move {
+            let (st, m) = call(
+                &app,
+                &owner,
+                "GET",
+                &format!("/api/v1/threat-models/{model_id}"),
+                None,
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "{m}");
+            m["status"].as_str().unwrap().to_string()
+        }
+    };
+
+    // 1. Capture snapshots across draft -> in_review -> approved -> published (clean & blocked).
+    set_arch(owner.clone(), "draft_node").await;
+    let draft_snap = take_snapshot(owner.clone(), "draft-snap").await;
+
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "in_review"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    set_arch(owner.clone(), "in_review_node").await;
+    let in_review_snap = take_snapshot(owner.clone(), "in-review-snap").await;
+
+    // Confirm member cannot approve via transition directly.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "approved"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "approved"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    set_arch(owner.clone(), "approved_node").await;
+    let approved_snap = take_snapshot(owner.clone(), "approved-snap").await;
+
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "published"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    set_arch(owner.clone(), "published_clean_node").await;
+    let published_clean_snap = take_snapshot(owner.clone(), "published-clean-snap").await;
+
+    // Add a release-gate blocker (open high DREAD risk) after publish and snapshot while published.
+    let (st, high_risk) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        Some(json!({
+            "title": "Post-Publish High Risk",
+            "breakdown": {
+                "method": "dread",
+                "factors": [
+                    {"factor": "damage", "value": 8},
+                    {"factor": "reproducibility", "value": 8},
+                    {"factor": "exploitability", "value": 8},
+                    {"factor": "affected_users", "value": 8},
+                    {"factor": "discoverability", "value": 8}
+                ]
+            }
+        })),
+    )
+    .await;
+    assert!(
+        matches!(st, StatusCode::OK | StatusCode::CREATED),
+        "{high_risk}"
+    );
+    let high_risk_id = high_risk["id"].as_str().unwrap().to_string();
+    set_arch(owner.clone(), "published_blocked_node").await;
+    let published_blocked_snap = take_snapshot(owner.clone(), "published-blocked-snap").await;
+
+    // Move model back to in_review with distinct live architecture and clean risks.
+    let (st, _) = call(
+        &app,
+        &owner,
+        "DELETE",
+        &format!("/api/v1/risks/{high_risk_id}"),
+        None,
+    )
+    .await;
+    assert!(matches!(st, StatusCode::OK | StatusCode::NO_CONTENT));
+    let (st, _) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "archived"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "draft"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/transition"),
+        Some(json!({"status": "in_review"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    set_arch(owner.clone(), "live_node").await;
+    assert_eq!(model_status().await, "in_review");
+    assert_eq!(element_ids().await, vec!["api", "live_node"]);
+
+    // 2. Member restoring an approved snapshot onto an in_review model -> 403, no mutation.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{approved_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(model_status().await, "in_review");
+    assert_eq!(element_ids().await, vec!["api", "live_node"]);
+
+    // 3. Member restoring a published snapshot onto a non-published model -> 403, no mutation.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{published_clean_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(model_status().await, "in_review");
+    assert_eq!(element_ids().await, vec!["api", "live_node"]);
+
+    // 4. Member restoring draft and in_review snapshots -> 200 still works.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{draft_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(model_status().await, "draft");
+    assert_eq!(element_ids().await, vec!["api", "draft_node"]);
+
+    // Member still cannot restore approved onto draft -> 403, no mutation.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{approved_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(model_status().await, "draft");
+    assert_eq!(element_ids().await, vec!["api", "draft_node"]);
+
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{in_review_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(model_status().await, "in_review");
+    assert_eq!(element_ids().await, vec!["api", "in_review_node"]);
+
+    // 5. Owner restoring an approved snapshot -> 200, status becomes approved.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/snapshots/{approved_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(model_status().await, "approved");
+    assert_eq!(element_ids().await, vec!["api", "approved_node"]);
+
+    // 6. Owner restoring a blocked published snapshot from approved -> 400, no mutation.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/snapshots/{published_blocked_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    let msg = body.to_string();
+    assert!(
+        msg.contains("cannot publish while the release gate blocks it")
+            && msg.contains("open_high_risk"),
+        "expected release gate blocker message: {body}"
+    );
+    assert_eq!(model_status().await, "approved");
+    assert_eq!(element_ids().await, vec!["api", "approved_node"]);
+
+    // 7. Owner restoring a clean published snapshot -> 200, status becomes published.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/snapshots/{published_clean_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(model_status().await, "published");
+    assert_eq!(element_ids().await, vec!["api", "published_clean_node"]);
+
+    // 8. Even when the model is already published, restoring a published snapshot with a
+    // release-gate blocker is refused with 400 and leaves architecture and status untouched.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/snapshots/{published_blocked_snap}/restore"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{body}");
+    let msg = body.to_string();
+    assert!(
+        msg.contains("cannot publish while the release gate blocks it")
+            && msg.contains("open_high_risk"),
+        "expected release gate blocker message while published: {body}"
+    );
+    assert_eq!(model_status().await, "published");
+    assert_eq!(element_ids().await, vec!["api", "published_clean_node"]);
 }

@@ -64,8 +64,10 @@ pub struct CanonicalModel {
     pub architecture_locked: Option<bool>,
     /// Lifecycle (`draft`, `in_review`, `approved`, `published`, `archived`). Present
     /// on export and revision snapshots so restore can roll it back, including a jump
-    /// the transition graph would reject. Older files omit it. File import does not
-    /// change it, and restore does not fire the publish analysis trigger.
+    /// the transition graph would reject. Restoring into `approved` or `published` from a
+    /// different status requires `model.approve`, and restoring a `published` snapshot
+    /// enforces validation and the release gate before writing. Older files omit it. File
+    /// import does not change it, and restore does not fire the publish analysis trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     /// Release gate policy. Present on export and revision snapshots: the stored policy
