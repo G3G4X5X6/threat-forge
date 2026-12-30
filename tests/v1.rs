@@ -16504,3 +16504,149 @@ async fn accepting_or_rejecting_a_reopened_candidate_clears_the_old_suppression_
     assert_eq!(row["status"], "suppressed", "{row}");
     assert_eq!(row["suppression_expires_at"], "2099-01-01", "{row}");
 }
+
+#[tokio::test]
+async fn accepting_a_reopened_candidate_clears_the_old_suppression_reason() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    assert!(pending.len() >= 4, "{}", pending.len());
+    let ids: Vec<String> = pending[..4]
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+
+    // Suppress with an expiry that has already passed, so each row is pending again and
+    // keeps the earlier suppression reason.
+    for id in &ids {
+        let (status, suppressed) = app
+            .json(
+                "POST",
+                &format!("/api/v1/candidates/{id}/suppress"),
+                Some(json!({"reason": "temporary exception", "expires_at": "2020-01-01"})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{suppressed}");
+        let row = candidate_row(&app, &token, &model_id, id).await;
+        assert_eq!(row["status"], "candidate", "{row}");
+        assert_eq!(row["suppression_reason"], "temporary exception", "{row}");
+    }
+
+    // Single accept: the earlier suppression reason no longer describes the decision.
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/accept", ids[0]),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+    assert!(accepted["suppression_reason"].is_null(), "{accepted}");
+    let row = candidate_row(&app, &token, &model_id, &ids[0]).await;
+    assert_eq!(row["status"], "accepted", "{row}");
+    assert!(row["suppression_reason"].is_null(), "{row}");
+
+    // Bulk accept behaves the same way.
+    let (status, bulk) = app
+        .json(
+            "POST",
+            "/api/v1/candidates/bulk",
+            Some(json!({"action": "accept", "ids": [ids[1]]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    let row = candidate_row(&app, &token, &model_id, &ids[1]).await;
+    assert_eq!(row["status"], "accepted", "{row}");
+    assert!(row["suppression_reason"].is_null(), "{row}");
+
+    // Reject still records the rejection reason in place of the suppression reason.
+    let (status, rejected) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/reject", ids[2]),
+            Some(json!({"reason": "not applicable after review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(
+        rejected["suppression_reason"], "not applicable after review",
+        "{rejected}"
+    );
+
+    // A reopened candidate that is still pending keeps the earlier suppression reason, and
+    // suppressing it again records the new suppression's own reason.
+    let row = candidate_row(&app, &token, &model_id, &ids[3]).await;
+    assert_eq!(row["status"], "candidate", "{row}");
+    assert_eq!(row["suppression_reason"], "temporary exception", "{row}");
+    let (status, again) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/suppress", ids[3]),
+            Some(json!({"reason": "still excepted", "expires_at": "2099-01-01"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let row = candidate_row(&app, &token, &model_id, &ids[3]).await;
+    assert_eq!(row["status"], "suppressed", "{row}");
+    assert_eq!(row["suppression_reason"], "still excepted", "{row}");
+    // An active suppression cannot be accepted, so its reason is never cleared.
+    let (status, conflict) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/accept", ids[3]),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    let row = candidate_row(&app, &token, &model_id, &ids[3]).await;
+    assert_eq!(row["status"], "suppressed", "{row}");
+    assert_eq!(row["suppression_reason"], "still excepted", "{row}");
+
+    // The export carries the cleared reason as absent for the accepted rows.
+    let (status, exported) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{exported}");
+    assert!(
+        !exported.to_string().contains("temporary exception"),
+        "{exported}"
+    );
+}
+
+#[tokio::test]
+async fn import_keeps_a_reason_stored_on_an_accepted_candidate() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Import accepted reason").await;
+    let doc = "schema_version: \"1.0\"\nid: tm-import-accepted\nname: Import accepted\nelements:\n  - id: api\n    type: process\n    name: API\nflows: []\nsecurity:\n  threats: []\n  scenarios: []\n  risks: []\n  controls: []\n  candidates:\n    - id: cand-acc-1\n      rule_id: stride.spoofing-unauthenticated-entry\n      rule_version: \"1\"\n      fingerprint: fp-import-accepted\n      title: Imported accepted candidate\n      status: accepted\n      suppression_reason: kept from partner file\n";
+    let (status, committed) = app.import_and_commit(&token, &model_id, doc).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["status"], "accepted", "{listed}");
+    assert_eq!(
+        listed[0]["suppression_reason"], "kept from partner file",
+        "{listed}"
+    );
+}
