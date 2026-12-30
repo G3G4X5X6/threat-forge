@@ -62,7 +62,13 @@ describe("Findings Center queues", () => {
     expect(risksSection).toContain("No open risks waiting for treatment, and no expired acceptances.");
     expect(findingsSection).toContain("Finding status filter");
     expect(findingsSection).toContain("No findings match this filter.");
-    expect(remediationSection).toContain("No open remediation tasks.");
+    expect(remediationSection).toContain("No unfinished remediation tasks.");
+    expect(remediationSection).toContain("isUnfinishedRemediation");
+    expect(remediationSection).toContain("prettyStatus");
+    expect(findingsSection).toContain('useState("unfinished")');
+    expect(findingsSection).toContain('option value="unfinished"');
+    expect(findingSections).toContain("Unfinished tasks (open and in progress)");
+    expect(findingSections).toContain("defaulting to unfinished");
     // The queue order lives in the registry, which the layout renders as-is.
     expect(findingSections.indexOf('id: "candidates"')).toBeLessThan(findingSections.indexOf('id: "controls"'));
     expect(findingSections.indexOf('id: "controls"')).toBeLessThan(findingSections.indexOf('id: "findings"'));
