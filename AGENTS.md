@@ -45,8 +45,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.5)
-Delivered through 2.0.5: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, and acceptance review dates that return expired acceptances to the Risks inbox. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.6)
+Delivered through 2.0.6: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox, and unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
