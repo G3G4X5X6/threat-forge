@@ -55,7 +55,7 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.3)
+## v2 status (2.0.4)
 Delivered: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit). AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
@@ -81,7 +81,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.3**.
+Current version: **2.0.4**.
 
 ## What you can do
 
@@ -1619,6 +1619,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.4** closes the mitigate verification loop: a later failed or partial verification, or an unsettled control change, reopens an already mitigated risk; parking a risk as treatment_planned auto-closes when mitigate/lifecycle controls are already settled; security requirements cannot be marked verified via PATCH (verify endpoint + evidence only); and the Requirements UI links threats/controls, search, evidence, and pass/fail verification.
 
 > **2.0.3** closes mitigate risks once every linked control is settled (verified or not applicable), whichever comes first, and re-checks after a control is marked not applicable, deleted, or linked. It also lets a template or an exported model be applied to more than one threat model by giving colliding architecture ids fresh ids. **2.0.2** connects remaining business flows on top of 2.0.0: Findings Center **Risks** queue (with Projects work-hint deep links), technical reports include reasoned **Attack paths**, Administration → Access loads the permissions catalog for custom roles, and Integrations dry-run can pick findings/remediation from the inbox.
 
