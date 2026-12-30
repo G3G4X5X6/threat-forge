@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   suppressionExpiryLine,
+  suppressionExpiryShown,
   suppressionExpirySuffix,
   suppressionHasExpired,
 } from "./suppression-expiry";
@@ -48,5 +49,17 @@ describe("candidate suppression expiry", () => {
     );
     expect(suppressionExpiryLine("2027-01-01", now)).toBe("Suppression expires 2027-01-01");
     expect(suppressionExpiryLine(null, now)).toBe("");
+  });
+});
+
+describe("candidate suppression expiry by status", () => {
+  it("hides a leftover suppression expiry once the candidate is accepted or rejected", () => {
+    expect(suppressionExpiryShown("accepted")).toBe(false);
+    expect(suppressionExpiryShown("rejected")).toBe(false);
+  });
+
+  it("shows the suppression expiry while suppressed or pending review again", () => {
+    expect(suppressionExpiryShown("suppressed")).toBe(true);
+    expect(suppressionExpiryShown("candidate")).toBe(true);
   });
 });

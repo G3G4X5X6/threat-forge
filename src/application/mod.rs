@@ -4612,7 +4612,7 @@ pub async fn review_candidate(
             let risk_def = v1::default_risk_def(pool, &ctx.organization_id).await?;
             let mut tx = pool.begin().await?;
             crate::sql!(
-                "UPDATE threat_candidates SET status='accepted', reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                "UPDATE threat_candidates SET status='accepted', suppression_expires_at=NULL, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
             )
             .bind(&ctx.user_id)
             .bind(&ts)
@@ -4629,7 +4629,7 @@ pub async fn review_candidate(
                 return Err(AppError::Validation("rejection requires a reason".into()));
             }
             crate::sql!(
-                "UPDATE threat_candidates SET status='rejected', suppression_reason=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                "UPDATE threat_candidates SET status='rejected', suppression_reason=?, suppression_expires_at=NULL, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
             )
             .bind(&body.reason)
             .bind(&ctx.user_id)
@@ -4824,7 +4824,7 @@ pub async fn review_candidates_bulk(
         match action {
             "accept" => {
                 crate::sql!(
-                    "UPDATE threat_candidates SET status='accepted', reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                    "UPDATE threat_candidates SET status='accepted', suppression_expires_at=NULL, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
                 )
                 .bind(&ctx.user_id)
                 .bind(&ts)
@@ -4846,7 +4846,7 @@ pub async fn review_candidates_bulk(
             }
             "reject" => {
                 crate::sql!(
-                    "UPDATE threat_candidates SET status='rejected', suppression_reason=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
+                    "UPDATE threat_candidates SET status='rejected', suppression_reason=?, suppression_expires_at=NULL, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
                 )
                 .bind(&preview.reason)
                 .bind(&ctx.user_id)
