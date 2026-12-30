@@ -78,6 +78,14 @@ pub struct CanonicalModel {
         skip_serializing_if = "Option::is_none"
     )]
     pub gate_policy: Option<Option<crate::engines::gate::GatePolicy>>,
+    /// The organization's active risk model definition, the score ladder the stored release
+    /// gate reads risk bands from. Present on export and revision snapshots so a file gate and
+    /// a report rendered from the file read scores against the same ladder as the stored model.
+    /// It describes how the source organization reads scores; import and snapshot restore do
+    /// not write it back, because the risk model belongs to the organization, not the model.
+    /// Older files omit it and are read against the built-in DREAD ladder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_model: Option<crate::engines::risk::RiskModelDef>,
 }
 
 /// Tells a missing gate_policy (outer None: leave the stored policy alone) apart from an
@@ -665,6 +673,7 @@ impl CanonicalModel {
             architecture_locked: None,
             status: None,
             gate_policy: None,
+            risk_model: None,
         }
     }
 }
@@ -1495,6 +1504,7 @@ mod tests {
             architecture_locked: None,
             status: None,
             gate_policy: None,
+            risk_model: None,
         }
     }
 
