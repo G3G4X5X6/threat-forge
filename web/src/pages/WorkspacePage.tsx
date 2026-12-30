@@ -36,7 +36,7 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
-import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, RISK_SORT_KEYS, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass } from "../lib/copy";
+import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, RISK_SORT_KEYS, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass, riskAcceptReasonValid } from "../lib/copy";
 import type { RiskSortKey, SortDirection } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
 import {
@@ -2714,7 +2714,9 @@ function Risks({ modelId }: { modelId: string }) {
   const [strategy, setStrategy] = useState<(typeof RISK_TREAT_STRATEGIES)[number]>("mitigate");
   const [status, setStatus] = useState<(typeof RISK_STATUSES)[number]>("open");
   const [treatNotes, setTreatNotes] = useState("");
+  const [acceptExpiresAt, setAcceptExpiresAt] = useState("");
   const [statusNotes, setStatusNotes] = useState("");
+  const [statusAcceptExpiresAt, setStatusAcceptExpiresAt] = useState("");
   const [overrideBreakdown, setOverrideBreakdown] = useState<RiskBreakdown | null>(null);
   const [overrideReason, setOverrideReason] = useState("");
   const [rescoreModelId, setRescoreModelId] = useState("");
@@ -2770,28 +2772,41 @@ function Risks({ modelId }: { modelId: string }) {
       id,
       strategy,
       notes,
+      accept_expires_at,
     }: {
       id: string;
       strategy: string;
       notes?: string;
-    }) => client.treatRisk(id, { strategy, notes }),
+      accept_expires_at?: string;
+    }) => client.treatRisk(id, { strategy, notes, accept_expires_at }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["risks-inbox"] });
       setTreatNotes("");
+      setAcceptExpiresAt("");
       toast("Treatment recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const patchStatus = useMutation({
     mutationFn: (id: string) =>
-      client.patchRiskStatus(id, { status, notes: statusNotes.trim() || undefined }),
+      client.patchRiskStatus(id, {
+        status,
+        notes: statusNotes.trim() || undefined,
+        accept_expires_at:
+          status === "accepted" ? statusAcceptExpiresAt.trim() || undefined : undefined,
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["risk-treatments", selected?.id] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["risks-inbox"] });
       setStatusNotes("");
+      setStatusAcceptExpiresAt("");
       toast("Risk status updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -3146,20 +3161,41 @@ function Risks({ modelId }: { modelId: string }) {
                   rows={2}
                   value={treatNotes}
                   onChange={(e) => setTreatNotes(e.target.value)}
-                  placeholder="What compensating control or decision applies"
+                  placeholder={
+                    strategy === "accept"
+                      ? "Required — why this risk is accepted"
+                      : "What compensating control or decision applies"
+                  }
                 />
               </label>
+              {strategy === "accept" ? (
+                <label className="field-tight">
+                  <span className="kicker">Acceptance expires</span>
+                  <input
+                    aria-label="Acceptance expires"
+                    value={acceptExpiresAt}
+                    onChange={(e) => setAcceptExpiresAt(e.target.value)}
+                    placeholder="YYYY-MM-DD or blank (never expires)"
+                  />
+                </label>
+              ) : null}
               <button
                 className="btn btn-primary"
                 type="button"
                 disabled={treat.isPending}
-                onClick={() =>
+                onClick={() => {
+                  if (!riskAcceptReasonValid(strategy, treatNotes)) {
+                    toast("Accepting a risk requires a reason", "error");
+                    return;
+                  }
                   treat.mutate({
                     id: String(selected.id),
                     strategy,
                     notes: treatNotes.trim() || undefined,
-                  })
-                }
+                    accept_expires_at:
+                      strategy === "accept" ? acceptExpiresAt.trim() || undefined : undefined,
+                  });
+                }}
               >
                 Record treatment
               </button>
@@ -3184,14 +3220,35 @@ function Risks({ modelId }: { modelId: string }) {
                   rows={2}
                   value={statusNotes}
                   onChange={(e) => setStatusNotes(e.target.value)}
-                  placeholder="Why this status now"
+                  placeholder={
+                    status === "accepted"
+                      ? "Required — why this risk is accepted"
+                      : "Why this status now"
+                  }
                 />
               </label>
+              {status === "accepted" ? (
+                <label className="field-tight">
+                  <span className="kicker">Acceptance expires</span>
+                  <input
+                    aria-label="Status acceptance expires"
+                    value={statusAcceptExpiresAt}
+                    onChange={(e) => setStatusAcceptExpiresAt(e.target.value)}
+                    placeholder="YYYY-MM-DD or blank (never expires)"
+                  />
+                </label>
+              ) : null}
               <button
                 className="btn"
                 type="button"
                 disabled={patchStatus.isPending}
-                onClick={() => patchStatus.mutate(String(selected.id))}
+                onClick={() => {
+                  if (!riskAcceptReasonValid(status, statusNotes)) {
+                    toast("Accepting a risk requires a reason", "error");
+                    return;
+                  }
+                  patchStatus.mutate(String(selected.id));
+                }}
               >
                 Save risk status
               </button>
@@ -3201,6 +3258,9 @@ function Risks({ modelId }: { modelId: string }) {
                     <li key={String(row.id)}>
                       {prettyStatus(String(row.status))}
                       {row.strategy ? ` · ${String(row.strategy)}` : ""}
+                      {row.accept_expires_at
+                        ? ` · expires ${String(row.accept_expires_at)}`
+                        : ""}
                       {row.notes ? ` — ${String(row.notes)}` : ""}
                     </li>
                   ))}
