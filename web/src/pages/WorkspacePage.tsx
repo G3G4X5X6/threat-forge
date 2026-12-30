@@ -1,7 +1,7 @@
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import * as Tabs from "@radix-ui/react-tabs";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import type {
   AuthUser,
@@ -12,7 +12,22 @@ import type {
   RiskBreakdown,
   RiskMethod,
   RiskModelShape,
+  PatchSecurityRequirementBody,
+  VerifySecurityRequirementBody,
 } from "../api";
+import {
+  buildRequirementPatch,
+  buildRequirementVerifyBody,
+  parseRequirementElementIds,
+  REQUIREMENT_PRIORITIES,
+  REQUIREMENT_VERIFICATION_METHODS,
+  REQUIREMENT_VERIFICATION_RESULTS,
+  requirementEditDraft,
+  requirementVerifyDraft,
+  toggleElementId,
+  type RequirementEditDraft,
+  type RequirementVerifyDraft,
+} from "../lib/security-requirements";
 import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import {
   gateScoreUnit,
@@ -5896,6 +5911,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const setFocusIds = useUi((s) => s.setFocusIds);
   const setTab = useUi((s) => s.setTab);
   const setEvidenceRelate = useUi((s) => s.setEvidenceRelate);
   const [title, setTitle] = useState("");
@@ -5903,6 +5919,10 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   const [priority, setPriority] = useState("medium");
   const [threatId, setThreatId] = useState("");
   const [controlId, setControlId] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<RequirementEditDraft | null>(null);
+  const [verifyingId, setVerifyingId] = useState<string | null>(null);
+  const [verifyDraft, setVerifyDraft] = useState<RequirementVerifyDraft | null>(null);
   const requirements = useQuery({
     queryKey: ["security-requirements", modelId],
     queryFn: () => client.securityRequirements(modelId),
@@ -5913,11 +5933,18 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   });
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
   const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const architecture = useQuery({
+    queryKey: ["architecture", modelId],
+    queryFn: () => client.architecture(modelId),
+  });
+  const elements = architecture.data?.elements ?? [];
+  const elementById = new Map(elements.map((el) => [el.id, el]));
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["security-requirements", modelId] });
     void qc.invalidateQueries({ queryKey: ["requirements-coverage", modelId] });
     void qc.invalidateQueries({ queryKey: ["risks", modelId] });
     void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+    void qc.invalidateQueries({ queryKey: ["release-gate"] });
   };
   useEffect(() => {
     if (!selectedId) return;
@@ -5943,23 +5970,42 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
     onError: (err: Error) => toast(err.message, "error"),
   });
   const patch = useMutation({
-    mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
+    mutationFn: ({ id, body }: { id: string; body: PatchSecurityRequirementBody }) =>
       client.patchSecurityRequirement(id, body),
-    onSuccess: refresh,
+    onSuccess: (_row, vars) => {
+      if (editingId === vars.id) {
+        setEditingId(null);
+        setEditDraft(null);
+        toast("Requirement saved");
+      }
+      refresh();
+    },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const verify = useMutation({
-    mutationFn: ({ id, result }: { id: string; result: string }) =>
-      client.verifySecurityRequirement(id, { result }),
+    mutationFn: ({ id, body }: { id: string; body: VerifySecurityRequirementBody }) =>
+      client.verifySecurityRequirement(id, body),
     onSuccess: () => {
+      setVerifyingId(null);
+      setVerifyDraft(null);
       refresh();
-      toast("Requirement updated");
+      toast("Requirement verification recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.deleteSecurityRequirement(id),
-    onSuccess: refresh,
+    onSuccess: (_data, id) => {
+      if (editingId === id) {
+        setEditingId(null);
+        setEditDraft(null);
+      }
+      if (verifyingId === id) {
+        setVerifyingId(null);
+        setVerifyDraft(null);
+      }
+      refresh();
+    },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const coverageByCode = new Map(
@@ -5984,6 +6030,10 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   const jumpControl = (id: string) => {
     setSelectedId(id);
     setTab("controls");
+  };
+  const showOnCanvas = (ids: string[]) => {
+    setFocusIds(ids);
+    setTab("canvas");
   };
   return (
     <div className="page">
@@ -6030,7 +6080,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
         <label className="field-tight field-uniform" data-width="sm">
           <span>Priority</span>
           <select value={priority} onChange={(e) => setPriority(e.target.value)}>
-            {["low", "medium", "high", "critical"].map((value) => (
+            {REQUIREMENT_PRIORITIES.map((value) => (
               <option key={value} value={value}>
                 {value}
               </option>
@@ -6090,102 +6140,444 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
                   ? controlById.get(String(row.control_implementation_id))
                   : undefined;
                 const evidenceCount = chain?.evidence_count ?? 0;
+                const linkedElementIds = parseRequirementElementIds(row.element_ids_json);
+                const linkedElementNames = linkedElementIds.map(
+                  (id) => elementById.get(id)?.name ?? id,
+                );
+                const isEditing = editingId === row.id && editDraft !== null;
+                const isVerifying = verifyingId === row.id && verifyDraft !== null;
+                const passBlocked = isVerifying && verifyDraft.result === "pass" && evidenceCount < 1;
                 return (
-                  <tr
-                    key={row.id}
-                    id={"requirement-" + row.id}
-                    data-selected={selectedId === row.id ? "true" : undefined}
-                  >
-                    <td>{row.code}</td>
-                    <td>
-                      <strong>{row.title}</strong>
-                      <p className="kicker">{row.statement}</p>
-                    </td>
-                    <td>
-                      {threat ? (
-                        <button className="btn btn-link" type="button" onClick={() => jumpThreat(String(threat.id))}>
-                          {String(threat.title ?? threat.id)}
-                        </button>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>
-                      {control ? (
-                        <button
-                          className="btn btn-link"
-                          type="button"
-                          onClick={() => jumpControl(String(control.id))}
+                  <Fragment key={row.id}>
+                    <tr
+                      id={"requirement-" + row.id}
+                      data-selected={selectedId === row.id ? "true" : undefined}
+                    >
+                      <td>
+                        <div className="stack-sm">
+                          <span>{row.code}</span>
+                          <span className={"chip chip-" + row.priority}>{row.priority}</span>
+                        </div>
+                      </td>
+                      <td>
+                        <strong>{row.title}</strong>
+                        <p className="kicker">{row.statement}</p>
+                        {row.rationale && <p className="kicker">Rationale: {row.rationale}</p>}
+                        {linkedElementNames.length > 0 && (
+                          <p className="kicker">Elements: {linkedElementNames.join(", ")}</p>
+                        )}
+                      </td>
+                      <td>
+                        {threat ? (
+                          <button className="btn btn-link" type="button" onClick={() => jumpThreat(String(threat.id))}>
+                            {String(threat.title ?? threat.id)}
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        {control ? (
+                          <button
+                            className="btn btn-link"
+                            type="button"
+                            onClick={() => jumpControl(String(control.id))}
+                          >
+                            {String(control.control_id ?? control.id)}
+                          </button>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>
+                        <select
+                          aria-label={"Status of " + row.code}
+                          value={row.status}
+                          onChange={(e) => patch.mutate({ id: row.id, body: { status: e.target.value } })}
                         >
-                          {String(control.control_id ?? control.id)}
+                          {statusChoices(row.status).map((value) => (
+                            <option key={value} value={value}>
+                              {prettyStatus(value)}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+                      <td>
+                        {chain?.has_control ? (
+                          <span className={"chip " + (chain.verified_controls > 0 ? "chip-ok" : "chip-warning")}>
+                            {chain.verified_controls > 0 ? "control verified" : "control pending"}
+                          </span>
+                        ) : (
+                          <span className="chip chip-high">no control</span>
+                        )}
+                        <p className="kicker">
+                          {evidenceCount > 0 ? evidenceCount + " evidence" : "no evidence"}
+                        </p>
+                      </td>
+                      <td>
+                        {row.verification_method ? prettyStatus(row.verification_method) : "—"}
+                        {row.verification_procedure && (
+                          <p className="kicker">{row.verification_procedure}</p>
+                        )}
+                        {row.verified_at && <p className="kicker">{formatDateTime(row.verified_at)}</p>}
+                      </td>
+                      <td className="table-actions">
+                        {linkedElementIds.length > 0 && (
+                          <button
+                            className="btn"
+                            type="button"
+                            onClick={() => showOnCanvas(linkedElementIds)}
+                          >
+                            Show on canvas
+                          </button>
+                        )}
+                        <button
+                          className="btn"
+                          type="button"
+                          onClick={() => {
+                            if (isEditing) {
+                              setEditingId(null);
+                              setEditDraft(null);
+                            } else {
+                              setVerifyingId(null);
+                              setVerifyDraft(null);
+                              setEditingId(row.id);
+                              setEditDraft(requirementEditDraft(row));
+                            }
+                          }}
+                        >
+                          {isEditing ? "Close" : "Edit"}
                         </button>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>
-                      <select
-                        aria-label={"Status of " + row.code}
-                        value={row.status}
-                        onChange={(e) => patch.mutate({ id: row.id, body: { status: e.target.value } })}
-                      >
-                        {statusChoices(row.status).map((value) => (
-                          <option key={value} value={value}>
-                            {prettyStatus(value)}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td>
-                      {chain?.has_control ? (
-                        <span className={"chip " + (chain.verified_controls > 0 ? "chip-ok" : "chip-warning")}>
-                          {chain.verified_controls > 0 ? "control verified" : "control pending"}
-                        </span>
-                      ) : (
-                        <span className="chip chip-high">no control</span>
-                      )}
-                      <p className="kicker">
-                        {evidenceCount > 0 ? evidenceCount + " evidence" : "no evidence"}
-                      </p>
-                    </td>
-                    <td>
-                      {row.verification_method ? prettyStatus(row.verification_method) : "—"}
-                      {row.verified_at && <p className="kicker">{formatDateTime(row.verified_at)}</p>}
-                    </td>
-                    <td className="table-actions">
-                      <button className="btn" type="button" onClick={() => openEvidence(row.id)}>
-                        Evidence
-                      </button>
-                      <button
-                        className="btn"
-                        disabled={verify.isPending || evidenceCount < 1}
-                        onClick={() => verify.mutate({ id: row.id, result: "pass" })}
-                      >
-                        Pass
-                      </button>
-                      <button
-                        className="btn"
-                        disabled={verify.isPending}
-                        onClick={() => verify.mutate({ id: row.id, result: "partial" })}
-                      >
-                        Partial
-                      </button>
-                      <button
-                        className="btn"
-                        disabled={verify.isPending}
-                        onClick={() => verify.mutate({ id: row.id, result: "fail" })}
-                      >
-                        Fail
-                      </button>
-                      <button
-                        className="btn btn-danger"
-                        disabled={remove.isPending}
-                        onClick={() => remove.mutate(row.id)}
-                      >
-                        Delete
-                      </button>
-                    </td>
-                  </tr>
+                        <button
+                          className="btn"
+                          type="button"
+                          onClick={() => {
+                            if (isVerifying) {
+                              setVerifyingId(null);
+                              setVerifyDraft(null);
+                            } else {
+                              setEditingId(null);
+                              setEditDraft(null);
+                              setVerifyingId(row.id);
+                              setVerifyDraft(requirementVerifyDraft(row, evidenceCount));
+                            }
+                          }}
+                        >
+                          {isVerifying ? "Close" : "Verify"}
+                        </button>
+                        <button className="btn" type="button" onClick={() => openEvidence(row.id)}>
+                          Evidence
+                        </button>
+                        <button
+                          className="btn btn-danger"
+                          type="button"
+                          disabled={remove.isPending}
+                          onClick={() => remove.mutate(row.id)}
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                    {isEditing && editDraft && (
+                      <tr className="requirement-editor-row">
+                        <td colSpan={8}>
+                          <form
+                            className="requirement-editor stack"
+                            aria-label={"Edit " + row.code}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              if (!editDraft.title.trim() || !editDraft.statement.trim()) {
+                                toast("A requirement needs a title and a statement", "error");
+                                return;
+                              }
+                              patch.mutate({ id: row.id, body: buildRequirementPatch(editDraft) });
+                            }}
+                          >
+                            <div className="row">
+                              <label className="field field-flex-2">
+                                <span>Title</span>
+                                <input
+                                  aria-label={"Edit title of " + row.code}
+                                  value={editDraft.title}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, title: e.target.value })
+                                  }
+                                />
+                              </label>
+                              <label className="field-tight field-uniform" data-width="sm">
+                                <span>Priority</span>
+                                <select
+                                  aria-label={"Edit priority of " + row.code}
+                                  value={editDraft.priority}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, priority: e.target.value })
+                                  }
+                                >
+                                  {REQUIREMENT_PRIORITIES.map((value) => (
+                                    <option key={value} value={value}>
+                                      {value}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field-tight field-uniform" data-width="md">
+                                <span>Threat</span>
+                                <select
+                                  aria-label={"Edit threat of " + row.code}
+                                  value={editDraft.threatId}
+                                  onChange={(e) =>
+                                    setEditDraft({ ...editDraft, threatId: e.target.value })
+                                  }
+                                >
+                                  <option value="">None</option>
+                                  {(threats.data ?? []).map((t) => (
+                                    <option key={String(t.id)} value={String(t.id)}>
+                                      {String(t.title ?? t.id)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field-tight field-uniform" data-width="md">
+                                <span>Control</span>
+                                <select
+                                  aria-label={"Edit control of " + row.code}
+                                  value={editDraft.controlImplementationId}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      controlImplementationId: e.target.value,
+                                    })
+                                  }
+                                >
+                                  <option value="">None</option>
+                                  {(controls.data ?? []).map((c) => (
+                                    <option key={String(c.id)} value={String(c.id)}>
+                                      {String(c.control_id ?? c.title ?? c.id)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                            <label className="field">
+                              <span>Statement</span>
+                              <textarea
+                                aria-label={"Edit statement of " + row.code}
+                                rows={2}
+                                value={editDraft.statement}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, statement: e.target.value })
+                                }
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Rationale</span>
+                              <textarea
+                                aria-label={"Edit rationale of " + row.code}
+                                rows={2}
+                                value={editDraft.rationale}
+                                onChange={(e) =>
+                                  setEditDraft({ ...editDraft, rationale: e.target.value })
+                                }
+                              />
+                            </label>
+                            <div className="row">
+                              <label className="field-tight field-uniform" data-width="md">
+                                <span>Verification method</span>
+                                <select
+                                  aria-label={"Edit verification method of " + row.code}
+                                  value={editDraft.verificationMethod}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      verificationMethod: e.target.value,
+                                    })
+                                  }
+                                >
+                                  <option value="">None</option>
+                                  {REQUIREMENT_VERIFICATION_METHODS.map((value) => (
+                                    <option key={value} value={value}>
+                                      {prettyStatus(value)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field field-flex-2">
+                                <span>Verification procedure</span>
+                                <textarea
+                                  aria-label={"Edit verification procedure of " + row.code}
+                                  rows={2}
+                                  value={editDraft.verificationProcedure}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      verificationProcedure: e.target.value,
+                                    })
+                                  }
+                                />
+                              </label>
+                            </div>
+                            <div className="stack-sm">
+                              <span className="kicker">Architecture elements</span>
+                              {elements.length === 0 ? (
+                                <p className="kicker">No architecture elements in this model yet.</p>
+                              ) : (
+                                <div
+                                  className="row-sm"
+                                  role="group"
+                                  aria-label={"Architecture elements for " + row.code}
+                                >
+                                  {elements.map((el) => (
+                                    <label key={el.id} className="check">
+                                      <input
+                                        type="checkbox"
+                                        checked={editDraft.elementIds.includes(el.id)}
+                                        onChange={() =>
+                                          setEditDraft({
+                                            ...editDraft,
+                                            elementIds: toggleElementId(editDraft.elementIds, el.id),
+                                          })
+                                        }
+                                      />
+                                      {el.name}
+                                    </label>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                            <div className="row-sm">
+                              <button
+                                className="btn btn-primary"
+                                type="submit"
+                                disabled={patch.isPending}
+                              >
+                                Save requirement
+                              </button>
+                              <button
+                                className="btn"
+                                type="button"
+                                onClick={() => {
+                                  setEditingId(null);
+                                  setEditDraft(null);
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </form>
+                        </td>
+                      </tr>
+                    )}
+                    {isVerifying && verifyDraft && (
+                      <tr className="requirement-editor-row">
+                        <td colSpan={8}>
+                          <form
+                            className="requirement-editor stack"
+                            aria-label={"Verify " + row.code}
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              if (passBlocked) {
+                                toast("Pass requires evidence linked to this requirement", "error");
+                                return;
+                              }
+                              verify.mutate({
+                                id: row.id,
+                                body: buildRequirementVerifyBody(verifyDraft),
+                              });
+                            }}
+                          >
+                            <div className="row">
+                              <label className="field-tight field-uniform" data-width="sm">
+                                <span>Result</span>
+                                <select
+                                  aria-label={"Verification result for " + row.code}
+                                  value={verifyDraft.result}
+                                  onChange={(e) =>
+                                    setVerifyDraft({ ...verifyDraft, result: e.target.value })
+                                  }
+                                >
+                                  {REQUIREMENT_VERIFICATION_RESULTS.map((value) => (
+                                    <option key={value} value={value}>
+                                      {prettyStatus(value)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                              <label className="field-tight field-uniform" data-width="md">
+                                <span>Method</span>
+                                <select
+                                  aria-label={"Verification method for " + row.code}
+                                  value={verifyDraft.method}
+                                  onChange={(e) =>
+                                    setVerifyDraft({ ...verifyDraft, method: e.target.value })
+                                  }
+                                >
+                                  <option value="">None</option>
+                                  {REQUIREMENT_VERIFICATION_METHODS.map((value) => (
+                                    <option key={value} value={value}>
+                                      {prettyStatus(value)}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            </div>
+                            <label className="field">
+                              <span>Procedure</span>
+                              <textarea
+                                aria-label={"Verification procedure for " + row.code}
+                                rows={2}
+                                value={verifyDraft.procedure}
+                                onChange={(e) =>
+                                  setVerifyDraft({ ...verifyDraft, procedure: e.target.value })
+                                }
+                              />
+                            </label>
+                            <label className="field">
+                              <span>Notes</span>
+                              <textarea
+                                aria-label={"Verification notes for " + row.code}
+                                rows={2}
+                                value={verifyDraft.notes}
+                                onChange={(e) =>
+                                  setVerifyDraft({ ...verifyDraft, notes: e.target.value })
+                                }
+                              />
+                            </label>
+                            {passBlocked && (
+                              <p className="kicker">
+                                A pass needs evidence linked to this requirement first.{" "}
+                                <button
+                                  className="btn btn-link"
+                                  type="button"
+                                  onClick={() => openEvidence(row.id)}
+                                >
+                                  Link evidence
+                                </button>
+                              </p>
+                            )}
+                            <div className="row-sm">
+                              <button
+                                className="btn btn-primary"
+                                type="submit"
+                                disabled={verify.isPending || passBlocked}
+                              >
+                                Record verification
+                              </button>
+                              <button
+                                className="btn"
+                                type="button"
+                                onClick={() => {
+                                  setVerifyingId(null);
+                                  setVerifyDraft(null);
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </form>
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -6195,7 +6587,6 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
     </div>
   );
 }
-
 
 function AssetsData({ modelId }: { modelId: string }) {
   const qc = useQueryClient();

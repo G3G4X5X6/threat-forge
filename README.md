@@ -8,7 +8,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.42**.
+Current version: **2.0.43**.
 
 ## What you can do
 
