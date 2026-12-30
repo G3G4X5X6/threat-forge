@@ -8,13 +8,13 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.12**.
+Current version: **2.0.13**.
 
 ## What you can do
 
 - **Architecture canvas.** Draw the system under review. The canonical model is the source of truth; the canvas is a view of that model.
 - **YAML rules.** Analyze the model with rule packs written in the built-in expression DSL, including `rule test` and `rule simulate`.
-- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own. A suppression can carry an expiry; once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports.
+- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own. A suppression can carry an expiry set on the Review tab; once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports.
 - **Deterministic attack paths.** Attack-path reasoning over the architecture graph: entry-to-asset paths, with ATT&CK techniques inferred on each hop. Paths are suggestions for review. No path creates a threat without human acceptance.
 - **ATT&CK Attack View.** Coverage matrix, Navigator export, and path-linked highlighting. Selecting a path highlights its techniques and architecture elements.
 - **Code-to-threat-model drafts.** OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft. The draft still goes through import review before it is committed.

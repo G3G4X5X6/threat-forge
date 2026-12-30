@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.12)
-Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation, and candidate suppressions past their `suppression_expires_at` returning to pending review in the Review tab, Candidates queue, dashboard counts, search, and reports. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.13)
+Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation, and candidate suppressions past their `suppression_expires_at` returning to pending review in the Review tab, Candidates queue, dashboard counts, search, and reports. Delivered in 2.0.13: the technical report marks an accepted risk whose review date has passed as `accepted (expired …)` so it agrees with the release gate and executive posture; recording a rule exception renews an expired row for the same rule instead of returning 409; the Review tab sets and shows suppression expiry; and re-running Analyze refreshes stored evidence on a candidate whose suppression has expired. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,13 +81,13 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.12**.
+Current version: **2.0.13**.
 
 ## What you can do
 
 - **Architecture canvas.** Draw the system under review. The canonical model is the source of truth; the canvas is a view of that model.
 - **YAML rules.** Analyze the model with rule packs written in the built-in expression DSL, including `rule test` and `rule simulate`.
-- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own. A suppression can carry an expiry; once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports.
+- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own. A suppression can carry an expiry set on the Review tab; once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports.
 - **Deterministic attack paths.** Attack-path reasoning over the architecture graph: entry-to-asset paths, with ATT&CK techniques inferred on each hop. Paths are suggestions for review. No path creates a threat without human acceptance.
 - **ATT&CK Attack View.** Coverage matrix, Navigator export, and path-linked highlighting. Selecting a path highlights its techniques and architecture elements.
 - **Code-to-threat-model drafts.** OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft. The draft still goes through import review before it is committed.
@@ -1622,6 +1622,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.13** keeps review visibility aligned across the technical report, rule exceptions, and the Review tab. An accepted risk whose review date has passed is listed as `status=accepted (expired …)` in the technical report, matching the release gate and the elevated executive posture. Recording a rule exception after the previous one for that rule has expired renews the expired row instead of returning 409. The Review tab sets and shows `suppression_expires_at` for suppress and bulk suppress, so the 2.0.11 expiry behaviour is reachable without the API or an import. Re-running Analyze refreshes stored evidence and explanation on a candidate whose suppression has expired, so the reviewer sees the current architecture rather than the earlier suppress window.
 
 > **2.0.12** makes the release decision wait for candidate review: a threat candidate at or above the policy's `fail_on_level` (high by default) that is still waiting for review blocks the release gate and the publish transition, and the executive report posture reads "Elevated — threat candidates await review" instead of "Acceptable pending remaining treatments". A candidate whose suppression has expired is pending review again, so it blocks too; rejected, accepted, and still-suppressed candidates do not. Candidates below the bar stay review work without blocking. Model exports carry candidates, so the file gate and a copy made by import judge them the same way, and a `pending_candidate` blocker in the workspace opens the candidate on the Review tab.
 
