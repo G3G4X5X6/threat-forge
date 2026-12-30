@@ -12450,13 +12450,23 @@ impl FileReportRows {
                     overridden_by: None,
                     overridden_at: None,
                     override_direction: None,
-                    // A file carries no re-score history; it is a snapshot, not a record of who
-                    // changed what.
-                    original_scoring_method: None,
-                    original_breakdown_json: None,
-                    original_score: None,
-                    rescored_by: None,
-                    rescored_at: None,
+                    // An export carries the total a re-scored risk was first recorded with, and
+                    // import stores it, so the stored technical report of the imported model names
+                    // it. Read the same history here, deriving the first method the way import
+                    // does (from the original breakdown when the file has one), so the file
+                    // technical report names the same first total.
+                    original_scoring_method: row
+                        .original_breakdown
+                        .as_ref()
+                        .map(|breakdown| breakdown.method().as_str().to_string())
+                        .or_else(|| row.original_scoring_method.clone()),
+                    original_breakdown_json: row
+                        .original_breakdown
+                        .as_ref()
+                        .and_then(|breakdown| serde_json::to_string(breakdown).ok()),
+                    original_score: row.original_score,
+                    rescored_by: row.rescored_by.clone(),
+                    rescored_at: row.rescored_at.clone(),
                     created_at: empty.clone(),
                     updated_at: empty.clone(),
                 })
@@ -12879,6 +12889,65 @@ security:
             technical.contains("Gateway exposure score=16 status=open"),
             "{technical}"
         );
+    }
+
+    #[test]
+    fn file_report_names_the_total_a_rescored_risk_was_first_scored_with() {
+        // An export carries the first total of a re-scored risk, and the stored technical
+        // report names it. The file technical report must name the same first total.
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-file-rescore
+name: File report rescore
+elements: []
+flows: []
+boundaries: []
+security:
+  risks:
+    - id: r-rescored
+      title: Insider abuse
+      status: open
+      scoring_method: cvss_31
+      calculated_score: 98
+      final_score: 98
+      original_scoring_method: dread
+      original_score: 30
+    - id: r-breakdown
+      title: Token replay
+      status: open
+      scoring_method: dread
+      calculated_score: 18
+      final_score: 18
+      original_breakdown:
+        method: dread
+        factors:
+          - {factor: damage, value: 2}
+          - {factor: reproducibility, value: 2}
+          - {factor: exploitability, value: 2}
+          - {factor: affected_users, value: 2}
+          - {factor: discoverability, value: 2}
+      original_score: 10
+    - id: r-first
+      title: Gateway exposure
+      status: open
+      scoring_method: dread
+      calculated_score: 16
+      final_score: 16
+"#;
+        let technical = file_report(yaml, "technical").expect("technical");
+        assert!(
+            technical.contains("Insider abuse score=9.8 status=open (first scored dread 30)"),
+            "{technical}"
+        );
+        assert!(
+            technical.contains("Token replay score=18 status=open (first scored dread 10)"),
+            "{technical}"
+        );
+        let gateway = technical
+            .lines()
+            .find(|line| line.contains("Gateway exposure"))
+            .expect("gateway risk line");
+        assert!(!gateway.contains("first scored"), "{technical}");
     }
 
     #[test]
