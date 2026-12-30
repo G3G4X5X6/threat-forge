@@ -36,6 +36,9 @@ export type ThreatHandoff = { target: "risk" | "scenario"; threatId: string; thr
 /** A threat carried from a risk's detail view into the Add control toolbar. */
 export type ControlHandoff = { threatId: string };
 
+/** A finding carried from its detail view into the Remediation tab's Add task toolbar. */
+export type RemediationHandoff = { findingId: string; title: string };
+
 type UiState = {
   tab: WorkspaceTab;
   commandOpen: boolean;
@@ -48,6 +51,7 @@ type UiState = {
   canvasSelectionModelId: string | null;
   threatHandoff: ThreatHandoff | null;
   controlHandoff: ControlHandoff | null;
+  remediationHandoff: RemediationHandoff | null;
   issues: Issue[];
   toasts: Toast[];
   extraCommands: PaletteCommand[];
@@ -60,6 +64,7 @@ type UiState = {
   setCanvasSelectionIds: (ids: string[], modelId: string) => void;
   setThreatHandoff: (handoff: ThreatHandoff | null) => void;
   setControlHandoff: (handoff: ControlHandoff | null) => void;
+  setRemediationHandoff: (handoff: RemediationHandoff | null) => void;
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
   setSheetCommands: (commands: PaletteCommand[]) => void;
@@ -77,6 +82,7 @@ export const useUi = create<UiState>((set) => ({
   canvasSelectionModelId: null,
   threatHandoff: null,
   controlHandoff: null,
+  remediationHandoff: null,
   issues: [],
   toasts: [],
   extraCommands: [],
@@ -90,6 +96,7 @@ export const useUi = create<UiState>((set) => ({
     set({ canvasSelectionIds, canvasSelectionModelId }),
   setThreatHandoff: (threatHandoff) => set({ threatHandoff }),
   setControlHandoff: (controlHandoff) => set({ controlHandoff }),
+  setRemediationHandoff: (remediationHandoff) => set({ remediationHandoff }),
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
   setSheetCommands: (sheetCommands) => set({ sheetCommands }),
