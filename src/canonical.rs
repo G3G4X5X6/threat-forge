@@ -86,6 +86,13 @@ pub struct CanonicalModel {
     /// Older files omit it and are read against the built-in DREAD ladder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk_model: Option<crate::engines::risk::RiskModelDef>,
+    /// The label of the organization's active risk model, `name@version`, the label analysis
+    /// runs record as `risk_model_version`. The definition above carries a method and bands but
+    /// no name, so the label travels beside it and a technical report rendered from the file can
+    /// name the risk model the same way the stored technical report does. Like `risk_model`, it
+    /// describes the source organization; import and snapshot restore do not write it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk_model_version: Option<String>,
 }
 
 /// Tells a missing gate_policy (outer None: leave the stored policy alone) apart from an
@@ -674,6 +681,7 @@ impl CanonicalModel {
             status: None,
             gate_policy: None,
             risk_model: None,
+            risk_model_version: None,
         }
     }
 }
@@ -1505,6 +1513,7 @@ mod tests {
             status: None,
             gate_policy: None,
             risk_model: None,
+            risk_model_version: None,
         }
     }
 

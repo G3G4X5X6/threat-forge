@@ -2709,6 +2709,8 @@ async fn put_architecture_remapped(
     snapshot.status = Some(model.status.clone());
     snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
+    snapshot.risk_model_version =
+        Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2765,6 +2767,8 @@ pub async fn record_model_revision(
     snapshot.status = Some(model.status.clone());
     snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
+    snapshot.risk_model_version =
+        Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2992,6 +2996,8 @@ pub async fn canonical_for_model(
     canonical.status = Some(model.status.clone());
     canonical.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     canonical.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
+    canonical.risk_model_version =
+        Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
     canonical.project_id = Some(model.project_id.clone());
     canonical.project_name =
         crate::sql_scalar!("SELECT name FROM projects WHERE id=? AND organization_id=?")
@@ -9894,6 +9900,19 @@ pub async fn generate_report(
         .as_ref()
         .and_then(|a| a.rule_pack_version.as_deref())
         .unwrap_or("n/a");
+    // The Analysis section names the risk model the latest analysis run recorded. A model that
+    // was never analyzed, or a run recorded without a label, names the organization's current
+    // default risk model instead of assuming DREAD.
+    let recorded_risk_model_version = analysis
+        .as_ref()
+        .and_then(|a| a.risk_model_version.as_deref())
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
+    let risk_model_version = match recorded_risk_model_version {
+        Some(label) => label,
+        None => v1::default_risk_model_version(&state.pool, &ctx.organization_id).await?,
+    };
     let override_body =
         v1::load_report_template_body(&state.pool, &ctx.organization_id, kind, format).await?;
     let catalog_rows = v1::list_control_catalog(&state.pool, ctx).await?;
@@ -9947,6 +9966,7 @@ pub async fn generate_report(
             &candidates,
             analysis_id,
             rule_pack_version,
+            &risk_model_version,
             format,
             override_body.as_deref(),
             &catalog,
@@ -12644,6 +12664,30 @@ pub fn file_gate(
     ))
 }
 
+/// The risk model label a technical report rendered from a file names. The label the file
+/// carries (`risk_model_version`, written since 2.0.29) is used as is. A file written by 2.0.28
+/// carries the definition but no label, so the label names the definition's method rather than
+/// claiming DREAD for a matrix or CVSS model. A file with no risk model at all (written before
+/// 2.0.28) may have come from an organization on any model, so it names none: `n/a`.
+fn file_risk_model_label(model: &crate::canonical::CanonicalModel) -> String {
+    if let Some(label) = model
+        .risk_model_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|label| !label.is_empty())
+    {
+        return label.to_string();
+    }
+    match &model.risk_model {
+        Some(def) => match def.method {
+            risk_engine::RiskMethod::Dread => "DREAD".to_string(),
+            risk_engine::RiskMethod::Cvss31 => "CVSS v3.1".to_string(),
+            risk_engine::RiskMethod::Matrix => "Likelihood x Impact".to_string(),
+        },
+        None => "n/a".to_string(),
+    }
+}
+
 pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
     let model = file_model(text)?;
     let rows = FileReportRows::from_model(&model);
@@ -12660,6 +12704,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
         .unwrap_or_else(gate_engine::GatePolicy::default);
     let file_gate_decision = Some(file_gate(text, &file_policy)?);
     let file_risk_model = file_risk_def(&model);
+    let file_risk_model_version = file_risk_model_label(&model);
     match kind.trim() {
         "executive" => report_engine::render_executive(
             &model,
@@ -12688,6 +12733,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &rows.candidates,
             None,
             "n/a",
+            &file_risk_model_version,
             report_engine::ReportFormat::Markdown,
             None,
             &[],

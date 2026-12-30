@@ -17023,3 +17023,201 @@ async fn risk_model_ladder_travels_with_the_export_so_the_file_gate_agrees() {
         .collect();
     assert!(defaults.contains(&"Org matrix"), "{models}");
 }
+
+#[tokio::test]
+async fn technical_report_names_the_risk_model_that_applies() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // The organization reads scores on a Likelihood x Impact matrix.
+    let (status, matrix) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Org matrix", "definition": {"method": "matrix"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{matrix}");
+    let matrix_id = matrix["id"].as_str().unwrap().to_string();
+
+    macro_rules! technical {
+        ($model_id:expr) => {{
+            let (status, report) = app
+                .json(
+                    "POST",
+                    &format!("/api/v1/threat-models/{}/reports", $model_id),
+                    Some(json!({"kind": "technical", "format": "markdown"})),
+                    Some(&token),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            report["body"].as_str().unwrap_or("").to_string()
+        }};
+    }
+
+    // Never analyzed: the report names the organization's current default, not DREAD.
+    let fresh = seed_project_model(&app, &token, "Matrix report fresh").await;
+    let body = technical!(fresh);
+    assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+    assert!(!body.contains("Risk Model: DREAD@1.0.0"), "{body}");
+
+    // Analyzed: the report names the label the analysis run recorded.
+    let model_id = seed_project_model(&app, &token, "Matrix report analyzed").await;
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["risk_model_version"], "Org matrix@1.0.0", "{run}");
+    let body = technical!(model_id);
+    assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+
+    // The organization later moves to CVSS. The analyzed model keeps the label its latest
+    // analysis run recorded; the never-analyzed model follows the new default.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let cvss_id = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "CVSS v3.1 base")
+        .and_then(|row| row["id"].as_str())
+        .unwrap()
+        .to_string();
+    let (status, switched) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{cvss_id}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+    let body = technical!(model_id);
+    assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+    let body = technical!(fresh);
+    assert!(
+        body.contains("- Risk Model: CVSS v3.1 base@1.0.0"),
+        "{body}"
+    );
+
+    // Back to the matrix, so the export carries the matrix definition and its label.
+    let (status, switched) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{matrix_id}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains("risk_model_version: Org matrix@1.0.0"),
+        "{yaml}"
+    );
+    let file_report = application::file_report(&yaml, "technical").unwrap();
+    assert!(
+        file_report.contains("- Risk Model: Org matrix@1.0.0"),
+        "{file_report}"
+    );
+
+    // A file written by 2.0.28 carries the definition but no label: the report names the
+    // definition's method instead of claiming DREAD.
+    let unlabeled: String = yaml
+        .lines()
+        .filter(|line| !line.starts_with("risk_model_version:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(unlabeled.contains("risk_model:"), "{unlabeled}");
+    let file_report = application::file_report(&unlabeled, "technical").unwrap();
+    assert!(
+        file_report.contains("- Risk Model: Likelihood x Impact"),
+        "{file_report}"
+    );
+
+    // A file written before 2.0.28 carries no risk model, so the report names none.
+    let older = yaml.split("risk_model:").next().unwrap().to_string();
+    let older = older
+        .lines()
+        .filter(|line| !line.starts_with("risk_model_version:"))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>();
+    let file_report = application::file_report(&older, "technical").unwrap();
+    assert!(file_report.contains("- Risk Model: n/a"), "{file_report}");
+
+    // Revision snapshots carry the label too.
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "matrix label"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snapshots: Vec<(String,)> =
+        sqlx::query_as("SELECT snapshot_json FROM model_revisions WHERE model_id=? AND id IN (SELECT revision_id FROM model_snapshots WHERE model_id=?)")
+            .bind(&model_id)
+            .bind(&model_id)
+            .fetch_all(&app.pool)
+            .await
+            .unwrap();
+    assert!(!snapshots.is_empty());
+    for (snapshot,) in &snapshots {
+        assert!(
+            snapshot.contains(r#""risk_model_version":"Org matrix@1.0.0""#),
+            "{snapshot}"
+        );
+    }
+
+    // Importing the export into another model does not change the organization's risk model.
+    let target = seed_project_model(&app, &token, "Matrix report copy").await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import"),
+            Some(json!({"content": yaml})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let defaults: Vec<&str> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["is_default"] == true)
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert!(defaults.contains(&"Org matrix"), "{models}");
+    let body = technical!(target);
+    assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+}
