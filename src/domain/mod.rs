@@ -999,6 +999,10 @@ pub struct RiskInboxItem {
     pub project_id: String,
     pub project_name: String,
     pub updated_at: String,
+    /// Review date on the latest treatment recorded for the risk, so the Risks queue can say
+    /// when an accepted risk in the queue is there because its acceptance expired.
+    #[serde(default)]
+    pub accept_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
