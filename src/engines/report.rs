@@ -176,7 +176,7 @@ pub fn render_technical(
         threats => item_list(threat_lines(threats, candidates), format),
         scenarios => item_list(scenario_lines(scenarios, threats), format),
         candidates => item_list(pending_candidate_lines(candidates), format),
-        risks => item_list(risk_lines(risks, scenarios), format),
+        risks => item_list(risk_lines(model, risks, scenarios), format),
         controls => item_list(
             controls
                 .iter()
@@ -564,16 +564,34 @@ fn risk_vector(risk: &Risk) -> Option<String> {
     }
 }
 
+fn risk_status_text(model: &CanonicalModel, risk: &Risk, today: &str) -> String {
+    if risk.status != "accepted" {
+        return risk.status.clone();
+    }
+    let Some(expires) = model.latest_accept_expires_at(&risk.id) else {
+        return risk.status.clone();
+    };
+    // The gate and executive posture already treat a past review date as open work. The technical
+    // risk list must say so too: `status=accepted` alone looks settled while release is blocked.
+    if expires.as_str() < today {
+        format!("accepted (expired {expires})")
+    } else {
+        format!("accepted (review by {expires})")
+    }
+}
+
 fn risk_lines<'a>(
+    model: &'a CanonicalModel,
     risks: &'a [Risk],
     scenarios: &'a [ThreatScenario],
 ) -> impl Iterator<Item = String> + 'a {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     risks.iter().map(move |risk| {
         let mut line = format!(
             "{} score={} status={}",
             risk.title,
             risk_score_text(risk),
-            risk.status
+            risk_status_text(model, risk, &today)
         );
         if let Some(vector) = risk_vector(risk) {
             line.push_str(&format!(" — {vector}"));
@@ -1232,6 +1250,65 @@ boundaries:
         assert!(body.contains("Remediate Missing auth"), "{body}");
         assert!(
             body.contains("core@1.0.0+stride@1.0.0+attack@1.0.0"),
+            "{body}"
+        );
+    }
+
+    #[test]
+    fn technical_report_marks_an_expired_acceptance() {
+        let mut model = model();
+        let mut accepted = risk();
+        accepted.status = "accepted".into();
+        accepted.title = "Accepted with a past review date".into();
+        model.security = Some(crate::canonical::SecurityExport {
+            threats: vec![],
+            scenarios: vec![],
+            risks: vec![],
+            controls: vec![],
+            findings: None,
+            remediations: None,
+            evidence: None,
+            references: None,
+            candidates: None,
+            rule_exceptions: None,
+            treatments: Some(vec![crate::canonical::ExportedTreatment {
+                id: "tr1".into(),
+                risk_id: accepted.id.clone(),
+                strategy: "accept".into(),
+                status: "accepted".into(),
+                notes: Some("window passed".into()),
+                accept_expires_at: Some("2020-01-01".into()),
+            }]),
+            verifications: None,
+            comments: None,
+            requirements: None,
+        });
+        let body = render_technical(
+            &model,
+            &[],
+            &[accepted],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            "pack@1",
+            ReportFormat::Markdown,
+            None,
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(
+            body.contains(
+                "Accepted with a past review date score=25 status=accepted (expired 2020-01-01)"
+            ),
             "{body}"
         );
     }
