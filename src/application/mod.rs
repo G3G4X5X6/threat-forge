@@ -5925,12 +5925,29 @@ async fn gate_decision(
         status: control.status,
     })
     .collect();
-    Ok(gate_engine::evaluate(
+    // Candidates still waiting for review are unfinished review work. The Review tab, the
+    // Candidates queue, and dashboard open_candidates already count them, so the release
+    // decision reads the same rows (an expired suppression is pending review again).
+    let candidates: Vec<gate_engine::GateCandidate> = list_candidates(pool, ctx, model_id)
+        .await?
+        .into_iter()
+        .map(|candidate| gate_engine::GateCandidate {
+            id: candidate.id,
+            title: candidate.title,
+            status: candidate.status,
+            severity: candidate.severity,
+            suppression_expires_at: candidate.suppression_expires_at,
+        })
+        .collect();
+    let gate_now = now();
+    Ok(gate_engine::evaluate_with_candidates(
         policy,
         &risks,
         &findings,
         &controls,
-        &now()[..10],
+        &candidates,
+        &gate_now[..10],
+        &gate_now,
     ))
 }
 
@@ -12163,12 +12180,26 @@ pub fn file_gate(
             status: control.status.clone(),
         })
         .collect();
-    Ok(gate_engine::evaluate(
+    let candidates: Vec<gate_engine::GateCandidate> = rows
+        .candidates
+        .iter()
+        .map(|candidate| gate_engine::GateCandidate {
+            id: candidate.id.clone(),
+            title: candidate.title.clone(),
+            status: candidate.status.clone(),
+            severity: candidate.severity.clone(),
+            suppression_expires_at: candidate.suppression_expires_at.clone(),
+        })
+        .collect();
+    let gate_now = now();
+    Ok(gate_engine::evaluate_with_candidates(
         policy,
         &risks,
         &findings,
         &controls,
-        &now()[..10],
+        &candidates,
+        &gate_now[..10],
+        &gate_now,
     ))
 }
 
