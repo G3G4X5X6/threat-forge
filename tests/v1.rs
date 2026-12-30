@@ -11312,6 +11312,24 @@ async fn security_requirements_carry_the_threat_to_control_chain() {
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{bad_method}");
 
+    // Status=verified is evidence-backed and must go through the verify endpoint.
+    let (status, bypass) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/security-requirements/{requirement_id}"),
+            Some(json!({"status": "verified"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bypass}");
+    assert!(
+        bypass["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("verification result"),
+        "{bypass}"
+    );
+
     // A manual requirement gets the next code in the series.
     let (status, manual) = app
         .json(

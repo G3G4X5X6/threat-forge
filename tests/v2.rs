@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.3");
+    assert_eq!(body["version"], "2.0.4");
 }
 
 #[tokio::test]
@@ -1018,7 +1018,7 @@ async fn new_project(app: &axum::Router, token: &str) -> String {
         token,
         "POST",
         "/api/v1/projects",
-        Some(json!({"name": "Regression", "description": "2.0.3"})),
+        Some(json!({"name": "Regression", "description": "2.0.4"})),
     )
     .await;
     project["id"].as_str().unwrap().to_string()
@@ -1334,6 +1334,154 @@ async fn avoid_and_transfer_stay_planned_until_closed_manually() {
         assert!(!risk_in_inbox(&app, &token, &risk_id).await);
         assert!(!gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
     }
+}
+
+#[tokio::test]
+async fn failed_verification_reopens_mitigated_risk() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "fail after mitigate").await;
+    for control in &controls {
+        verify_pass(&app, &token, &model_id, control).await;
+    }
+    assert_eq!(treat(&app, &token, &risk_id, "mitigate").await, "mitigated");
+    assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+
+    let control_id = &controls[0];
+    let (status, body) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/controls/{control_id}/verify"),
+        Some(json!({"result": "fail", "notes": "Regressed in staging"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "fail verify {body}");
+    assert_eq!(body["status"], "failed", "{body}");
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned",
+        "failed verification must reopen the mitigated risk"
+    );
+    assert!(risk_in_inbox(&app, &token, &risk_id).await);
+    assert!(gate_blocks_risk(&app, &token, &model_id, &risk_id).await);
+    assert!(
+        !accepted_findings_resolved(&app, &token, &model_id).await,
+        "auto-resolved findings reopen with the risk"
+    );
+}
+
+#[tokio::test]
+async fn unsettled_control_change_reopens_mitigated_risk() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, threat_id, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "patch reopen").await;
+    for control in &controls {
+        verify_pass(&app, &token, &model_id, control).await;
+    }
+    assert_eq!(treat(&app, &token, &risk_id, "mitigate").await, "mitigated");
+
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/controls/{}", controls[0]),
+        Some(json!({"status": "implemented", "notes": "rolled back"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned",
+        "unsettling a settled control must reopen the risk"
+    );
+
+    // A brand-new unsettled control after mitigation also reopens.
+    for control in &controls {
+        verify_pass(&app, &token, &model_id, control).await;
+    }
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated"
+    );
+    let (_, model_controls) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        None,
+    )
+    .await;
+    let catalog_id = model_controls
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == controls[0].as_str())
+        .unwrap()["control_id"]
+        .clone();
+    let (status, created) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/controls"),
+        Some(json!({
+            "control_id": catalog_id,
+            "threat_id": threat_id,
+            "notes": "extra control after mitigate"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "treatment_planned",
+        "adding an unsettled control after mitigation must reopen"
+    );
+}
+
+#[tokio::test]
+async fn patch_treatment_planned_closes_when_controls_already_settled() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "status planned").await;
+    for control in &controls {
+        verify_pass(&app, &token, &model_id, control).await;
+    }
+    // Record mitigate via treat first so the latest strategy is mitigate, then reopen manually
+    // and park as treatment_planned again through the status PATCH path.
+    assert_eq!(treat(&app, &token, &risk_id, "mitigate").await, "mitigated");
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/risks/{risk_id}/status"),
+        Some(json!({"status": "open", "notes": "reopen for rework"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/risks/{risk_id}/status"),
+        Some(json!({"status": "treatment_planned", "notes": "back to mitigate"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Latest strategy before this PATCH was whatever treat/status left; after setting
+    // treatment_planned the copy-forward strategy should still be mitigate and controls
+    // are settled, so reevaluation closes it.
+    assert_eq!(
+        risk_state(&app, &token, &model_id, &risk_id).await,
+        "mitigated",
+        "treatment_planned with settled mitigate controls must auto-close: {body}"
+    );
 }
 
 fn architecture_ids(architecture: &Value) -> Vec<String> {
