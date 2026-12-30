@@ -31,7 +31,7 @@ describe("Manual and library threats linked to the canvas, scenarios, and risks"
   );
 
   it("remembers the canvas selection while other tabs are open", () => {
-    expect(canvas).toContain("setCanvasSelectionIds(idsOfSelection(selected))");
+    expect(canvas).toContain("setCanvasSelectionIds(idsOfSelection(selected), modelId)");
   });
 
   it("lets a manual threat pick architecture elements by name and sends them", () => {
@@ -53,8 +53,9 @@ describe("Manual and library threats linked to the canvas, scenarios, and risks"
     expect(api).toContain("affected_element_ids?: string[];");
     expect(domain).toContain('label="Architecture elements for this threat"');
     expect(domain).toContain("onChange={setThreatElements}");
-    expect(domain).toContain("affected_element_ids: threatElements,");
-    expect(domain).toContain("setThreatElements(threatElementIds(threatEdit.affected_element_ids_json));");
+    expect(domain).toContain("pruneMissingElementIds(threatElements, elementOptions).kept");
+    expect(domain).toContain("const stored = threatElementIds(threatEdit.affected_element_ids_json);");
+    expect(domain).toContain("setThreatElements(kept);");
   });
 
   it("refreshes threats, re-model advice, and the release gate after threat changes", () => {

@@ -57,3 +57,58 @@ export function sameElementIds(a: readonly string[], b: readonly string[]): bool
 export function riskTitleForThreat(currentTitle: string, threatTitle: string): string {
   return currentTitle.trim() ? currentTitle : threatTitle.trim();
 }
+
+const NO_CANVAS_SELECTION: readonly string[] = [];
+
+/**
+ * The remembered canvas selection, but only for the model it was made in. Element ids from one
+ * model mean nothing in another, so a selection remembered in a different model reads as empty.
+ */
+export function canvasSelectionForModel(
+  canvasSelectionIds: readonly string[],
+  canvasSelectionModelId: string | null,
+  modelId: string,
+): readonly string[] {
+  return canvasSelectionModelId === modelId ? canvasSelectionIds : NO_CANVAS_SELECTION;
+}
+
+export type PrunedElements = {
+  /** Ids that are still architecture elements of the model, in their stored order. */
+  kept: string[];
+  /** Ids that are no longer architecture elements of the model (deleted or from elsewhere). */
+  pruned: string[];
+};
+
+/**
+ * Split a threat's linked element ids into those that still exist in the model's architecture and
+ * those that do not, so saving a threat whose linked element was deleted later does not send an
+ * unknown id and get refused.
+ */
+export function pruneMissingElementIds(
+  ids: readonly string[],
+  elements: readonly ElementOption[],
+): PrunedElements {
+  const known = new Set(elements.map((element) => element.id));
+  const kept: string[] = [];
+  const pruned: string[] = [];
+  for (const id of ids) {
+    (known.has(id) ? kept : pruned).push(id);
+  }
+  return { kept, pruned };
+}
+
+/**
+ * The threat a risk belongs to: its own threat_id, or, for a risk scored on a scenario without a
+ * direct threat link, the threat that scenario belongs to. Empty when the risk has neither.
+ */
+export function threatIdForRisk(
+  risk: Record<string, unknown>,
+  scenarios: ReadonlyArray<Record<string, unknown>>,
+): string {
+  const direct = String(risk.threat_id ?? "").trim();
+  if (direct) return direct;
+  const scenarioId = String(risk.scenario_id ?? "").trim();
+  if (!scenarioId) return "";
+  const scenario = scenarios.find((row) => String(row.id ?? "") === scenarioId);
+  return String(scenario?.threat_id ?? "").trim();
+}

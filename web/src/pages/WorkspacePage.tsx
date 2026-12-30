@@ -29,10 +29,13 @@ import {
   type RequirementVerifyDraft,
 } from "../lib/security-requirements";
 import {
+  canvasSelectionForModel,
   defaultElementSelection,
+  pruneMissingElementIds,
   riskTitleForThreat,
   sameElementIds,
   threatElementIds,
+  threatIdForRisk,
 } from "../lib/threat-elements";
 import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import {
@@ -1912,7 +1915,13 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const toast = useUi((s) => s.toast);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const setTab = useUi((s) => s.setTab);
-  const canvasSelectionIds = useUi((s) => s.canvasSelectionIds);
+  const rememberedCanvasSelection = useUi((s) => s.canvasSelectionIds);
+  const canvasSelectionModelId = useUi((s) => s.canvasSelectionModelId);
+  const canvasSelectionIds = canvasSelectionForModel(
+    rememberedCanvasSelection,
+    canvasSelectionModelId,
+    modelId,
+  );
   const threatHandoff = useUi((s) => s.threatHandoff);
   const setThreatHandoff = useUi((s) => s.setThreatHandoff);
   const [filter, setFilter] = useState("");
@@ -1954,6 +1963,13 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const newThreatPicked =
     newThreatElements ?? defaultElementSelection(canvasSelectionIds, elementOptions);
   const [threatElements, setThreatElements] = useState<string[]>([]);
+  // How many of the selected threat's stored element links no longer exist in this model.
+  const [threatElementsPruned, setThreatElementsPruned] = useState(0);
+  // A picker the analyst changed in one model must not carry that model's element ids into the
+  // next model opened in the same workspace.
+  useEffect(() => {
+    setNewThreatElements(null);
+  }, [modelId]);
   const taxonomyCatalog = useQuery({
     queryKey: ["taxonomy"],
     queryFn: () => client.taxonomy(),
@@ -1971,8 +1987,17 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
     setThreatTaxonomy(parseTaxonomy(threatEdit));
-    setThreatElements(threatElementIds(threatEdit.affected_element_ids_json));
-  }, [kind, threatEdit]);
+    const stored = threatElementIds(threatEdit.affected_element_ids_json);
+    // Until the architecture is loaded there is no list of live elements to compare against.
+    if (!architecture.isSuccess) {
+      setThreatElements(stored);
+      setThreatElementsPruned(0);
+      return;
+    }
+    const { kept, pruned } = pruneMissingElementIds(stored, elementOptions);
+    setThreatElements(kept);
+    setThreatElementsPruned(pruned.length);
+  }, [kind, threatEdit, architecture.isSuccess, elementOptions]);
   // "Add scenario" on a threat detail opens this form with that threat already chosen.
   useEffect(() => {
     if (kind !== "scenario" || !threatHandoff || threatHandoff.target !== "scenario") return;
@@ -1994,12 +2019,17 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       client.patchThreat(id, {
         status: threatStatus,
         taxonomy: threatTaxonomy,
-        affected_element_ids: threatElements,
+        // Drop links to elements that were deleted after the threat was linked to them; the
+        // server refuses the whole patch for an unknown element.
+        affected_element_ids: architecture.isSuccess
+          ? pruneMissingElementIds(threatElements, elementOptions).kept
+          : threatElements,
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      setThreatElementsPruned(0);
       toast("Threat updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -2368,6 +2398,14 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     : "Unsaved element changes; save the threat to keep them."
                 }
               />
+              {threatElementsPruned > 0 ? (
+                <p className="kicker" role="status">
+                  {threatElementsPruned === 1
+                    ? "1 linked architecture element no longer exists in this model and was removed."
+                    : `${threatElementsPruned} linked architecture elements no longer exist in this model and were removed.`}{" "}
+                  Save the threat to keep this change.
+                </p>
+              ) : null}
               <button
                 className="btn btn-primary"
                 type="button"
@@ -2978,6 +3016,7 @@ function Risks({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const threatHandoff = useUi((s) => s.threatHandoff);
   const setThreatHandoff = useUi((s) => s.setThreatHandoff);
+  const setControlHandoff = useUi((s) => s.setControlHandoff);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const setTab = useUi((s) => s.setTab);
@@ -3556,6 +3595,25 @@ function Risks({ modelId }: { modelId: string }) {
               >
                 Record treatment
               </button>
+              {(() => {
+                // A risk scored on a scenario may only reach its threat through that scenario.
+                const linkedThreatId =
+                  threatIdOf("risk", selected, catalog).trim() || threatIdForRisk(selected, catalog.scenarios);
+                if (!linkedThreatId) return null;
+                return (
+                  <button
+                    className="btn"
+                    type="button"
+                    onClick={() => {
+                      setControlHandoff({ threatId: linkedThreatId });
+                      setSelectedId(null);
+                      setTab("controls");
+                    }}
+                  >
+                    Add control for this threat
+                  </button>
+                );
+              })()}
               <label className="field-tight">
                 <span className="kicker">Lifecycle status</span>
                 <select
@@ -3742,6 +3800,10 @@ function Controls({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const setTab = useUi((s) => s.setTab);
+  const setEvidenceRelate = useUi((s) => s.setEvidenceRelate);
+  const controlHandoff = useUi((s) => s.controlHandoff);
+  const setControlHandoff = useUi((s) => s.setControlHandoff);
   const q = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
   const catalogList = useQuery({ queryKey: ["control-catalog"], queryFn: client.controlCatalog });
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
@@ -3757,6 +3819,16 @@ function Controls({ modelId }: { modelId: string }) {
   const [notes, setNotes] = useState("");
   const [newControlId, setNewControlId] = useState("");
   const [linkThreatId, setLinkThreatId] = useState("");
+  // "Add control for this threat" on a risk opens this toolbar with that threat already linked.
+  useEffect(() => {
+    if (!controlHandoff) return;
+    setLinkThreatId(controlHandoff.threatId);
+    setControlHandoff(null);
+  }, [controlHandoff, setControlHandoff]);
+  const attachEvidence = (controlId: string) => {
+    setEvidenceRelate({ type: "control", id: controlId });
+    setTab("evidence");
+  };
   const [extraThreatId, setExtraThreatId] = useState("");
   const [createNotes, setCreateNotes] = useState("");
   const controlEdit = useRecordSnapshot(
@@ -3801,6 +3873,10 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["control-verifications", selected?.id] });
       void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      // Verifying can close or reopen linked mitigate risks and change requirement coverage.
+      void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+      void qc.invalidateQueries({ queryKey: ["security-requirements", modelId] });
+      void qc.invalidateQueries({ queryKey: ["requirements-coverage", modelId] });
       setNotes("");
       toast(result === "pass" ? "Control verified; linked mitigate risks close when every control is verified" : `Control marked ${result}`);
     },
@@ -4071,8 +4147,25 @@ function Controls({ modelId }: { modelId: string }) {
                 />
               </label>
               {passBlocked ? (
-                <p className="kicker">Pass requires evidence linked to this control.</p>
-              ) : null}
+                <div className="row-sm">
+                  <p className="kicker">Pass requires evidence linked to this control.</p>
+                  <button
+                    className="btn btn-primary"
+                    type="button"
+                    onClick={() => attachEvidence(String(selected.id))}
+                  >
+                    Attach evidence
+                  </button>
+                </div>
+              ) : (
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => attachEvidence(String(selected.id))}
+                >
+                  Attach evidence
+                </button>
+              )}
               <button
                 className="btn btn-primary"
                 type="button"
@@ -6689,7 +6782,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
                                   type="button"
                                   onClick={() => openEvidence(row.id)}
                                 >
-                                  Link evidence
+                                  Attach evidence
                                 </button>
                               </p>
                             )}
@@ -7251,9 +7344,19 @@ function Libraries({ modelId }: { modelId: string }) {
   const [libraryId, setLibraryId] = useState("project-threat");
   const [libraryName, setLibraryName] = useState("Project threat");
   const [severity, setSeverity] = useState("medium");
-  const canvasSelectionIds = useUi((s) => s.canvasSelectionIds);
+  const rememberedCanvasSelection = useUi((s) => s.canvasSelectionIds);
+  const canvasSelectionModelId = useUi((s) => s.canvasSelectionModelId);
+  const canvasSelectionIds = canvasSelectionForModel(
+    rememberedCanvasSelection,
+    canvasSelectionModelId,
+    modelId,
+  );
   // null follows the canvas selection until the analyst changes the picker.
   const [libraryElements, setLibraryElements] = useState<string[] | null>(null);
+  // A picker changed in one model must not carry that model's element ids into another model.
+  useEffect(() => {
+    setLibraryElements(null);
+  }, [modelId]);
   const createProjectItem = useMutation({
     mutationFn: () =>
       client.createLibrary({
