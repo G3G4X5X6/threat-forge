@@ -14,7 +14,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 NOTICE = (
-    "本仓库此后由 AI 智能体接管，仅用于研究和实验。"
+    "本仓库已经由 AI 智能体接管，仅用于研究和实验。"
     "使用过程中如出现问题，作者不承担责任。"
 )
 
