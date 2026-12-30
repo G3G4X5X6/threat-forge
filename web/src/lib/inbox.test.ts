@@ -42,7 +42,7 @@ describe("inboxWorkHint", () => {
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 3, open_controls: 1, open_risks: 1, open_remediation: 1 })).toEqual({
       kind: "findings",
       href: "/findings/findings",
-      text: "3 findings are still open.",
+      text: "3 findings are still unfinished.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 2, open_risks: 4, open_remediation: 1 })).toEqual({
       kind: "controls",
@@ -57,7 +57,7 @@ describe("inboxWorkHint", () => {
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 5 })).toEqual({
       kind: "remediation",
       href: "/findings/remediation",
-      text: "5 remediation tasks are still open.",
+      text: "5 remediation tasks are still unfinished.",
     });
     expect(inboxWorkHint({ open_candidates: 0, open_findings: 0, open_controls: 0, open_risks: 0, open_remediation: 0 })).toBeNull();
     expect(inboxWorkHint(undefined)).toBeNull();
