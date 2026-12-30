@@ -911,6 +911,14 @@ export const client = {
       body: JSON.stringify(body),
     }),
   deleteRuleException: (id: string) => api<void>(`/rule-exceptions/${id}`, { method: "DELETE" }),
+  updateRuleException: (
+    id: string,
+    body: { reason?: string; expires_at?: string | null },
+  ) =>
+    api<Record<string, unknown>>(`/rule-exceptions/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    }),
   createComment: (
     modelId: string,
     body: { body: string; related_type?: string; related_id?: string },

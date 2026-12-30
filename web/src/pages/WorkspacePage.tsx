@@ -832,6 +832,17 @@ function ThreatOriginView({ origin }: { origin: ReturnType<typeof originForThrea
   return null;
 }
 
+function exceptionHasExpired(expiresAt: unknown): boolean {
+  if (typeof expiresAt !== "string") return false;
+  const raw = expiresAt.trim();
+  if (!raw) return false;
+  const now = new Date();
+  if (raw.length === 10) return raw < now.toISOString().slice(0, 10);
+  const parsed = Date.parse(raw);
+  if (Number.isNaN(parsed)) return raw <= now.toISOString();
+  return parsed <= now.getTime();
+}
+
 function RuleExceptions({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
@@ -839,6 +850,7 @@ function RuleExceptions({ modelId }: { modelId: string }) {
   const [ruleId, setRuleId] = useState("");
   const [reason, setReason] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
+  const [editing, setEditing] = useState<{ id: string; ruleId: string } | null>(null);
   const q = useQuery({
     queryKey: ["rule-exceptions", modelId],
     queryFn: () => client.ruleExceptions(modelId),
@@ -847,6 +859,16 @@ function RuleExceptions({ modelId }: { modelId: string }) {
     if (!selectedId) return;
     document.getElementById(`exception-${selectedId}`)?.scrollIntoView({ block: "nearest" });
   }, [selectedId, q.data]);
+  const resetForm = () => {
+    setRuleId("");
+    setReason("");
+    setExpiresAt("");
+    setEditing(null);
+  };
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
+    void qc.invalidateQueries({ queryKey: ["analysis-runs", modelId] });
+  };
   const create = useMutation({
     mutationFn: () =>
       client.createRuleException(modelId, {
@@ -855,34 +877,50 @@ function RuleExceptions({ modelId }: { modelId: string }) {
         expires_at: expiresAt.trim() || undefined,
       }),
     onSuccess: () => {
-      setRuleId("");
-      setReason("");
-      setExpiresAt("");
-      void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
+      resetForm();
+      refresh();
       toast("Rule exception recorded");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+  const update = useMutation({
+    mutationFn: (id: string) =>
+      client.updateRuleException(id, {
+        reason: reason.trim(),
+        expires_at: expiresAt.trim() || null,
+      }),
+    onSuccess: () => {
+      resetForm();
+      refresh();
+      toast("Rule exception updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const remove = useMutation({
     mutationFn: (id: string) => client.deleteRuleException(id),
-    onSuccess: () => {
+    onSuccess: (_, id) => {
+      if (editing?.id === id) resetForm();
       void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
       toast("Rule exception removed");
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
+  const busy = create.isPending || update.isPending;
+  const canSubmit = Boolean(reason.trim()) && (editing ? true : Boolean(ruleId.trim()));
   return (
     <section className="section-block">
       <div className="kicker">Rule exceptions</div>
       <p className="muted section-lead">
         An active exception keeps Analyze from opening new candidates for that rule on this model. Existing pending rows stay until review. An expired timestamp no longer skips the rule.
+        {editing ? ` Editing the exception for ${editing.ruleId}. Clear the expiry to make it never expire.` : ""}
       </p>
       <div className="row">
         <input className="search filter-input"
-          value={ruleId}
+          value={editing ? editing.ruleId : ruleId}
           onChange={(e) => setRuleId(e.target.value)}
           aria-label="Rule exception id"
           placeholder="rule id"
+          disabled={Boolean(editing)}
         />
         <input className="search filter-input"
           value={reason}
@@ -894,37 +932,64 @@ function RuleExceptions({ modelId }: { modelId: string }) {
           value={expiresAt}
           onChange={(e) => setExpiresAt(e.target.value)}
           aria-label="Rule exception expires"
-          placeholder="Expires RFC3339 or blank"
+          placeholder="YYYY-MM-DD, RFC3339, or blank (never expires)"
         />
         <button
           className="btn"
           type="button"
-          disabled={create.isPending || !ruleId.trim() || !reason.trim()}
-          onClick={() => create.mutate()}
+          disabled={busy || !canSubmit}
+          onClick={() => (editing ? update.mutate(editing.id) : create.mutate())}
         >
-          Record exception
+          {editing ? "Save exception" : "Record exception"}
         </button>
+        {editing && (
+          <button className="btn" type="button" onClick={resetForm}>
+            Cancel edit
+          </button>
+        )}
       </div>
       {(q.data ?? []).length > 0 && (
         <ul className="stack section-list">
-          {(q.data ?? []).map((row) => (
-            <li
-              key={String(row.id)}
-              id={`exception-${String(row.id)}`}
-              className="row row-between"
-              data-selected={selectedId === String(row.id) ? "true" : undefined}
-            >
-              <span>
-                <strong>{String(row.rule_id)}</strong>
-                {" — "}
-                {String(row.reason)}
-                {row.expires_at ? ` — expires ${String(row.expires_at)}` : ""}
-              </span>
-              <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
-                Remove exception
-              </button>
-            </li>
-          ))}
+          {(q.data ?? []).map((row) => {
+            const expired = exceptionHasExpired(row.expires_at);
+            return (
+              <li
+                key={String(row.id)}
+                id={`exception-${String(row.id)}`}
+                className="row row-between"
+                data-selected={selectedId === String(row.id) ? "true" : undefined}
+              >
+                <span>
+                  <strong>{String(row.rule_id)}</strong>
+                  {" — "}
+                  {String(row.reason)}
+                  {row.expires_at
+                    ? expired
+                      ? ` — expired ${String(row.expires_at)} (no longer skips the rule)`
+                      : ` — expires ${String(row.expires_at)}`
+                    : ""}
+                </span>
+                <span className="row">
+                  <button
+                    className="btn"
+                    type="button"
+                    aria-label={`Edit exception ${String(row.rule_id)}`}
+                    onClick={() => {
+                      setEditing({ id: String(row.id), ruleId: String(row.rule_id) });
+                      setRuleId(String(row.rule_id));
+                      setReason(String(row.reason ?? ""));
+                      setExpiresAt(row.expires_at ? String(row.expires_at) : "");
+                    }}
+                  >
+                    Edit exception
+                  </button>
+                  <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
+                    Remove exception
+                  </button>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>

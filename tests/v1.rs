@@ -7979,6 +7979,193 @@ async fn rule_exception_skips_matching_rule_on_analyze() {
 }
 
 #[tokio::test]
+async fn rule_exception_accepts_a_date_and_can_be_edited_while_active() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Exception edit").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // A YYYY-MM-DD expiry is accepted, like suppression expiry, and holds through that day.
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let (status, created) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "partner gateway",
+                "expires_at": today
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["expires_at"], today, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, bad) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.other",
+                "reason": "bad date",
+                "expires_at": "2026-02-30"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let analyze = |app_note: &str| app_note.to_string();
+    let _ = analyze;
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let runs = list_runs(&app, &token, &model_id).await;
+    let summary: Value = serde_json::from_str(runs[0]["summary_json"].as_str().unwrap()).unwrap();
+    assert!(
+        summary["skipped_by_exception"].as_u64().unwrap_or(0) >= 1,
+        "a date-only expiry of today must still skip the rule: {summary}"
+    );
+
+    // Editing an active exception keeps its id and changes reason and expiry in place.
+    let (status, updated) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({"reason": "partner gateway, reviewed", "expires_at": "2099-12-31"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["id"], id, "{updated}");
+    assert_eq!(updated["reason"], "partner gateway, reviewed", "{updated}");
+    assert_eq!(updated["expires_at"], "2099-12-31", "{updated}");
+
+    // Clearing the expiry makes it never expire; omitting the reason keeps it.
+    let (status, cleared) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({"expires_at": null})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert!(cleared["expires_at"].is_null(), "{cleared}");
+    assert_eq!(cleared["reason"], "partner gateway, reviewed", "{cleared}");
+
+    let (status, empty) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{empty}");
+
+    let (status, blank) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({"reason": "  "})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blank}");
+
+    // An expired date-only exception no longer skips, and can be revived by editing it.
+    let (status, past) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({"expires_at": "2000-01-01"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{past}");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let runs = list_runs(&app, &token, &model_id).await;
+    let summary: Value = serde_json::from_str(runs[0]["summary_json"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        summary["skipped_by_exception"].as_u64().unwrap_or(0),
+        0,
+        "a past date-only expiry must not skip the rule: {summary}"
+    );
+
+    let (status, revived) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/rule-exceptions/{id}"),
+            Some(json!({"expires_at": "2099-01-01T00:00:00Z"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{revived}");
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let runs = list_runs(&app, &token, &model_id).await;
+    let summary: Value = serde_json::from_str(runs[0]["summary_json"].as_str().unwrap()).unwrap();
+    assert!(
+        summary["skipped_by_exception"].as_u64().unwrap_or(0) >= 1,
+        "{summary}"
+    );
+
+    let (status, missing) = app
+        .json(
+            "PATCH",
+            "/api/v1/rule-exceptions/does-not-exist",
+            Some(json!({"reason": "x"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{missing}");
+
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+}
+
+#[tokio::test]
 async fn expired_rule_exception_can_be_renewed_without_delete() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

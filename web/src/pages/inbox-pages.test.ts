@@ -425,6 +425,14 @@ describe("Workspace rule exceptions", () => {
     expect(workspace).toContain("Rule exception id");
     expect(workspace).toContain("Remove exception");
   });
+
+  it("edits an exception in place and accepts a date-only expiry", () => {
+    expect(workspace).toContain("updateRuleException");
+    expect(workspace).toContain("Edit exception");
+    expect(workspace).toContain("Save exception");
+    expect(workspace).toContain("YYYY-MM-DD, RFC3339, or blank (never expires)");
+    expect(workspace).toContain("no longer skips the rule");
+  });
 });
 
 describe("Workspace risk lifecycle", () => {

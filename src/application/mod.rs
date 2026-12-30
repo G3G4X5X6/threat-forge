@@ -603,6 +603,24 @@ pub struct CreateRuleException {
     pub expires_at: Option<String>,
 }
 
+/// Partial update of a rule exception. An omitted field keeps its stored value; `expires_at`
+/// set to null or blank makes the exception never expire.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct PatchRuleException {
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_nullable_string")]
+    #[schema(value_type = Option<String>, nullable)]
+    pub expires_at: Option<Option<String>>,
+}
+
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct PatchScenario {
     pub title: Option<String>,
@@ -4051,25 +4069,33 @@ async fn active_exception_rule_ids(
     organization_id: &str,
     model_id: &str,
 ) -> AppResult<std::collections::HashSet<String>> {
-    let rows: Vec<String> = crate::sql_scalar!(
+    let ts = now();
+    let rows: Vec<String> = crate::sql_scalar!(&format!(
         "SELECT rule_id FROM rule_exceptions
          WHERE model_id=? AND organization_id=?
-           AND (expires_at IS NULL OR expires_at > ?)",
-    )
+           AND {ACTIVE_EXCEPTION_SQL}"
+    ),)
     .bind(model_id)
     .bind(organization_id)
-    .bind(now())
+    .bind(&ts[..10])
+    .bind(&ts)
     .fetch_all(pool)
     .await?;
     Ok(rows.into_iter().collect())
 }
 
+/// Rule exception expiry accepts a `YYYY-MM-DD` date (valid through that UTC day, like a
+/// suppression expiry) or an RFC3339 timestamp. A date is stored as written.
 fn normalize_exception_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
     let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    let parsed = chrono::DateTime::parse_from_rfc3339(raw)
-        .map_err(|_| AppError::Validation("expires_at must be an RFC3339 timestamp".into()))?;
+    if raw.len() == 10 && chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() {
+        return Ok(Some(raw.to_string()));
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| {
+        AppError::Validation("expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp".into())
+    })?;
     Ok(Some(
         parsed
             .with_timezone(&chrono::Utc)
@@ -4217,8 +4243,111 @@ pub async fn create_rule_exception(
 fn exception_is_active(expires_at: Option<&str>, now: &str) -> bool {
     match expires_at.map(str::trim).filter(|value| !value.is_empty()) {
         None => true,
+        // A date-only expiry holds through that UTC day.
+        Some(expires) if expires.len() == 10 => expires >= &now[..10],
         Some(expires) => expires > now,
     }
+}
+
+/// SQL twin of [`exception_is_active`] on `rule_exceptions.expires_at`. Binds today
+/// (`YYYY-MM-DD`) and then now (RFC3339).
+const ACTIVE_EXCEPTION_SQL: &str = "(expires_at IS NULL OR TRIM(expires_at) = '' \
+           OR (LENGTH(TRIM(expires_at)) = 10 AND TRIM(expires_at) >= ?) \
+           OR (LENGTH(TRIM(expires_at)) <> 10 AND expires_at > ?))";
+
+/// Change the reason or expiry of an existing rule exception, active or expired, without
+/// deleting it first. Deleting and re-recording would leave the rule unskipped in between, and
+/// a failed re-record would lose the exception.
+pub async fn update_rule_exception(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    id: &str,
+    body: PatchRuleException,
+) -> AppResult<RuleException> {
+    let current: Option<RuleException> = crate::sql_as!(
+        RuleException,
+        "SELECT * FROM rule_exceptions WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let Some(current) = current else {
+        return Err(AppError::NotFound("rule exception".into()));
+    };
+    let _ = get_model_for(pool, ctx, &current.model_id, Permission::ThreatReview).await?;
+    if body.reason.is_none() && body.expires_at.is_none() {
+        return Err(AppError::Validation(
+            "provide reason or expires_at to update".into(),
+        ));
+    }
+    let reason = match body.reason.as_deref() {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.len() > 2000 {
+                return Err(AppError::Validation(
+                    "reason is required and must be at most 2000 characters".into(),
+                ));
+            }
+            trimmed.to_string()
+        }
+        None => current.reason.clone(),
+    };
+    let expires_at = match body.expires_at.as_ref() {
+        Some(raw) => normalize_exception_expiry(raw.as_deref())?,
+        None => current.expires_at.clone(),
+    };
+    let ts = now();
+    // Reviving an expired row must not leave two active exceptions for the same rule.
+    if exception_is_active(expires_at.as_deref(), &ts) {
+        let siblings: Vec<RuleException> = crate::sql_as!(
+            RuleException,
+            "SELECT * FROM rule_exceptions WHERE model_id=? AND organization_id=? AND rule_id=? AND id<>?",
+        )
+        .bind(&current.model_id)
+        .bind(&ctx.organization_id)
+        .bind(&current.rule_id)
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        if siblings
+            .iter()
+            .any(|row| exception_is_active(row.expires_at.as_deref(), &ts))
+        {
+            return Err(AppError::Conflict(
+                "rule exception already exists for this rule".into(),
+            ));
+        }
+    }
+    crate::sql!(
+        "UPDATE rule_exceptions SET reason=?, expires_at=? WHERE id=? AND organization_id=?",
+    )
+    .bind(&reason)
+    .bind(&expires_at)
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "rule_exception",
+        Some(id),
+        "update",
+        None,
+        json!({"model_id": current.model_id, "rule_id": current.rule_id, "reason": reason, "expires_at": expires_at, "previous_reason": current.reason, "previous_expires_at": current.expires_at}),
+    )
+    .await?;
+    crate::sql_as!(
+        RuleException,
+        "SELECT * FROM rule_exceptions WHERE id=? AND organization_id=?",
+    )
+    .bind(id)
+    .bind(&ctx.organization_id)
+    .fetch_one(pool)
+    .await
+    .map_err(AppError::from)
 }
 
 pub async fn delete_rule_exception(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {
@@ -9546,18 +9675,20 @@ async fn report_exceptions(
         reason: String,
         expires_at: Option<String>,
     }
+    let ts = now();
     let rows: Vec<Row> = sqlx::query_as(
-        crate::db::translate(
+        crate::db::translate(&format!(
             "SELECT rule_id, reason, expires_at FROM rule_exceptions
          WHERE organization_id=? AND model_id=?
-           AND (expires_at IS NULL OR expires_at > ?)
-         ORDER BY created_at DESC",
-        )
+           AND {ACTIVE_EXCEPTION_SQL}
+         ORDER BY created_at DESC"
+        ))
         .as_ref(),
     )
     .bind(&ctx.organization_id)
     .bind(model_id)
-    .bind(now())
+    .bind(&ts[..10])
+    .bind(&ts)
     .fetch_all(pool)
     .await?;
     Ok(rows

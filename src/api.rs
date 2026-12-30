@@ -21,8 +21,8 @@ use crate::application::{
     CreateRisk, CreateRuleException, CreateScenario, CreateThreat, EmailVerifyConfirm, ImportSarif,
     LinkControlThreat, LoginRequest, MfaCode, MfaDisable, MfaVerify, PasswordResetConfirm,
     PasswordResetRequest, PatchAsset, PatchControl, PatchDataObject, PatchFinding, PatchModel,
-    PatchProject, PatchRiskStatus, PatchScenario, PatchThreat, ReviewAction, RiskOverride,
-    RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
+    PatchProject, PatchRiskStatus, PatchRuleException, PatchScenario, PatchThreat, ReviewAction,
+    RiskOverride, RiskTreat, SetupRequest, UploadEvidenceMeta, VerifyControl,
 };
 use crate::domain::{AuthUser, TenantCtx};
 use crate::error::{AppError, AppResult};
@@ -99,6 +99,7 @@ const SESSION_COOKIE: &str = "tf_session";
         create_scenario,
         create_rule_exception,
         delete_rule_exception,
+        update_rule_exception,
         add_model_member,
         list_risk_treatments,
         list_control_verifications,
@@ -317,7 +318,10 @@ pub fn router(state: AppState) -> Router {
             "/threat-models/{id}/rule-exceptions",
             get(list_rule_exceptions).post(create_rule_exception),
         )
-        .route("/rule-exceptions/{id}", delete(delete_rule_exception))
+        .route(
+            "/rule-exceptions/{id}",
+            delete(delete_rule_exception).patch(update_rule_exception),
+        )
         .route(
             "/scenarios/{id}",
             axum::routing::patch(patch_scenario).delete(delete_scenario),
@@ -1194,6 +1198,18 @@ async fn create_rule_exception(
             application::create_rule_exception(&state.pool, &ctx, &id, body).await?,
         )?),
     ))
+}
+
+#[utoipa::path(patch, path = "/api/v1/rule-exceptions/{id}")]
+async fn update_rule_exception(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path(id): Path<String>,
+    Json(body): Json<PatchRuleException>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::update_rule_exception(&state.pool, &ctx, &id, body).await?,
+    )?))
 }
 
 #[utoipa::path(delete, path = "/api/v1/rule-exceptions/{id}")]
