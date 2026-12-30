@@ -9900,19 +9900,14 @@ pub async fn generate_report(
         .as_ref()
         .and_then(|a| a.rule_pack_version.as_deref())
         .unwrap_or("n/a");
-    // The Analysis section names the risk model the latest analysis run recorded. A model that
-    // was never analyzed, or a run recorded without a label, names the organization's current
-    // default risk model instead of assuming DREAD.
-    let recorded_risk_model_version = analysis
-        .as_ref()
-        .and_then(|a| a.risk_model_version.as_deref())
-        .map(str::trim)
-        .filter(|label| !label.is_empty())
-        .map(str::to_string);
-    let risk_model_version = match recorded_risk_model_version {
-        Some(label) => label,
-        None => v1::default_risk_model_version(&state.pool, &ctx.organization_id).await?,
-    };
+    // The Analysis section names the risk model that applies to the report: the organization's
+    // current default, whose ladder bands the risks listed below and decides the release gate.
+    // The label the latest analysis run recorded is the default at the time of that run; once
+    // the organization changes its default, that label names a model that no longer applies,
+    // and the export of the same model carries the current default label, so the file
+    // technical report and the stored technical report would disagree.
+    let risk_model_version =
+        v1::default_risk_model_version(&state.pool, &ctx.organization_id).await?;
     let override_body =
         v1::load_report_template_body(&state.pool, &ctx.organization_id, kind, format).await?;
     let catalog_rows = v1::list_control_catalog(&state.pool, ctx).await?;
