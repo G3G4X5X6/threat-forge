@@ -1,6 +1,7 @@
 import { CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import type { RiskBreakdown } from "../api";
 import { expiredAcceptanceDate } from "./acceptance-expiry";
+import { defaultGatePolicy, GATE_SEVERITIES, type GatePolicy } from "./gate-policy";
 
 export function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
@@ -321,40 +322,70 @@ export function riskAtOrAbove(level: unknown, threshold: string): boolean {
 }
 
 /**
- * Whether a risk is one the release gate would refuse over: open, and at or above the gate's
- * default `high` threshold. This mirrors the gate rather than re-inventing it, so the risk table's
- * "blocking" view and the release gate cannot disagree.
- *
- * An acceptance past its review date is open work again, whatever its band, and the gate's
- * default policy refuses release over it (`expired_acceptance`). Such a risk blocks too, the
- * same way the Risks queue and dashboard `open_risks` count it as open.
+ * Whether a risk's band reaches `threshold` or above, on the release gate's info→critical
+ * order (`SEVERITIES` in `src/engines/gate.rs`). A policy may name `info`, which sits below
+ * every risk band, so every known band reaches it.
  */
-export function riskBlocksRelease(row: {
-  level?: unknown;
-  status?: unknown;
-  accept_expires_at?: unknown;
-}): boolean {
-  // No `today` parameter: the table passes this function straight to `Array.filter`, which
-  // would hand the row index in as a second argument.
-  if (expiredAcceptanceDate(row.status, row.accept_expires_at)) return true;
+function gateBandAtOrAbove(level: unknown, threshold: string): boolean {
+  const order: readonly string[] = GATE_SEVERITIES;
+  const actual = order.indexOf(String(level ?? ""));
+  const wanted = order.indexOf(threshold);
+  if (actual < 0 || wanted < 0) return false;
+  return actual >= wanted;
+}
+
+/**
+ * Whether a risk is one the release gate would refuse over, judged by the model's own release
+ * policy: the same stored policy the gate endpoint and the publish transition use. Without a
+ * policy the platform defaults apply (`high`, no numeric floor, expired acceptances block).
+ *
+ * The checks follow `gate::evaluate`: an acceptance past its review date blocks whatever its
+ * band while the policy fails on expired acceptances; a settled risk never blocks otherwise;
+ * an open risk blocks when its band reaches `fail_on_level` or its score reaches
+ * `fail_on_risk_score`.
+ *
+ * The policy is only read when it is an object, so the function can still be passed straight
+ * to `Array.filter`, which hands the row index in as the second argument.
+ */
+export function riskBlocksRelease(
+  row: {
+    level?: unknown;
+    status?: unknown;
+    accept_expires_at?: unknown;
+    final_score?: unknown;
+  },
+  policy?: GatePolicy,
+): boolean {
+  const bar =
+    policy && typeof policy === "object" ? policy : defaultGatePolicy();
+  if (bar.fail_on_expired_acceptance && expiredAcceptanceDate(row.status, row.accept_expires_at)) {
+    return true;
+  }
   const status = String(row.status ?? "");
   if ((RISK_CLOSED_STATUSES as readonly string[]).includes(status)) return false;
-  return riskAtOrAbove(row.level, "high");
+  if (gateBandAtOrAbove(row.level, bar.fail_on_level)) return true;
+  return (
+    bar.fail_on_risk_score !== null &&
+    typeof row.final_score === "number" &&
+    row.final_score >= bar.fail_on_risk_score
+  );
 }
 
 /**
  * Narrows a risk list to a scoring method and to the rows that block the release. `all` is the
- * unfiltered choice for the method; `blockingOnly` keeps only the open bands the gate refuses.
+ * unfiltered choice for the method; `blockingOnly` keeps only the rows the gate refuses under
+ * the model's release policy (the platform defaults when none is given).
  */
 export function filterRisks<T extends { level?: unknown; scoring_method?: unknown; status?: unknown }>(
   rows: T[],
   method: string,
   blockingOnly: boolean,
+  policy?: GatePolicy,
 ): T[] {
   return rows.filter(
     (row) =>
       (method === "all" || String(row.scoring_method ?? "") === method) &&
-      (!blockingOnly || riskBlocksRelease(row)),
+      (!blockingOnly || riskBlocksRelease(row, policy)),
   );
 }
 

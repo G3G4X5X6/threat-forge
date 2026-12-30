@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked, riskAcceptNeedsReason, riskAcceptReasonValid } from "./copy";
+import { defaultGatePolicy } from "./gate-policy";
 
 
 describe("risk acceptance reason", () => {
@@ -267,6 +268,50 @@ describe("workspace copy helpers", () => {
       filterRisks(rows, "all", true).map((row) => row.id),
     ).toEqual(["expired-low", "expired-stamp", "open-high"]);
     expect(riskBlocksRelease(rows[4])).toBe(false);
+  });
+
+  it("judges the blocking view by the model's own release policy", () => {
+    // A model can store its own bar, and the gate endpoint judges by it. The "blocking the
+    // release" view has to list the same risks, not the ones the platform defaults would refuse.
+    const rows = [
+      { id: "open-medium", level: "medium", scoring_method: "dread", status: "open", final_score: 24 },
+      { id: "open-high", level: "high", scoring_method: "dread", status: "open", final_score: 32 },
+      { id: "open-low", level: "low", scoring_method: "dread", status: "open", final_score: 12 },
+      { id: "expired-low", level: "low", scoring_method: "dread", status: "accepted", final_score: 10, accept_expires_at: "2020-01-01" },
+      { id: "mitigated-critical", level: "critical", scoring_method: "dread", status: "mitigated", final_score: 45 },
+    ];
+    const ids = (policy?: Parameters<typeof riskBlocksRelease>[1]) =>
+      rows.filter((row) => riskBlocksRelease(row, policy)).map((row) => row.id);
+    const base = defaultGatePolicy();
+    expect(ids()).toEqual(["open-high", "expired-low"]);
+    expect(ids(base)).toEqual(["open-high", "expired-low"]);
+    // A stricter band pulls the open medium risk in.
+    expect(ids({ ...base, fail_on_level: "medium" })).toEqual([
+      "open-medium",
+      "open-high",
+      "expired-low",
+    ]);
+    // A looser band leaves only the expired acceptance.
+    expect(ids({ ...base, fail_on_level: "critical" })).toEqual(["expired-low"]);
+    // `info` sits below every risk band, so every open risk blocks.
+    expect(ids({ ...base, fail_on_level: "info" })).toEqual([
+      "open-medium",
+      "open-high",
+      "open-low",
+      "expired-low",
+    ]);
+    // A numeric floor blocks an open risk below the band.
+    expect(ids({ ...base, fail_on_level: "critical", fail_on_risk_score: 12 })).toEqual([
+      "open-medium",
+      "open-high",
+      "open-low",
+      "expired-low",
+    ]);
+    // A policy that does not fail on expired acceptances treats the acceptance as settled.
+    expect(ids({ ...base, fail_on_expired_acceptance: false })).toEqual(["open-high"]);
+    expect(
+      filterRisks(rows, "all", true, { ...base, fail_on_level: "medium" }).map((row) => row.id),
+    ).toEqual(["open-medium", "open-high", "expired-low"]);
   });
 
   it("lists the scoring methods a risk list actually contains", () => {
