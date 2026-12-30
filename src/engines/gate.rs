@@ -254,7 +254,15 @@ pub fn evaluate(
         .count();
     let expired_acceptances = risks.iter().filter(|risk| expired_open(risk)).count();
     let open_high_findings = open_high_findings(findings).len();
-    let posture = posture_with_expired(open_high_risks, open_high_findings, expired_acceptances);
+    let mut posture =
+        posture_with_expired(open_high_risks, open_high_findings, expired_acceptances);
+    // The posture counts open risks and findings at `high` or above, the default bar. A policy
+    // stricter than the defaults can block on a medium risk, a medium finding, a score floor, or
+    // an unverified control while those counts are zero, and the posture must not call the model
+    // acceptable while the gate blocks release.
+    if !blockers.is_empty() && posture.starts_with("Acceptable") {
+        posture = posture_for_blockers(&blockers);
+    }
     GateDecision {
         allowed: blockers.is_empty(),
         posture,
@@ -412,6 +420,33 @@ pub fn posture_with_expired(
         "Elevated — expired acceptances and high findings remain open".into()
     } else {
         "Elevated — expired acceptances remain open".into()
+    }
+}
+
+/// The posture for a model the gate blocks while the high-or-above counts leave it acceptable:
+/// the blockers come from a bar stricter than the defaults, so the sentence names the kind of
+/// blocking work instead of calling it high.
+fn posture_for_blockers(blockers: &[GateBlocker]) -> String {
+    let risks = blockers
+        .iter()
+        .any(|blocker| blocker.code == "open_high_risk");
+    let findings = blockers
+        .iter()
+        .any(|blocker| blocker.code == "open_high_finding");
+    let controls = blockers
+        .iter()
+        .any(|blocker| blocker.code == "unverified_control");
+    let work = match (risks, findings) {
+        (true, true) => Some("risks and findings that block release remain open"),
+        (true, false) => Some("risks that block release remain open"),
+        (false, true) => Some("findings that block release remain open"),
+        (false, false) => None,
+    };
+    match (work, controls) {
+        (Some(work), true) => format!("Elevated — {work} and controls remain unverified"),
+        (Some(work), false) => format!("Elevated — {work}"),
+        (None, true) => "Elevated — controls remain unverified".into(),
+        (None, false) => "Elevated — release blockers remain".into(),
     }
 }
 
@@ -684,6 +719,96 @@ mod tests {
         assert_eq!(posture_label(1, 1), decision.posture);
         assert_eq!(
             posture_label(0, 0),
+            "Acceptable pending remaining treatments"
+        );
+    }
+
+    #[test]
+    fn posture_is_not_acceptable_when_a_stricter_policy_blocks() {
+        let medium = GatePolicy {
+            fail_on_level: "medium".into(),
+            fail_on_finding_severity: "medium".into(),
+            ..GatePolicy::default()
+        };
+        let decision = evaluate(
+            &medium,
+            &[risk("r1", "medium", 20, "open")],
+            &[finding("f1", "medium", "open")],
+            &[],
+            TODAY,
+        );
+        assert!(!decision.allowed);
+        assert_eq!(
+            decision.posture,
+            "Elevated — risks and findings that block release remain open"
+        );
+        // The high-or-above counts behind the report's overview do not change.
+        assert_eq!(decision.open_high_risks, 0);
+        assert_eq!(decision.open_high_findings, 0);
+
+        let findings_only = evaluate(&medium, &[], &[finding("f1", "medium", "open")], &[], TODAY);
+        assert_eq!(
+            findings_only.posture,
+            "Elevated — findings that block release remain open"
+        );
+
+        let score_floor = GatePolicy {
+            fail_on_risk_score: Some(12),
+            ..GatePolicy::default()
+        };
+        let scored = evaluate(
+            &score_floor,
+            &[risk("r1", "medium", 20, "open")],
+            &[],
+            &[],
+            TODAY,
+        );
+        assert!(!scored.allowed);
+        assert_eq!(
+            scored.posture,
+            "Elevated — risks that block release remain open"
+        );
+
+        let verified = GatePolicy {
+            require_controls_verified: true,
+            ..GatePolicy::default()
+        };
+        let controls = evaluate(&verified, &[], &[], &[control("c1", "implemented")], TODAY);
+        assert!(!controls.allowed);
+        assert_eq!(controls.posture, "Elevated — controls remain unverified");
+
+        let both = GatePolicy {
+            fail_on_level: "medium".into(),
+            require_controls_verified: true,
+            ..GatePolicy::default()
+        };
+        let mixed = evaluate(
+            &both,
+            &[risk("r1", "medium", 20, "open")],
+            &[],
+            &[control("c1", "not_implemented")],
+            TODAY,
+        );
+        assert_eq!(
+            mixed.posture,
+            "Elevated — risks that block release remain open and controls remain unverified"
+        );
+
+        // A stricter policy with nothing blocking still reads acceptable, and a medium risk
+        // under the default policy stays acceptable because it does not block.
+        assert_eq!(
+            evaluate(&verified, &[], &[], &[control("c2", "verified")], TODAY).posture,
+            "Acceptable pending remaining treatments"
+        );
+        assert_eq!(
+            evaluate(
+                &GatePolicy::default(),
+                &[risk("r1", "medium", 20, "open")],
+                &[],
+                &[],
+                TODAY
+            )
+            .posture,
             "Acceptable pending remaining treatments"
         );
     }
