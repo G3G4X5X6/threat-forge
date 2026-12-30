@@ -3395,6 +3395,7 @@ pub async fn apply_template(
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| AppError::NotFound("template".into()))?;
+    let architecture = import_model(pool, ctx, model_id, &tmpl.architecture_json, false).await?;
     if let Some(profile) = &tmpl.profile {
         crate::sql!(
             "UPDATE threat_models SET profile=?, updated_at=? WHERE id=? AND organization_id=?",
@@ -3406,7 +3407,7 @@ pub async fn apply_template(
         .execute(pool)
         .await?;
     }
-    import_model(pool, ctx, model_id, &tmpl.architecture_json, false).await
+    Ok(architecture)
 }
 
 pub async fn default_risk_def(pool: &DbPool, organization_id: &str) -> AppResult<RiskModelDef> {
