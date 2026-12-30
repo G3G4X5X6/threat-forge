@@ -93,6 +93,19 @@ pub struct CanonicalModel {
     /// describes the source organization; import and snapshot restore do not write it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub risk_model_version: Option<String>,
+    /// The model's latest analysis run id and rule pack label, the same values the stored
+    /// technical and executive reports name. Present on export and revision snapshots when the
+    /// model has been analyzed at least once. Import, draft commit, and snapshot restore do not
+    /// write analysis runs back. Older files omit it and file reports print n/a.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<ExportedAnalysis>,
+}
+
+/// Latest analysis run metadata carried on export and revision snapshots.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+pub struct ExportedAnalysis {
+    pub id: String,
+    pub rule_pack_version: String,
 }
 
 /// Tells a missing gate_policy (outer None: leave the stored policy alone) apart from an
@@ -682,6 +695,7 @@ impl CanonicalModel {
             gate_policy: None,
             risk_model: None,
             risk_model_version: None,
+            analysis: None,
         }
     }
 }
@@ -1514,6 +1528,7 @@ mod tests {
             gate_policy: None,
             risk_model: None,
             risk_model_version: None,
+            analysis: None,
         }
     }
 
