@@ -6,7 +6,7 @@ Commands:
 - `health` (probe `/api/v1/health`; used by container HEALTHCHECK)
 - `import` (parse/validate a canonical JSON/YAML file, or Markdown/HTML wrapping that payload; does not write a stored model)
 - `export` (rewrite JSON/YAML/Markdown/HTML through the same parser as import; `--format` or the output extension selects json, yaml, markdown, or html; canonical PDF is deferred)
-- `analyze`
+- `analyze` (prints the rule hits of a canonical model file and exits 1 when there are any; a hit whose rule has an active rule exception in the file is skipped, the same as a stored Analyze run, and an expired exception no longer skips its rule)
 - `validate`
 - `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
 - `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer. A flag that is not passed leaves that field of the file's policy alone, and `--require-controls-verified=false` lifts a requirement the file's policy sets; every blocker is printed with its code and record id. An exported file carries the organization's active risk model, so scores are read against the same score ladder as the stored model's gate (a file without it is read against the built-in DREAD ladder), and `--fail-on-level` is the portable control — `--fail-on-score` is a numeric floor for callers that want one)
