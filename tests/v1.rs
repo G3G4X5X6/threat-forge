@@ -16365,3 +16365,142 @@ async fn model_risk_reads_carry_the_latest_acceptance_review_date() {
         "{renewed}"
     );
 }
+
+#[tokio::test]
+async fn accepting_or_rejecting_a_reopened_candidate_clears_the_old_suppression_expiry() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    assert!(pending.len() >= 3, "{}", pending.len());
+    let (bulk_model_id, bulk_pending) = suppression_fixture(&app, &token).await;
+    assert!(!bulk_pending.is_empty(), "{bulk_pending:?}");
+    let ids: Vec<String> = pending[..3]
+        .iter()
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    let bulk_reject_id = bulk_pending[0]["id"].as_str().unwrap().to_string();
+
+    // Suppress every row with an expiry that has already passed, so each is pending again
+    // and keeps the earlier suppression reason and expiry on the row.
+    for (model, id) in [
+        (&model_id, &ids[0]),
+        (&model_id, &ids[1]),
+        (&model_id, &ids[2]),
+        (&bulk_model_id, &bulk_reject_id),
+    ] {
+        let (status, suppressed) = app
+            .json(
+                "POST",
+                &format!("/api/v1/candidates/{id}/suppress"),
+                Some(json!({"reason": "temporary exception", "expires_at": "2020-01-01"})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{suppressed}");
+        let row = candidate_row(&app, &token, model, id).await;
+        assert_eq!(row["status"], "candidate", "{row}");
+        assert_eq!(row["suppression_expires_at"], "2020-01-01", "{row}");
+    }
+
+    // Single accept: the later decision replaces the suppression, so its expiry goes.
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/accept", ids[0]),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+    assert!(accepted["suppression_expires_at"].is_null(), "{accepted}");
+    let row = candidate_row(&app, &token, &model_id, &ids[0]).await;
+    assert_eq!(row["status"], "accepted", "{row}");
+    assert!(row["suppression_expires_at"].is_null(), "{row}");
+
+    // Single reject: the rejection reason replaces the suppression reason, and the old
+    // expiry goes with it.
+    let (status, rejected) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{}/reject", ids[1]),
+            Some(json!({"reason": "not applicable after review"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{rejected}");
+    assert_eq!(rejected["status"], "rejected", "{rejected}");
+    assert_eq!(
+        rejected["suppression_reason"], "not applicable after review",
+        "{rejected}"
+    );
+    assert!(rejected["suppression_expires_at"].is_null(), "{rejected}");
+
+    // Bulk accept and bulk reject behave the same way.
+    let (status, bulk) = app
+        .json(
+            "POST",
+            "/api/v1/candidates/bulk",
+            Some(json!({"action": "accept", "ids": [ids[2]]})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    let row = candidate_row(&app, &token, &model_id, &ids[2]).await;
+    assert_eq!(row["status"], "accepted", "{row}");
+    assert!(row["suppression_expires_at"].is_null(), "{row}");
+    let (status, bulk) = app
+        .json(
+            "POST",
+            "/api/v1/candidates/bulk",
+            Some(json!({"action": "reject", "ids": [bulk_reject_id], "reason": "bulk reject"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    let row = candidate_row(&app, &token, &bulk_model_id, &bulk_reject_id).await;
+    assert_eq!(row["status"], "rejected", "{row}");
+    assert_eq!(row["suppression_reason"], "bulk reject", "{row}");
+    assert!(row["suppression_expires_at"].is_null(), "{row}");
+
+    // Suppressing a reopened candidate again records the new suppression's own expiry, and an
+    // active suppression still cannot be reviewed and keeps that expiry.
+    assert!(bulk_pending.len() >= 2, "{}", bulk_pending.len());
+    let resuppress_id = bulk_pending[1]["id"].as_str().unwrap().to_string();
+    let (status, suppressed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{resuppress_id}/suppress"),
+            Some(json!({"reason": "temporary exception", "expires_at": "2020-01-01"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{suppressed}");
+    let (status, again) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{resuppress_id}/suppress"),
+            Some(json!({"reason": "still excepted", "expires_at": "2099-01-01"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let row = candidate_row(&app, &token, &bulk_model_id, &resuppress_id).await;
+    assert_eq!(row["status"], "suppressed", "{row}");
+    assert_eq!(row["suppression_expires_at"], "2099-01-01", "{row}");
+    for action in ["accept", "reject"] {
+        let (status, conflict) = app
+            .json(
+                "POST",
+                &format!("/api/v1/candidates/{resuppress_id}/{action}"),
+                Some(json!({"reason": "too early"})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
+    }
+    let row = candidate_row(&app, &token, &bulk_model_id, &resuppress_id).await;
+    assert_eq!(row["status"], "suppressed", "{row}");
+    assert_eq!(row["suppression_expires_at"], "2099-01-01", "{row}");
+}
