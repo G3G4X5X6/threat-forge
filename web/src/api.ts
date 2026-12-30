@@ -753,18 +753,22 @@ export const client = {
   accept: (id: string) => api<Candidate>(`/candidates/${id}/accept`, { method: "POST", body: "{}" }),
   reject: (id: string, reason: string) =>
     api<Candidate>(`/candidates/${id}/reject`, { method: "POST", body: JSON.stringify({ reason }) }),
-  suppress: (id: string, reason: string) =>
-    api<Candidate>(`/candidates/${id}/suppress`, { method: "POST", body: JSON.stringify({ reason }) }),
+  suppress: (id: string, reason: string, expires_at?: string) =>
+    api<Candidate>(`/candidates/${id}/suppress`, {
+      method: "POST",
+      body: JSON.stringify({ reason, expires_at: expires_at || undefined }),
+    }),
   patchCandidate: (id: string, body: { severity?: string; assignee?: string | null }) =>
     api<Candidate>(`/candidates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   bulkReview: (
     action: "accept" | "reject" | "suppress",
     ids: string[],
     reason?: string,
+    expires_at?: string,
   ) =>
     api<{ updated: Candidate[] }>("/candidates/bulk", {
       method: "POST",
-      body: JSON.stringify({ action, ids, reason }),
+      body: JSON.stringify({ action, ids, reason, expires_at: expires_at || undefined }),
     }),
   overrideRisk: (id: string, body: { breakdown: RiskBreakdown; reason: string }) =>
     api<Record<string, unknown>>(`/risks/${id}/override`, { method: "POST", body: JSON.stringify(body) }),
@@ -1347,6 +1351,7 @@ export type Candidate = {
   recommendations_json: string;
   affected_element_ids_json: string;
   suppression_reason?: string | null;
+  suppression_expires_at?: string | null;
   assignee?: string | null;
 };
 

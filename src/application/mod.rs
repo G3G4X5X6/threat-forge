@@ -3893,7 +3893,13 @@ pub async fn run_analysis_job(
         };
         let taxonomy = crate::domain::merge_taxonomy(&library_maps, &hit.taxonomy);
         let taxonomy_json = serde_json::to_string(&taxonomy)?;
-        crate::sql!(
+        // Refresh stored evidence on pending rows, including a suppression whose expiry has
+        // passed: the Review tab shows that candidate again, so stale evidence from the earlier
+        // suppress window would mislead the reviewer. Accepted/rejected/still-suppressed rows
+        // keep the evidence they were reviewed with.
+        let pending = pending_candidate_sql("threat_candidates");
+        let today = ts[..10].to_string();
+        let upsert_sql = format!(
             "INSERT INTO threat_candidates (id, organization_id, model_id, analysis_run_id, rule_id, rule_version, rule_pack_version, library_id, fingerprint, title, status, severity, confidence, generated_by, affected_element_ids_json, evidence_json, recommendations_json, explanation_json, taxonomy_json, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'candidate', ?, ?, 'rule_engine', ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(model_id, fingerprint) DO UPDATE SET
@@ -3903,29 +3909,32 @@ pub async fn run_analysis_job(
                 explanation_json=excluded.explanation_json,
                 taxonomy_json=excluded.taxonomy_json,
                 updated_at=excluded.updated_at
-             WHERE threat_candidates.status = 'candidate'",
-        )
-        .bind(new_id())
-        .bind(org_id)
-        .bind(model_id)
-        .bind(run_id)
-        .bind(&hit.rule_id)
-        .bind(&hit.rule_version)
-        .bind(&pack_version)
-        .bind(&hit.library_id)
-        .bind(&hit.fingerprint)
-        .bind(&hit.title)
-        .bind(&hit.severity)
-        .bind(hit.confidence)
-        .bind(serde_json::to_string(&hit.affected_element_ids)?)
-        .bind(hit.evidence.to_string())
-        .bind(serde_json::to_string(&hit.recommendations)?)
-        .bind(hit.explanation.to_string())
-        .bind(&taxonomy_json)
-        .bind(&ts)
-        .bind(&ts)
-        .execute(&state.pool)
-        .await?;
+             WHERE {pending}"
+        );
+        crate::sql!(&upsert_sql)
+            .bind(new_id())
+            .bind(org_id)
+            .bind(model_id)
+            .bind(run_id)
+            .bind(&hit.rule_id)
+            .bind(&hit.rule_version)
+            .bind(&pack_version)
+            .bind(&hit.library_id)
+            .bind(&hit.fingerprint)
+            .bind(&hit.title)
+            .bind(&hit.severity)
+            .bind(hit.confidence)
+            .bind(serde_json::to_string(&hit.affected_element_ids)?)
+            .bind(hit.evidence.to_string())
+            .bind(serde_json::to_string(&hit.recommendations)?)
+            .bind(hit.explanation.to_string())
+            .bind(&taxonomy_json)
+            .bind(&ts)
+            .bind(&ts)
+            .bind(&today)
+            .bind(&ts)
+            .execute(&state.pool)
+            .await?;
     }
     // Record the workspace revision this analysis read, so a later change can be reported as a
     // reason to model again instead of silently making the model stale.
@@ -4103,21 +4112,70 @@ pub async fn create_rule_exception(
         ));
     }
     let expires_at = normalize_exception_expiry(body.expires_at.as_deref())?;
-    let existing: i64 = crate::sql_scalar!(
-        "SELECT COUNT(*) FROM rule_exceptions WHERE model_id=? AND organization_id=? AND rule_id=?",
+    let ts = now();
+    // An active exception (no expiry, or still ahead) keeps the rule skipped. An expired row is
+    // only a record of the earlier window, so recording a new exception renews that row instead
+    // of forcing the reviewer to delete it first.
+    let existing: Vec<RuleException> = crate::sql_as!(
+        RuleException,
+        "SELECT * FROM rule_exceptions WHERE model_id=? AND organization_id=? AND rule_id=? ORDER BY created_at DESC",
     )
     .bind(model_id)
     .bind(&ctx.organization_id)
     .bind(rule_id)
-    .fetch_one(pool)
+    .fetch_all(pool)
     .await?;
-    if existing > 0 {
+    if existing
+        .iter()
+        .any(|row| exception_is_active(row.expires_at.as_deref(), &ts))
+    {
         return Err(AppError::Conflict(
             "rule exception already exists for this rule".into(),
         ));
     }
+    if let Some(expired) = existing.first() {
+        let id = expired.id.clone();
+        crate::sql!(
+            "UPDATE rule_exceptions SET reason=?, expires_at=?, created_by=?, created_at=? WHERE id=? AND organization_id=?",
+        )
+        .bind(reason)
+        .bind(&expires_at)
+        .bind(&ctx.user_id)
+        .bind(&ts)
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+        // Drop any older duplicate rows for the same rule left from earlier renewals.
+        for stale in existing.iter().skip(1) {
+            crate::sql!("DELETE FROM rule_exceptions WHERE id=? AND organization_id=?")
+                .bind(&stale.id)
+                .bind(&ctx.organization_id)
+                .execute(pool)
+                .await?;
+        }
+        audit(
+            pool,
+            Some(&ctx.organization_id),
+            Some(&ctx.user_id),
+            "rule_exception",
+            Some(&id),
+            "renew",
+            None,
+            json!({"model_id": model_id, "rule_id": rule_id}),
+        )
+        .await?;
+        return crate::sql_as!(
+            RuleException,
+            "SELECT * FROM rule_exceptions WHERE id=? AND organization_id=?",
+        )
+        .bind(&id)
+        .bind(&ctx.organization_id)
+        .fetch_one(pool)
+        .await
+        .map_err(AppError::from);
+    }
     let id = new_id();
-    let ts = now();
     crate::sql!(
         "INSERT INTO rule_exceptions (id, organization_id, model_id, rule_id, reason, expires_at, created_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -4152,6 +4210,15 @@ pub async fn create_rule_exception(
     .fetch_one(pool)
     .await
     .map_err(AppError::from)
+}
+
+/// Twin of the active-exception SQL: blank or missing expiry never expires; a timestamp is
+/// active while it is still strictly after now.
+fn exception_is_active(expires_at: Option<&str>, now: &str) -> bool {
+    match expires_at.map(str::trim).filter(|value| !value.is_empty()) {
+        None => true,
+        Some(expires) => expires > now,
+    }
 }
 
 pub async fn delete_rule_exception(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<()> {

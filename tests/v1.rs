@@ -5169,6 +5169,52 @@ async fn export_import_and_snapshot_restore_keep_the_acceptance_review_date() {
 }
 
 #[tokio::test]
+async fn technical_report_marks_expired_acceptance_status() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired acceptance technical").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Accepted with a past review date", "breakdown": dread(12)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Review window has passed",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(
+        body.contains("Accepted with a past review date")
+            && body.contains("status=accepted (expired 2020-01-01)"),
+        "technical report must mark the expired acceptance: {body}"
+    );
+}
+
+#[tokio::test]
 async fn executive_report_agrees_with_a_gate_blocked_by_an_expired_acceptance() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
@@ -7930,6 +7976,84 @@ async fn rule_exception_skips_matching_rule_on_analyze() {
         }),
         "{after}"
     );
+}
+
+#[tokio::test]
+async fn expired_rule_exception_can_be_renewed_without_delete() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Exception renew").await;
+    let (status, first) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "temporary partner gateway",
+                "expires_at": "2000-01-01T00:00:00Z"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let first_id = first["id"].as_str().unwrap().to_string();
+
+    let (status, renewed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "renewed for another window",
+                "expires_at": "2099-01-01T00:00:00Z"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{renewed}");
+    assert_eq!(
+        renewed["id"], first_id,
+        "renewal must keep the expired row id: {renewed}"
+    );
+    assert_eq!(renewed["reason"], "renewed for another window", "{renewed}");
+    assert!(
+        renewed["expires_at"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("2099-01-01"),
+        "{renewed}"
+    );
+
+    let (status, listed) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let rows = listed.as_array().unwrap();
+    assert_eq!(
+        rows.len(),
+        1,
+        "renewal must not leave a duplicate exception: {listed}"
+    );
+    assert_eq!(rows[0]["id"], first_id, "{listed}");
+
+    let (status, conflict) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+            Some(json!({
+                "rule_id": "stride.spoofing-unauthenticated-entry",
+                "reason": "still active"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{conflict}");
 }
 
 #[tokio::test]
@@ -15070,6 +15194,101 @@ async fn expired_suppression_returns_to_candidate_review() {
         .await;
     assert_eq!(status, StatusCode::OK, "{accepted}");
     assert_eq!(accepted["status"], "accepted", "{accepted}");
+}
+
+#[tokio::test]
+async fn analyze_refreshes_evidence_on_an_expired_suppression() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired suppress evidence").await;
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(stamp_architecture()),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let pending = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["status"] == "candidate")
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(!pending.is_empty(), "{candidates}");
+    let id = pending[0]["id"].as_str().unwrap().to_string();
+    let before = pending[0]["evidence_json"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+    let before_explain = pending[0]["explanation_json"]
+        .as_str()
+        .unwrap_or("")
+        .to_string();
+
+    let (status, suppressed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{id}/suppress"),
+            Some(json!({"reason": "temporary", "expires_at": "2020-01-01T00:00:00Z"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{suppressed}");
+
+    let mut renamed = stamp_architecture();
+    renamed["elements"][1]["name"] = json!("Renamed API Gateway");
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            Some(renamed),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let row = candidate_row(&app, &token, &model_id, &id).await;
+    assert_eq!(row["status"], "candidate", "{row}");
+    let after = row["evidence_json"].as_str().unwrap_or("");
+    let after_explain = row["explanation_json"].as_str().unwrap_or("");
+    assert!(
+        after != before || after_explain != before_explain,
+        "re-analyze must refresh evidence or explanation on an expired suppression
+before evidence={before}
+after evidence={after}
+before explain={before_explain}
+after explain={after_explain}"
+    );
 }
 
 #[tokio::test]

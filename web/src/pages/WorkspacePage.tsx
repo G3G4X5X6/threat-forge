@@ -940,15 +940,26 @@ function Candidates({ modelId }: { modelId: string }) {
   const setFocusIds = useUi((s) => s.setFocusIds);
   const [filter, setFilter] = useState("");
   const [reason, setReason] = useState("");
+  const [suppressExpires, setSuppressExpires] = useState("");
   const [picked, setPicked] = useState<string[]>([]);
   const [severity, setSeverity] = useState("medium");
   const [assignee, setAssignee] = useState("");
   const q = useQuery({ queryKey: ["candidates", modelId], queryFn: () => client.candidates(modelId) });
   const act = useMutation({
-    mutationFn: ({ id, action, reason }: { id: string; action: "accept" | "reject" | "suppress"; reason?: string }) => {
+    mutationFn: ({
+      id,
+      action,
+      reason,
+      expires_at,
+    }: {
+      id: string;
+      action: "accept" | "reject" | "suppress";
+      reason?: string;
+      expires_at?: string;
+    }) => {
       if (action === "accept") return client.accept(id);
       if (action === "reject") return client.reject(id, reason ?? "");
-      return client.suppress(id, reason ?? "");
+      return client.suppress(id, reason ?? "", expires_at);
     },
     onSuccess: async (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
@@ -962,6 +973,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       setReason("");
+      setSuppressExpires("");
       if (vars.action === "accept") {
         const threats = await client.threats(modelId);
         qc.setQueryData(["threats", modelId], threats);
@@ -988,11 +1000,13 @@ function Candidates({ modelId }: { modelId: string }) {
       action,
       ids,
       reason,
+      expires_at,
     }: {
       action: "accept" | "reject" | "suppress";
       ids: string[];
       reason?: string;
-    }) => client.bulkReview(action, ids, reason),
+      expires_at?: string;
+    }) => client.bulkReview(action, ids, reason, expires_at),
     onSuccess: async (_, vars) => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["candidates-inbox"] });
@@ -1006,6 +1020,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       setReason("");
+      setSuppressExpires("");
       setPicked([]);
       if (vars.action === "accept") setTab("threats");
       toast(`Reviewed ${vars.ids.length} candidates`);
@@ -1039,7 +1054,12 @@ function Candidates({ modelId }: { modelId: string }) {
       toast(action === "suppress" ? "Suppression requires a reason" : "Rejection requires a reason");
       return;
     }
-    act.mutate({ id: selected.id, action, reason: reason.trim() || undefined });
+    act.mutate({
+      id: selected.id,
+      action,
+      reason: reason.trim() || undefined,
+      expires_at: action === "suppress" ? suppressExpires.trim() || undefined : undefined,
+    });
   };
   const saveEdits = () => {
     if (!selected || selected.status !== "candidate") return;
@@ -1059,7 +1079,12 @@ function Candidates({ modelId }: { modelId: string }) {
       toast(action === "suppress" ? "Suppression requires a reason" : "Rejection requires a reason");
       return;
     }
-    bulk.mutate({ action, ids, reason: reason.trim() || undefined });
+    bulk.mutate({
+      action,
+      ids,
+      reason: reason.trim() || undefined,
+      expires_at: action === "suppress" ? suppressExpires.trim() || undefined : undefined,
+    });
   };
   const togglePicked = (id: string, on: boolean) => {
     setPicked((prev) => (on ? Array.from(new Set([...prev, id])) : prev.filter((item) => item !== id)));
@@ -1179,7 +1204,13 @@ function Candidates({ modelId }: { modelId: string }) {
             {selected.suppression_reason ? (
               <p className="kicker">
                 Review reason: {selected.suppression_reason}
+                {selected.suppression_expires_at
+                  ? ` · expires ${String(selected.suppression_expires_at)}`
+                  : ""}
               </p>
+            ) : null}
+            {!selected.suppression_reason && selected.suppression_expires_at ? (
+              <p className="kicker">Suppression expires {String(selected.suppression_expires_at)}</p>
             ) : null}
             {selected.status === "candidate" && (
               <>
@@ -1224,6 +1255,16 @@ function Candidates({ modelId }: { modelId: string }) {
                     placeholder="Required for reject and suppress"
                     rows={3}
                     aria-label="Reject or suppress reason"
+                  />
+                </label>
+                <label className="field">
+                  <span className="kicker">Suppression expires</span>
+                  <input
+                    className="search filter-input"
+                    value={suppressExpires}
+                    onChange={(e) => setSuppressExpires(e.target.value)}
+                    aria-label="Suppression expires"
+                    placeholder="YYYY-MM-DD or blank (never expires)"
                   />
                 </label>
                 <div className="row">
