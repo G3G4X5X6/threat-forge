@@ -186,6 +186,8 @@ describe("Workspace candidate review edits", () => {
   it("patches severity and assignee and bulk-reviews selected rows", () => {
     expect(workspace).toContain("patchCandidate");
     expect(workspace).toContain("bulkReview");
+    expect(workspace).toContain("Suppression expires");
+    expect(workspace).toContain("suppression_expires_at");
     expect(workspace).toContain("aria-label=\"Select candidate\"");
     expect(workspace).toContain("Accept selected");
     expect(workspace).toContain("Accepting creates a formal threat, scenario, risk, finding, remediation task");
