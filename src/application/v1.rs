@@ -210,10 +210,11 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
         "model_id",
     )
     .await?;
+    // Match the release gate: in_progress findings are unfinished work, not settled.
     let open_findings = count_scoped(
         pool,
         ctx,
-        "SELECT COUNT(*) FROM findings WHERE organization_id=? AND status='open'",
+        "SELECT COUNT(*) FROM findings WHERE organization_id=? AND status IN ('open', 'in_progress')",
         "model_id",
     )
     .await?;
@@ -226,7 +227,7 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
     .await?;
     let open_remediation: i64 = if ctx.has(Permission::ModelRead) {
         crate::sql_scalar!(
-            "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status='open'",
+            "SELECT COUNT(*) FROM remediation_tasks WHERE organization_id=? AND status IN ('open', 'in_progress')",
         )
         .bind(org)
         .fetch_one(pool)
@@ -235,7 +236,7 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
         let sql = format!(
             "SELECT COUNT(*) FROM remediation_tasks r
              JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
-             WHERE r.organization_id=? AND r.status='open' AND {}",
+             WHERE r.organization_id=? AND r.status IN ('open', 'in_progress') AND {}",
             model_visibility_sql("f.model_id")
         );
         crate::sql_scalar!(&sql)
@@ -288,7 +289,8 @@ pub async fn list_findings_inbox(
                 f.created_at, f.updated_at,
                 tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
                 (SELECT COUNT(*) FROM remediation_tasks r
-                 WHERE r.finding_id = f.id AND r.organization_id = f.organization_id AND r.status = 'open') AS open_remediation
+                 WHERE r.finding_id = f.id AND r.organization_id = f.organization_id
+                   AND r.status IN ('open', 'in_progress')) AS open_remediation
          FROM findings f
          JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = f.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = f.organization_id
@@ -431,6 +433,8 @@ pub async fn list_risks_inbox(
     Ok(query.fetch_all(pool).await?)
 }
 
+/// Unfinished remediation only: `open` and `in_progress`. Done/cancelled tasks drop off the
+/// Findings Center queue the same way settled controls leave the Controls queue.
 pub async fn list_remediation_inbox(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -443,7 +447,8 @@ pub async fn list_remediation_inbox(
          JOIN findings f ON f.id = r.finding_id AND f.organization_id = r.organization_id
          JOIN threat_models tm ON tm.id = f.model_id AND tm.organization_id = r.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
-         WHERE r.organization_id = ?",
+         WHERE r.organization_id = ?
+           AND r.status IN ('open', 'in_progress')",
     );
     let scoped = !ctx.has(Permission::ModelRead);
     if scoped {
