@@ -2708,6 +2708,7 @@ async fn put_architecture_remapped(
     snapshot.architecture_locked = Some(model.architecture_locked.as_bool());
     snapshot.status = Some(model.status.clone());
     snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
+    snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2763,6 +2764,7 @@ pub async fn record_model_revision(
     snapshot.architecture_locked = Some(model.architecture_locked.as_bool());
     snapshot.status = Some(model.status.clone());
     snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
+    snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2989,6 +2991,7 @@ pub async fn canonical_for_model(
     canonical.architecture_locked = Some(model.architecture_locked.as_bool());
     canonical.status = Some(model.status.clone());
     canonical.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
+    canonical.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     canonical.project_id = Some(model.project_id.clone());
     canonical.project_name =
         crate::sql_scalar!("SELECT name FROM projects WHERE id=? AND organization_id=?")
@@ -9929,6 +9932,9 @@ pub async fn generate_report(
             format,
             override_body.as_deref(),
             Some(&gate),
+            // Top risks are labelled with the band the active risk model gives them, the band
+            // the gate decision above judged them by.
+            Some(&v1::default_risk_def(&state.pool, &ctx.organization_id).await?),
         )?,
         "technical" => report_engine::render_technical(
             &canonical,
@@ -12567,6 +12573,12 @@ pub fn file_gate_policy(text: &str) -> AppResult<gate_engine::GatePolicy> {
         .unwrap_or_else(gate_engine::GatePolicy::default))
 }
 
+/// The risk model definition a canonical model file carries, or the built-in DREAD ladder
+/// when the file has none.
+fn file_risk_def(model: &crate::canonical::CanonicalModel) -> risk_engine::RiskModelDef {
+    model.risk_model.clone().unwrap_or_default()
+}
+
 pub fn file_gate(
     text: &str,
     policy: &gate_engine::GatePolicy,
@@ -12574,7 +12586,10 @@ pub fn file_gate(
     policy.validate().map_err(AppError::Validation)?;
     let model = file_model(text)?;
     let rows = FileReportRows::from_model(&model);
-    let def = risk_engine::RiskModelDef::default();
+    // The file carries the risk model the source organization reads bands from, so the file
+    // gate bands scores the way the stored model's gate does. A file without it (written before
+    // 2.0.28) is read against the built-in DREAD ladder.
+    let def = file_risk_def(&model);
     let risks: Vec<gate_engine::GateRisk> = rows
         .risks
         .iter()
@@ -12634,14 +12649,17 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
     let rows = FileReportRows::from_model(&model);
     // An exported file carries the model's release policy, so the executive report rendered
     // from it states the same bar and posture as the stored model's executive report.
-    let file_gate_decision = match model
+    // The executive report rendered from a file is judged the way the file gate judges
+    // the file: from the policy the file carries, or the platform defaults, and against the
+    // risk model ladder the file carries. Handing the decision over keeps the report from
+    // falling back to the built-in DREAD ladder.
+    let file_policy = model
         .gate_policy
-        .as_ref()
-        .and_then(|policy| policy.as_ref())
-    {
-        Some(policy) => Some(file_gate(text, policy)?),
-        None => None,
-    };
+        .clone()
+        .flatten()
+        .unwrap_or_else(gate_engine::GatePolicy::default);
+    let file_gate_decision = Some(file_gate(text, &file_policy)?);
+    let file_risk_model = file_risk_def(&model);
     match kind.trim() {
         "executive" => report_engine::render_executive(
             &model,
@@ -12657,6 +12675,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             report_engine::ReportFormat::Markdown,
             None,
             file_gate_decision.as_ref(),
+            Some(&file_risk_model),
         ),
         "technical" => report_engine::render_technical(
             &model,
