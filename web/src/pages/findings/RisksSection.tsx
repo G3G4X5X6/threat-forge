@@ -4,20 +4,9 @@ import { client } from "../../api";
 import QueryError from "../../components/QueryError";
 import { formatDate, prettyStatus, riskScoreText, statusChipClass } from "../../lib/copy";
 import { riskWorkspaceHref } from "../../lib/inbox";
+import { expiredAcceptanceDate } from "../../lib/acceptance-expiry";
 
-/// An acceptance is expired once its review date is before today, compared as text the way the
-/// release gate and the technical report compare it, so a `YYYY-MM-DD` date stays valid through
-/// that UTC day and an RFC3339 timestamp on that day is still current.
-export function expiredAcceptanceDate(
-  status: unknown,
-  acceptExpiresAt: unknown,
-  today: string = new Date().toISOString().slice(0, 10),
-): string | null {
-  if (status !== "accepted" || typeof acceptExpiresAt !== "string") return null;
-  const expires = acceptExpiresAt.trim();
-  if (!expires || !(expires < today)) return null;
-  return expires;
-}
+export { expiredAcceptanceDate };
 
 export default function RisksSection() {
   const risks = useQuery({ queryKey: ["risks-inbox"], queryFn: client.risksInbox });
