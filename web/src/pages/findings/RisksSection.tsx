@@ -5,6 +5,20 @@ import QueryError from "../../components/QueryError";
 import { formatDate, prettyStatus, riskScoreText, statusChipClass } from "../../lib/copy";
 import { riskWorkspaceHref } from "../../lib/inbox";
 
+/// An acceptance is expired once its review date is before today, compared as text the way the
+/// release gate and the technical report compare it, so a `YYYY-MM-DD` date stays valid through
+/// that UTC day and an RFC3339 timestamp on that day is still current.
+export function expiredAcceptanceDate(
+  status: unknown,
+  acceptExpiresAt: unknown,
+  today: string = new Date().toISOString().slice(0, 10),
+): string | null {
+  if (status !== "accepted" || typeof acceptExpiresAt !== "string") return null;
+  const expires = acceptExpiresAt.trim();
+  if (!expires || !(expires < today)) return null;
+  return expires;
+}
+
 export default function RisksSection() {
   const risks = useQuery({ queryKey: ["risks-inbox"], queryFn: client.risksInbox });
   return (
@@ -49,11 +63,14 @@ export default function RisksSection() {
                   const href = riskWorkspaceHref(String(row.model_id), String(row.id));
                   const method = String(row.scoring_method ?? "dread");
                   const score = riskScoreText(method, Number(row.final_score));
+                  const expiredOn = expiredAcceptanceDate(row.status, row.accept_expires_at);
                   return (
                     <tr key={String(row.id)}>
                       <td>{String(row.title)}</td>
                       <td>
-                        <span className={statusChipClass(row.status)}>{prettyStatus(String(row.status))}</span>
+                        <span className={statusChipClass(row.status)}>{expiredOn
+                          ? `accepted (expired ${expiredOn})`
+                          : prettyStatus(String(row.status))}</span>
                       </td>
                       <td className="mono">{score}</td>
                       <td className="mono">{method}</td>

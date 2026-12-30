@@ -4084,6 +4084,26 @@ async fn active_exception_rule_ids(
     Ok(rows.into_iter().collect())
 }
 
+/// Acceptance review dates are compared with today as text (`accept_expires_at < today`), so an
+/// unrecognized value such as `next year` never compares as past and the acceptance would stay
+/// closed forever. Accept the same two forms as suppression and rule exception expiry, and keep
+/// the value as written (trimmed): converting an RFC3339 timestamp with an offset to UTC could
+/// move it across a day boundary and change whether the acceptance has expired.
+pub(crate) fn normalize_acceptance_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() == 10 && chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() {
+        return Ok(Some(raw.to_string()));
+    }
+    if chrono::DateTime::parse_from_rfc3339(raw).is_ok() {
+        return Ok(Some(raw.to_string()));
+    }
+    Err(AppError::Validation(
+        "accept_expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp".into(),
+    ))
+}
+
 /// Rule exception expiry accepts a `YYYY-MM-DD` date (valid through that UTC day, like a
 /// suppression expiry) or an RFC3339 timestamp. A date is stored as written.
 pub(crate) fn normalize_exception_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
@@ -7272,7 +7292,7 @@ pub async fn treat_risk(
     };
     let _ = get_model_for(pool, ctx, &current.model_id, permission).await?;
     let notes = nonempty(body.notes.as_deref());
-    let expires_at = nonempty(body.accept_expires_at.as_deref());
+    let expires_at = normalize_acceptance_expiry(body.accept_expires_at.as_deref())?;
     if strategy == "accept" && notes.is_none() {
         return Err(AppError::Validation(
             "accepting a risk requires a reason".into(),
@@ -7409,7 +7429,7 @@ pub async fn patch_risk_status(
     .bind(&notes)
     .bind(&ctx.user_id)
     .bind(&ts)
-    .bind(nonempty(body.accept_expires_at.as_deref()))
+    .bind(normalize_acceptance_expiry(body.accept_expires_at.as_deref())?)
     .execute(pool)
     .await?;
     crate::sql!("UPDATE risks SET status=?, updated_at=? WHERE id=? AND organization_id=?")
@@ -10624,6 +10644,29 @@ fn normalize_imported_suppression_expiry(
     Ok(())
 }
 
+/// Imported treatments go through the same acceptance review date check as `treat` and the
+/// status patch, so an import, a committed draft, a restored snapshot, or an applied template
+/// cannot store a review date the API would reject. The value is kept as written, because the
+/// expiry check compares it with today as text. Runs before any write so a rejected file
+/// changes nothing.
+fn normalize_imported_acceptance_expiry(
+    security: Option<&mut crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    for row in security.treatments.as_deref_mut().unwrap_or(&mut []) {
+        row.accept_expires_at =
+            normalize_acceptance_expiry(row.accept_expires_at.as_deref()).map_err(|_| {
+                AppError::Validation(format!(
+                    "imported treatment {} accept_expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp",
+                    row.id
+                ))
+            })?;
+    }
+    Ok(())
+}
+
 /// Every expiry an imported security block carries that the API validates on write.
 fn normalize_imported_expiry(
     security: Option<&mut crate::canonical::SecurityExport>,
@@ -10632,7 +10675,8 @@ fn normalize_imported_expiry(
         return Ok(());
     };
     normalize_imported_exception_expiry(Some(&mut *security))?;
-    normalize_imported_suppression_expiry(Some(security))
+    normalize_imported_suppression_expiry(Some(&mut *security))?;
+    normalize_imported_acceptance_expiry(Some(security))
 }
 
 async fn apply_imported_security(
