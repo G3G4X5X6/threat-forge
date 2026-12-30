@@ -16650,3 +16650,237 @@ async fn import_keeps_a_reason_stored_on_an_accepted_candidate() {
         "{listed}"
     );
 }
+
+#[tokio::test]
+async fn gate_policy_travels_through_export_import_and_snapshot_restore() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Gate policy carry").await;
+    let strict = json!({"policy": {
+        "fail_on_level": "medium",
+        "fail_on_finding_severity": "high",
+        "require_controls_verified": false,
+        "fail_on_expired_acceptance": false
+    }});
+    let (status, stored) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(strict),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+
+    // Export carries the model's own release policy.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("gate_policy:"), "{yaml}");
+    assert!(yaml.contains("fail_on_level: medium"), "{yaml}");
+    assert!(yaml.contains("fail_on_expired_acceptance: false"), "{yaml}");
+
+    // The executive report rendered from that file states the same bar as the stored policy.
+    let file_report = application::file_report(&yaml, "executive").unwrap();
+    assert!(
+        file_report.contains("Blocks risks at medium or above"),
+        "{file_report}"
+    );
+    assert_eq!(
+        application::file_gate_policy(&yaml).unwrap().fail_on_level,
+        "medium"
+    );
+
+    // A snapshot taken under the strict policy, then the policy is cleared.
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "strict"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let strict_id = snap["id"].as_str().unwrap().to_string();
+    let (status, defaults_snap) = app
+        .json(
+            "PUT",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            Some(json!({"policy": null})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{defaults_snap}");
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=json"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let exported: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        exported.get("gate_policy").is_some_and(Value::is_null),
+        "{exported}"
+    );
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "defaults"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let defaults_id = snap["id"].as_str().unwrap().to_string();
+
+    // Restoring the strict snapshot brings the strict bar back.
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{strict_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (_, policy) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy["is_custom"], true, "{policy}");
+    assert_eq!(policy["policy"]["fail_on_level"], "medium", "{policy}");
+    assert_eq!(
+        policy["policy"]["fail_on_expired_acceptance"], false,
+        "{policy}"
+    );
+
+    // Restoring a snapshot taken under the defaults puts the defaults back.
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{defaults_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (_, policy) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy["is_custom"], false, "{policy}");
+    assert_eq!(policy["policy"]["fail_on_level"], "high", "{policy}");
+
+    // Importing the strict export into another model gives the copy the same bar.
+    let other = seed_project_model(&app, &token, "Gate policy copy").await;
+    let (status, staged) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other}/import"),
+            Some(json!({"content": yaml})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{staged}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, policy) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{other}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy["is_custom"], true, "{policy}");
+    assert_eq!(policy["policy"]["fail_on_level"], "medium", "{policy}");
+
+    // A file written before the policy travelled omits it and leaves the stored policy alone.
+    let older = "schema_version: \"1.0\"\nid: older\nname: Older file\nelements: []\nflows: []\nboundaries: []\n";
+    assert!(application::file_gate_policy(older).unwrap().fail_on_level == "high");
+    let (status, staged) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other}/import"),
+            Some(json!({"content": older})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{staged}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, policy) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{other}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy["is_custom"], true, "{policy}");
+    assert_eq!(policy["policy"]["fail_on_level"], "medium", "{policy}");
+
+    // A file naming a severity the platform does not have is refused, not stored.
+    let bad = format!("{older}gate_policy:\n  fail_on_level: severe\n");
+    let (status, staged) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{other}/import"),
+            Some(json!({"content": bad})),
+            Some(&token),
+        )
+        .await;
+    if status == StatusCode::OK {
+        let (status, committed) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{other}/import-draft/commit"),
+                Some(json!({})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{committed}");
+    } else {
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{staged}");
+    }
+    let (_, policy) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{other}/gate-policy"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(policy["policy"]["fail_on_level"], "medium", "{policy}");
+}

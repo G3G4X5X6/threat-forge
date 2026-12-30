@@ -2707,6 +2707,7 @@ async fn put_architecture_remapped(
     });
     snapshot.architecture_locked = Some(model.architecture_locked.as_bool());
     snapshot.status = Some(model.status.clone());
+    snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2761,6 +2762,7 @@ pub async fn record_model_revision(
     });
     snapshot.architecture_locked = Some(model.architecture_locked.as_bool());
     snapshot.status = Some(model.status.clone());
+    snapshot.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2944,6 +2946,27 @@ async fn attach_domain_summaries(
     Ok(())
 }
 
+/// The release policy as export and revision snapshots carry it: the stored policy when the
+/// model has one of its own, or null when the platform defaults are in force. A stored value
+/// that no longer parses reads as the defaults, the way the gate itself reads it.
+async fn exported_gate_policy(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+) -> AppResult<Option<Option<gate_engine::GatePolicy>>> {
+    let raw: Option<Option<String>> = crate::sql_scalar!(
+        "SELECT gate_policy_json FROM threat_models WHERE id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    let stored = raw
+        .flatten()
+        .and_then(|json| serde_json::from_str::<gate_engine::GatePolicy>(&json).ok());
+    Ok(Some(stored))
+}
+
 pub async fn canonical_for_model(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -2965,6 +2988,7 @@ pub async fn canonical_for_model(
     });
     canonical.architecture_locked = Some(model.architecture_locked.as_bool());
     canonical.status = Some(model.status.clone());
+    canonical.gate_policy = exported_gate_policy(pool, ctx, model_id).await?;
     canonical.project_id = Some(model.project_id.clone());
     canonical.project_name =
         crate::sql_scalar!("SELECT name FROM projects WHERE id=? AND organization_id=?")
@@ -10055,6 +10079,46 @@ pub async fn export_diagram(
     }
 }
 
+/// Writes a release policy carried by an imported file or a restored snapshot. An explicit
+/// null puts the platform defaults back; the caller only calls this when the field is present.
+async fn apply_imported_gate_policy(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    policy: Option<&gate_engine::GatePolicy>,
+) -> AppResult<()> {
+    if let Some(policy) = policy {
+        policy.validate().map_err(AppError::Validation)?;
+    }
+    let ts = now();
+    match policy {
+        Some(policy) => {
+            crate::sql!(
+                "UPDATE threat_models SET gate_policy_json=?, gate_policy_updated_at=?, updated_at=? WHERE id=? AND organization_id=?",
+            )
+            .bind(serde_json::to_string(policy)?)
+            .bind(&ts)
+            .bind(&ts)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            crate::sql!(
+                "UPDATE threat_models SET gate_policy_json=NULL, gate_policy_updated_at=?, updated_at=? WHERE id=? AND organization_id=?",
+            )
+            .bind(&ts)
+            .bind(&ts)
+            .bind(model_id)
+            .bind(&ctx.organization_id)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn apply_imported_analysis_policy(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -10314,6 +10378,9 @@ pub async fn import_model(
     }
     if let Some(ref policy) = parsed.analysis_policy {
         apply_imported_analysis_policy(pool, ctx, model_id, policy).await?;
+    }
+    if let Some(policy) = parsed.gate_policy.as_ref() {
+        apply_imported_gate_policy(pool, ctx, model_id, policy.as_ref()).await?;
     }
     if let Some(ref profile) = parsed.profile {
         apply_imported_profile(pool, ctx, model_id, profile.name.clone()).await?;
@@ -11524,6 +11591,9 @@ pub async fn commit_import_draft(
     if let Some(ref policy) = parsed.analysis_policy {
         apply_imported_analysis_policy(&state.pool, ctx, model_id, policy).await?;
     }
+    if let Some(policy) = parsed.gate_policy.as_ref() {
+        apply_imported_gate_policy(&state.pool, ctx, model_id, policy.as_ref()).await?;
+    }
     if let Some(ref profile) = parsed.profile {
         apply_imported_profile(&state.pool, ctx, model_id, profile.name.clone()).await?;
     }
@@ -12486,6 +12556,17 @@ impl FileReportRows {
 /// The release gate for a file-based model: the same default policy the report prints and the
 /// publish transition enforces, answered without a database. Band information lives on the risk
 /// model, which a file does not carry, so scores are read against the built-in DREAD ladder.
+/// The release policy a canonical model file carries: the model's own policy when the file
+/// records one, otherwise the platform defaults (a file written before 2.0.24, or a model
+/// that stores no policy).
+pub fn file_gate_policy(text: &str) -> AppResult<gate_engine::GatePolicy> {
+    let model = file_model(text)?;
+    Ok(model
+        .gate_policy
+        .flatten()
+        .unwrap_or_else(gate_engine::GatePolicy::default))
+}
+
 pub fn file_gate(
     text: &str,
     policy: &gate_engine::GatePolicy,
@@ -12551,6 +12632,16 @@ pub fn file_gate(
 pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
     let model = file_model(text)?;
     let rows = FileReportRows::from_model(&model);
+    // An exported file carries the model's release policy, so the executive report rendered
+    // from it states the same bar and posture as the stored model's executive report.
+    let file_gate_decision = match model
+        .gate_policy
+        .as_ref()
+        .and_then(|policy| policy.as_ref())
+    {
+        Some(policy) => Some(file_gate(text, policy)?),
+        None => None,
+    };
     match kind.trim() {
         "executive" => report_engine::render_executive(
             &model,
@@ -12565,7 +12656,7 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             "n/a",
             report_engine::ReportFormat::Markdown,
             None,
-            None,
+            file_gate_decision.as_ref(),
         ),
         "technical" => report_engine::render_technical(
             &model,

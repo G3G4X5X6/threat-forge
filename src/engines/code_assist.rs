@@ -213,6 +213,7 @@ fn from_openapi(text: &str) -> Result<CanonicalModel, String> {
         profile: None,
         architecture_locked: None,
         status: None,
+        gate_policy: None,
     })
 }
 
@@ -368,6 +369,7 @@ fn from_dockerfile(text: &str) -> Result<CanonicalModel, String> {
         profile: None,
         architecture_locked: None,
         status: None,
+        gate_policy: None,
     })
 }
 
@@ -540,6 +542,7 @@ fn from_kubernetes(text: &str) -> Result<CanonicalModel, String> {
         profile: None,
         architecture_locked: None,
         status: None,
+        gate_policy: None,
     })
 }
 
