@@ -6,6 +6,150 @@ use crate::engines::rule::builtin_rules;
 use crate::error::AppResult;
 use crate::ids::{new_id, now};
 
+/// Evidence a built-in control asks for. The stored technical report reads it from the
+/// seeded control catalog; a report rendered from a model file has no database, so it reads
+/// the same text here.
+pub fn builtin_evidence_requirement(control_id: &str) -> &'static str {
+    match control_id {
+        "authentication-required" => {
+            "Record the login challenge (IdP config, screenshot, or policy) that proves the interface rejects unauthenticated callers."
+        }
+        "encrypt-in-transit" => {
+            "Record TLS (or equivalent) configuration or a packet capture showing encryption on the crossing flow."
+        }
+        "authenticate-high-integrity" => {
+            "Record the channel authentication or message signature that protects the high-integrity flow."
+        }
+        "csrf-protection" => {
+            "Record anti-CSRF token configuration or a browser test that a state-changing request without the token is rejected."
+        }
+        "private-data-store" => {
+            "Record network policy or cloud config showing the store is not on a public address."
+        }
+        "non-privileged-workload" => {
+            "Record the workload security context or process user showing extra host authority is not granted."
+        }
+        "allowlist-mass-assignment" => {
+            "Record the request-binding allowlist or failing test for unexpected fields."
+        }
+        "audit-logging" => {
+            "Record a log sample with actor, action, and object for a security-relevant event."
+        }
+        "rate-limiting" => {
+            "Record the rate-limit policy or a test that excess requests are throttled."
+        }
+        "encrypt-at-rest" => {
+            "Record encryption-at-rest configuration for the store."
+        }
+        "place-in-trust-zone" => {
+            "Record the VPC, cluster, or equivalent membership for the component."
+        }
+        "restrict-host-network" => {
+            "Record the pod or process network namespace showing hostNetwork is off, or a signed exception."
+        }
+        "authorization-required" => {
+            "Record object/function authorization policy or a test that an authenticated caller without permission is denied."
+        }
+        "secure-cookies" => {
+            "Record Set-Cookie headers or session config showing the Secure flag."
+        }
+        "require-mtls" => {
+            "Record mesh or service TLS policy showing mutual authentication is required."
+        }
+        "isolate-restricted-data" => {
+            "Record the flow or network policy showing restricted data is not reachable from the internet-exposed component."
+        }
+        "response-filtering" => {
+            "Record the response serializer or schema showing only entitled fields are returned for a sample object."
+        }
+        "request-size-limit" => {
+            "Record the body-size limit configuration or a test that an oversized request is rejected."
+        }
+        "url-allowlist" => {
+            "Record the allowlist and a test that a caller-supplied URL outside it is refused."
+        }
+        "validate-third-party-response" => {
+            "Record the schema or signature validation applied to the third-party response."
+        }
+        "suppress-debug-errors" => {
+            "Record a production error response showing no stack trace or internal detail."
+        }
+        "restrict-cors-origin" => {
+            "Record the CORS configuration showing explicit allowed origins rather than a wildcard."
+        }
+        "non-root-user" => {
+            "Record the container security context or process user showing a non-root UID."
+        }
+        "readonly-root-filesystem" => {
+            "Record the mount configuration showing the root filesystem is read-only."
+        }
+        "retire-deprecated-version" => {
+            "Record the gateway or routing rule showing the retired version is no longer reachable."
+        }
+        "network-policy" => {
+            "Record the network policy, security group, or mesh authorization showing allowed peers."
+        }
+        "pin-image-digest" => {
+            "Record the workload spec showing the image referenced by digest."
+        }
+        "object-level-authorization" => {
+            "Record the authorization check that resolves the object from the authenticated subject, or a test where A's token is used against B's object id and the answer is 403."
+        }
+        "function-level-authorization" => {
+            "Record the role or entitlement check on the privileged function, or a test where a lower-privileged caller is denied."
+        }
+        "tenant-isolation" => {
+            "Record the tenant predicate applied to every query, or a test showing one tenant's identifier cannot read another tenant's record."
+        }
+        _ => "Record configuration or test evidence that the control is in place.",
+    }
+}
+
+/// `(control_id, evidence requirement)` for every built-in control, the catalog rows the
+/// stored technical report cites as `required:` on each control line.
+pub fn builtin_control_evidence_catalog() -> Vec<(String, String)> {
+    const IDS: &[&str] = &[
+        "authentication-required",
+        "encrypt-in-transit",
+        "authenticate-high-integrity",
+        "csrf-protection",
+        "private-data-store",
+        "non-privileged-workload",
+        "allowlist-mass-assignment",
+        "audit-logging",
+        "rate-limiting",
+        "encrypt-at-rest",
+        "place-in-trust-zone",
+        "restrict-host-network",
+        "authorization-required",
+        "object-level-authorization",
+        "function-level-authorization",
+        "tenant-isolation",
+        "secure-cookies",
+        "require-mtls",
+        "isolate-restricted-data",
+        "response-filtering",
+        "request-size-limit",
+        "url-allowlist",
+        "validate-third-party-response",
+        "suppress-debug-errors",
+        "restrict-cors-origin",
+        "non-root-user",
+        "readonly-root-filesystem",
+        "retire-deprecated-version",
+        "network-policy",
+        "pin-image-digest",
+    ];
+    IDS.iter()
+        .map(|id| {
+            (
+                (*id).to_string(),
+                builtin_evidence_requirement(id).to_string(),
+            )
+        })
+        .collect()
+}
+
 pub async fn seed(pool: &DbPool) -> AppResult<()> {
     let ts = now();
     for (key, description) in Permission::all_keys() {
@@ -971,99 +1115,7 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
         ),
     ];
     for (control_id, name, description, taxonomy_json) in controls {
-        let evidence_requirements = match control_id {
-            "authentication-required" => {
-                "Record the login challenge (IdP config, screenshot, or policy) that proves the interface rejects unauthenticated callers."
-            }
-            "encrypt-in-transit" => {
-                "Record TLS (or equivalent) configuration or a packet capture showing encryption on the crossing flow."
-            }
-            "authenticate-high-integrity" => {
-                "Record the channel authentication or message signature that protects the high-integrity flow."
-            }
-            "csrf-protection" => {
-                "Record anti-CSRF token configuration or a browser test that a state-changing request without the token is rejected."
-            }
-            "private-data-store" => {
-                "Record network policy or cloud config showing the store is not on a public address."
-            }
-            "non-privileged-workload" => {
-                "Record the workload security context or process user showing extra host authority is not granted."
-            }
-            "allowlist-mass-assignment" => {
-                "Record the request-binding allowlist or failing test for unexpected fields."
-            }
-            "audit-logging" => {
-                "Record a log sample with actor, action, and object for a security-relevant event."
-            }
-            "rate-limiting" => {
-                "Record the rate-limit policy or a test that excess requests are throttled."
-            }
-            "encrypt-at-rest" => {
-                "Record encryption-at-rest configuration for the store."
-            }
-            "place-in-trust-zone" => {
-                "Record the VPC, cluster, or equivalent membership for the component."
-            }
-            "restrict-host-network" => {
-                "Record the pod or process network namespace showing hostNetwork is off, or a signed exception."
-            }
-            "authorization-required" => {
-                "Record object/function authorization policy or a test that an authenticated caller without permission is denied."
-            }
-            "secure-cookies" => {
-                "Record Set-Cookie headers or session config showing the Secure flag."
-            }
-            "require-mtls" => {
-                "Record mesh or service TLS policy showing mutual authentication is required."
-            }
-            "isolate-restricted-data" => {
-                "Record the flow or network policy showing restricted data is not reachable from the internet-exposed component."
-            }
-            "response-filtering" => {
-                "Record the response serializer or schema showing only entitled fields are returned for a sample object."
-            }
-            "request-size-limit" => {
-                "Record the body-size limit configuration or a test that an oversized request is rejected."
-            }
-            "url-allowlist" => {
-                "Record the allowlist and a test that a caller-supplied URL outside it is refused."
-            }
-            "validate-third-party-response" => {
-                "Record the schema or signature validation applied to the third-party response."
-            }
-            "suppress-debug-errors" => {
-                "Record a production error response showing no stack trace or internal detail."
-            }
-            "restrict-cors-origin" => {
-                "Record the CORS configuration showing explicit allowed origins rather than a wildcard."
-            }
-            "non-root-user" => {
-                "Record the container security context or process user showing a non-root UID."
-            }
-            "readonly-root-filesystem" => {
-                "Record the mount configuration showing the root filesystem is read-only."
-            }
-            "retire-deprecated-version" => {
-                "Record the gateway or routing rule showing the retired version is no longer reachable."
-            }
-            "network-policy" => {
-                "Record the network policy, security group, or mesh authorization showing allowed peers."
-            }
-            "pin-image-digest" => {
-                "Record the workload spec showing the image referenced by digest."
-            }
-            "object-level-authorization" => {
-                "Record the authorization check that resolves the object from the authenticated subject, or a test where A's token is used against B's object id and the answer is 403."
-            }
-            "function-level-authorization" => {
-                "Record the role or entitlement check on the privileged function, or a test where a lower-privileged caller is denied."
-            }
-            "tenant-isolation" => {
-                "Record the tenant predicate applied to every query, or a test showing one tenant's identifier cannot read another tenant's record."
-            }
-            _ => "Record configuration or test evidence that the control is in place.",
-        };
+        let evidence_requirements = builtin_evidence_requirement(control_id);
         crate::sql!(
             "INSERT INTO controls (id, organization_id, pack_id, control_id, name, description, objective, implementation_guidance, verification_procedure, evidence_requirements, taxonomy_json, created_at)
              VALUES (?, NULL, 'core', ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
