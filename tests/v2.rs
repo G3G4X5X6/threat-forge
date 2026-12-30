@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.6");
+    assert_eq!(body["version"], "2.0.7");
 }
 
 #[tokio::test]
@@ -951,6 +951,65 @@ async fn gate_blocks_risk(app: &axum::Router, token: &str, model_id: &str, risk_
         .any(|b| b["subject_id"] == risk_id)
 }
 
+async fn finding_in_inbox(app: &axum::Router, token: &str, model_id: &str) -> bool {
+    let (_, inbox) = call(app, token, "GET", "/api/v1/findings", None).await;
+    inbox.as_array().unwrap().iter().any(|row| {
+        row["model_id"] == model_id
+            && row["source"] == "accepted_candidate"
+            && matches!(row["status"].as_str(), Some("open") | Some("in_progress"))
+    })
+}
+
+async fn gate_blocks_finding_for_model(app: &axum::Router, token: &str, model_id: &str) -> bool {
+    let (status, gate) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "release-gate {gate}");
+    gate["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|b| b["code"] == "open_high_finding")
+}
+
+async fn accepted_finding_id(app: &axum::Router, token: &str, model_id: &str) -> String {
+    let (_, findings) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/findings"),
+        None,
+    )
+    .await;
+    findings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["source"] == "accepted_candidate")
+        .expect("accepted_candidate finding")["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn open_remediation_id(app: &axum::Router, token: &str, finding_id: &str) -> String {
+    let (_, inbox) = call(app, token, "GET", "/api/v1/remediation", None).await;
+    inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["finding_id"] == finding_id)
+        .expect("remediation for finding")["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
 async fn accepted_findings_resolved(app: &axum::Router, token: &str, model_id: &str) -> bool {
     let (_, findings) = call(
         app,
@@ -1018,7 +1077,7 @@ async fn new_project(app: &axum::Router, token: &str) -> String {
         token,
         "POST",
         "/api/v1/projects",
-        Some(json!({"name": "Regression", "description": "2.0.6"})),
+        Some(json!({"name": "Regression", "description": "2.0.7"})),
     )
     .await;
     project["id"].as_str().unwrap().to_string()
@@ -1987,4 +2046,138 @@ async fn unfinished_findings_and_remediation_stay_in_inbox_and_work_counts() {
             .all(|row| row["id"] != task_id),
         "done remediation must leave inbox: {rem_after_done}"
     );
+}
+
+#[tokio::test]
+async fn accepting_or_rejecting_risk_resolves_twin_findings() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+
+    for strategy in ["accept", "reject"] {
+        let (model_id, risk_id, _threat, _controls) =
+            model_with_accepted_risk(&app, &token, &project_id, strategy).await;
+        assert!(
+            !accepted_findings_resolved(&app, &token, &model_id).await,
+            "{strategy}: twin findings start open"
+        );
+        assert!(
+            finding_in_inbox(&app, &token, &model_id).await,
+            "{strategy}: twin finding is unfinished inbox work before the decision"
+        );
+
+        let expected = if strategy == "accept" {
+            "accepted"
+        } else {
+            "rejected"
+        };
+        assert_eq!(
+            treat(&app, &token, &risk_id, strategy).await,
+            expected,
+            "{strategy} must close the risk decision"
+        );
+        assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+        assert!(
+            accepted_findings_resolved(&app, &token, &model_id).await,
+            "{strategy} must resolve accepted-candidate twin findings"
+        );
+        assert!(
+            !finding_in_inbox(&app, &token, &model_id).await,
+            "{strategy}: resolved twins leave the findings inbox"
+        );
+        assert!(
+            !gate_blocks_finding_for_model(&app, &token, &model_id).await,
+            "{strategy}: release gate must not stay blocked on twin findings"
+        );
+    }
+}
+
+#[tokio::test]
+async fn false_positive_status_resolves_in_progress_twin_remediation() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, _threat, _controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "false positive twin").await;
+
+    let finding_id = accepted_finding_id(&app, &token, &model_id).await;
+    let task_id = open_remediation_id(&app, &token, &finding_id).await;
+
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/remediation/{task_id}"),
+        Some(json!({"status": "in_progress"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "mark remediation in_progress {body}"
+    );
+
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/findings/{finding_id}"),
+        Some(json!({"status": "in_progress"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "mark finding in_progress {body}");
+
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/risks/{risk_id}/status"),
+        Some(json!({"status": "false_positive", "notes": "duplicate of adjacent model"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "false_positive {body}");
+    assert_eq!(body["status"], "false_positive");
+    assert!(!risk_in_inbox(&app, &token, &risk_id).await);
+    assert!(
+        accepted_findings_resolved(&app, &token, &model_id).await,
+        "false_positive must resolve the twin finding"
+    );
+
+    let (_, rem) = call(&app, &token, "GET", "/api/v1/remediation", None).await;
+    assert!(
+        rem.as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != task_id),
+        "in_progress remediation must be marked done with the closed risk: {rem}"
+    );
+}
+
+#[tokio::test]
+async fn reopening_closed_risk_brings_twin_findings_back() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let project_id = new_project(&app, &token).await;
+    let (model_id, risk_id, _threat, _controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "reopen after reject").await;
+
+    assert_eq!(treat(&app, &token, &risk_id, "reject").await, "rejected");
+    assert!(accepted_findings_resolved(&app, &token, &model_id).await);
+
+    let (status, body) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/risks/{risk_id}/status"),
+        Some(json!({"status": "open", "notes": "rejection withdrawn"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "reopen {body}");
+    assert_eq!(body["status"], "open");
+    assert!(risk_in_inbox(&app, &token, &risk_id).await);
+    assert!(
+        !accepted_findings_resolved(&app, &token, &model_id).await,
+        "leaving a closed status must reopen auto-resolved twins"
+    );
+    assert!(finding_in_inbox(&app, &token, &model_id).await);
 }
