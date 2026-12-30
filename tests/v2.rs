@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.39");
+    assert_eq!(body["version"], "2.0.40");
 }
 
 #[tokio::test]
@@ -3071,4 +3071,566 @@ async fn patch_model_cannot_change_lifecycle_status() {
     assert_eq!(echoed["status"], "approved", "{echoed}");
     assert_eq!(echoed["approved_by"], approved["approved_by"], "{echoed}");
     assert_eq!(echoed["environment"], "production", "{echoed}");
+}
+
+#[tokio::test]
+async fn import_and_restore_enforce_risk_override_and_valid_risk_statuses() {
+    let (app, _dir) = boot().await;
+    let owner = setup_and_login(&app).await;
+
+    // A member holds model.write but not risk.override.
+    let (status, invited) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        Some(json!({
+            "email": "member-import-guard@example.com",
+            "password": "password-password-2",
+            "display_name": "Member Guard",
+            "role": "member"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{invited}");
+    let member = login_as(
+        &app,
+        "member-import-guard@example.com",
+        "password-password-2",
+    )
+    .await;
+
+    let (_, project) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "Import Guard"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (status, model) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "Guard Model", "description": "initial"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "{model}"
+    );
+    let model_id = model["id"].as_str().unwrap().to_string();
+
+    // Put a minimal valid architecture.
+    let (status, arch) = call(
+        &app,
+        &owner,
+        "PUT",
+        &format!("/api/v1/threat-models/{model_id}/architecture"),
+        Some(json!({
+            "elements": [
+                {"id": "api", "type": "process", "name": "API"}
+            ],
+            "flows": [],
+            "boundaries": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{arch}");
+
+    // Create a high-severity DREAD risk (score 40) that blocks the release gate.
+    let high_breakdown = json!({
+        "method": "dread",
+        "factors": [
+            {"factor": "damage", "value": 8},
+            {"factor": "reproducibility", "value": 8},
+            {"factor": "exploitability", "value": 8},
+            {"factor": "affected_users", "value": 8},
+            {"factor": "discoverability", "value": 8}
+        ]
+    });
+    let low_breakdown = json!({
+        "method": "dread",
+        "factors": [
+            {"factor": "damage", "value": 1},
+            {"factor": "reproducibility", "value": 1},
+            {"factor": "exploitability", "value": 1},
+            {"factor": "affected_users", "value": 1},
+            {"factor": "discoverability", "value": 1}
+        ]
+    });
+    let (status, risk1) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        Some(json!({"title": "High Risk 1", "breakdown": high_breakdown})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "{risk1}"
+    );
+    let risk1_id = risk1["id"].as_str().unwrap().to_string();
+
+    let (_, gate_before) = call(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert!(
+        gate_codes(&gate_before).contains(&"open_high_risk".to_string()),
+        "open high risk must block gate initially: {gate_before}"
+    );
+
+    let export_json = || {
+        let app = app.clone();
+        let owner = owner.clone();
+        let model_id = model_id.clone();
+        async move {
+            let text = text_response(
+                &app,
+                &owner,
+                &format!("/api/v1/threat-models/{model_id}/export?format=json"),
+            )
+            .await;
+            serde_json::from_str::<Value>(&text).unwrap()
+        }
+    };
+
+    let stage_and_commit = |token: String, doc: Value| {
+        let app = app.clone();
+        let model_id = model_id.clone();
+        async move {
+            let (st, draft) = call(
+                &app,
+                &token,
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/import"),
+                Some(json!({"content": doc.to_string()})),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK, "stage draft failed: {draft}");
+            call(
+                &app,
+                &token,
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/import-draft/commit"),
+                None,
+            )
+            .await
+        }
+    };
+
+    // 1. Member cannot accept a risk via file import (lowercase or uppercase), and nothing is written.
+    for attempted_status in ["accepted", "ACCEPTED"] {
+        let mut doc = export_json().await;
+        doc["name"] = json!("Tampered Name");
+        doc["elements"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "sneaky", "type": "process", "name": "Sneaky"}));
+        doc["security"]["risks"][0]["status"] = json!(attempted_status);
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "member accepting risk with {attempted_status} via import must be 403: {body}"
+        );
+        let (_, m) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(m["name"], "Guard Model", "model name must remain unchanged");
+        let (_, a) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            a["elements"].as_array().unwrap().len(),
+            1,
+            "architecture must remain unchanged on 403: {a}"
+        );
+        let (_, risks) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+        )
+        .await;
+        assert_eq!(risks[0]["status"], "open", "{risks}");
+        let (_, gate) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+        )
+        .await;
+        assert!(
+            gate_codes(&gate).contains(&"open_high_risk".to_string()),
+            "gate must still block: {gate}"
+        );
+    }
+
+    // 2. Member cannot add override_score, override_breakdown, or override_reason via import.
+    {
+        let mut doc = export_json().await;
+        doc["security"]["risks"][0]["override_score"] = json!(5);
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "override_score only: {body}");
+    }
+    {
+        let mut doc = export_json().await;
+        doc["security"]["risks"][0]["override_breakdown"] = low_breakdown.clone();
+        doc["security"]["risks"][0]["override_score"] = json!(5);
+        doc["security"]["risks"][0]["override_reason"] = json!("member downgrade");
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "override_breakdown: {body}");
+    }
+    {
+        let mut doc = export_json().await;
+        doc["security"]["risks"][0]["override_reason"] = json!("reason only");
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "override_reason only: {body}");
+    }
+    {
+        let (_, risks) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+        )
+        .await;
+        assert!(risks[0]["override_score"].is_null(), "{risks}");
+        assert_eq!(risks[0]["final_score"], 40, "{risks}");
+    }
+
+    // 3. Unknown risk status is rejected with 400 before any writes (even for owner).
+    for (who, tok) in [("member", &member), ("owner", &owner)] {
+        let mut doc = export_json().await;
+        doc["name"] = json!("Bad Status Name");
+        doc["security"]["risks"][0]["status"] = json!("totally-fine");
+        let (st, body) = call(
+            &app,
+            tok,
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"content": doc.to_string()})),
+        )
+        .await;
+        assert_eq!(
+            st,
+            StatusCode::BAD_REQUEST,
+            "{who} importing unknown risk status must return 400: {body}"
+        );
+        let (_, risks) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+        )
+        .await;
+        assert_eq!(risks[0]["status"], "open", "{risks}");
+    }
+
+    // 4. Owner accepts risk1 with an expired review date and overrides a second risk.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/risks/{risk1_id}/treat"),
+        Some(json!({
+            "strategy": "accept",
+            "notes": "temporary pilot acceptance",
+            "accept_expires_at": "2020-01-01"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    let (st, risk2) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        Some(json!({"title": "Overridden Risk 2", "breakdown": high_breakdown})),
+    )
+    .await;
+    assert!(
+        matches!(st, StatusCode::OK | StatusCode::CREATED),
+        "{risk2}"
+    );
+    let risk2_id = risk2["id"].as_str().unwrap().to_string();
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/risks/{risk2_id}/override"),
+        Some(json!({"breakdown": low_breakdown, "reason": "compensating control"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // Member cannot extend, clear, add, or delete an accept treatment on an already-accepted risk.
+    {
+        let mut doc = export_json().await;
+        doc["security"]["treatments"][0]["accept_expires_at"] = json!("2099-01-01");
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "extend accept_expires_at: {body}"
+        );
+    }
+    {
+        let mut doc = export_json().await;
+        doc["security"]["treatments"][0]["accept_expires_at"] = Value::Null;
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "clear accept_expires_at: {body}");
+    }
+    {
+        let mut doc = export_json().await;
+        doc["security"]["treatments"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "tr-sneaky-renewal",
+                "risk_id": risk1_id,
+                "strategy": "accept",
+                "status": "accepted",
+                "notes": "member self-renewal"
+            }));
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "add accept treatment: {body}");
+    }
+    {
+        let mut doc = export_json().await;
+        doc["security"]["treatments"] = json!([]);
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "delete accept treatment on accepted risk: {body}"
+        );
+    }
+    // Member cannot alter or remove risk2's existing override.
+    {
+        let mut doc = export_json().await;
+        let r2 = doc["security"]["risks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == risk2_id)
+            .unwrap();
+        r2["override_reason"] = json!("altered reason");
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "alter override_reason: {body}");
+    }
+    {
+        let mut doc = export_json().await;
+        let r2 = doc["security"]["risks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == risk2_id)
+            .unwrap();
+        r2["override_breakdown"] = Value::Null;
+        r2["override_score"] = Value::Null;
+        r2["override_reason"] = Value::Null;
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::FORBIDDEN,
+            "remove existing override: {body}"
+        );
+    }
+    let (_, gate_still_expired) = call(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert!(
+        gate_codes(&gate_still_expired).contains(&"expired_acceptance".to_string()),
+        "expired_acceptance must still block: {gate_still_expired}"
+    );
+
+    // 5. Member CAN re-import unchanged acceptance + override while editing description & architecture.
+    {
+        let mut doc = export_json().await;
+        doc["description"] = json!("member updated description");
+        doc["elements"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "worker", "type": "process", "name": "Worker"}));
+        let (st, body) = stage_and_commit(member.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "member re-importing unchanged acceptance & override must succeed: {body}"
+        );
+        let (_, m) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(m["description"], "member updated description");
+        let (_, a) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/architecture"),
+            None,
+        )
+        .await;
+        assert_eq!(a["elements"].as_array().unwrap().len(), 2, "{a}");
+    }
+
+    // 6. Owner (with risk.override) CAN import a new acceptance and override round-trip.
+    {
+        let mut doc = export_json().await;
+        let r2 = doc["security"]["risks"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == risk2_id)
+            .unwrap();
+        r2["status"] = json!("accepted");
+        doc["security"]["treatments"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "tr-owner-accept-r2",
+                "risk_id": risk2_id,
+                "strategy": "accept",
+                "status": "accepted",
+                "notes": "owner accepted via import",
+                "accept_expires_at": "2099-12-31"
+            }));
+        let (st, body) = stage_and_commit(owner.clone(), doc).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "owner importing new acceptance must succeed: {body}"
+        );
+        let (_, risks) = call(
+            &app,
+            &owner,
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+        )
+        .await;
+        let r2 = risks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == risk2_id)
+            .unwrap();
+        assert_eq!(r2["status"], "accepted", "{r2}");
+    }
+
+    // 7. Snapshot restore by a member that would re-introduce an acceptance is refused with 403.
+    let (st, snap) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/snapshots"),
+        Some(json!({"name": "accepted-state"})),
+    )
+    .await;
+    assert!(matches!(st, StatusCode::OK | StatusCode::CREATED), "{snap}");
+    let snap_id = snap["id"].as_str().unwrap().to_string();
+
+    // Owner re-opens risk1 so current state no longer has risk1 accepted.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "PATCH",
+        &format!("/api/v1/risks/{risk1_id}/status"),
+        Some(json!({"status": "open", "notes": "reopened for review"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{body}");
+
+    // Member restoring the snapshot would re-accept risk1 -> 403, risk1 stays open.
+    let (st, body) = call(
+        &app,
+        &member,
+        "POST",
+        &format!("/api/v1/snapshots/{snap_id}/restore"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::FORBIDDEN,
+        "member snapshot restore introducing acceptance must be 403: {body}"
+    );
+    let (_, risks) = call(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        None,
+    )
+    .await;
+    let r1 = risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == risk1_id)
+        .unwrap();
+    assert_eq!(
+        r1["status"], "open",
+        "risk1 must stay open after 403 restore: {r1}"
+    );
+
+    // Owner restoring the same snapshot succeeds -> 200, risk1 is accepted again.
+    let (st, body) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/snapshots/{snap_id}/restore"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "owner restore must succeed: {body}");
+    let (_, risks) = call(
+        &app,
+        &owner,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        None,
+    )
+    .await;
+    let r1 = risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == risk1_id)
+        .unwrap();
+    assert_eq!(r1["status"], "accepted", "risk1 restored to accepted: {r1}");
 }

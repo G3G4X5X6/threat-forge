@@ -10424,6 +10424,7 @@ pub async fn import_model(
     }
     normalize_imported_expiry(parsed.security.as_mut())?;
     let live = get_model(pool, ctx, model_id).await?;
+    validate_imported_security_for_model(pool, ctx, model_id, parsed.security.as_ref()).await?;
     let rewrite_locked = apply_identity && live.architecture_locked.as_bool();
     if rewrite_locked {
         let _ = get_model_for(pool, ctx, model_id, Permission::ModelLock).await?;
@@ -10495,6 +10496,7 @@ pub async fn create_import_draft(
     }
     let (mut parsed, format) = parse_import_text(text)?;
     normalize_imported_expiry(parsed.security.as_mut())?;
+    validate_imported_risk_statuses(parsed.security.as_ref())?;
     let issues = engines::validate(&parsed);
     let current = canonical_for_model(pool, ctx, model_id).await?;
     let diff = current.diff_architecture(&parsed);
@@ -10872,6 +10874,182 @@ fn normalize_imported_expiry(
     normalize_imported_acceptance_expiry(Some(security))
 }
 
+fn normalized_imported_risk_status(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok("open".into());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !RISK_STATUSES.contains(&lower.as_str()) {
+        return Err(AppError::Validation(format!(
+            "imported risk status `{trimmed}` is invalid; must be one of: {}",
+            RISK_STATUSES.join(", ")
+        )));
+    }
+    Ok(lower)
+}
+
+fn validate_imported_risk_statuses(
+    security: Option<&crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    for risk in &security.risks {
+        let _ = normalized_imported_risk_status(&risk.status)?;
+    }
+    Ok(())
+}
+
+/// Validate imported risk statuses and enforce `risk.override` before any database writes happen.
+///
+/// A caller who holds `model.write` without `risk.override` may re-import unchanged acceptances
+/// and score overrides that the target model already carries, but cannot accept a risk, introduce
+/// or alter a score override, or add/change/clear an `accept` treatment (including its review date).
+async fn validate_imported_security_for_model(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    security: Option<&crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    validate_imported_risk_statuses(Some(security))?;
+
+    let has_risk_override = match get_model_for(pool, ctx, model_id, Permission::RiskOverride).await
+    {
+        Ok(_) => true,
+        Err(AppError::Forbidden) => false,
+        Err(err) => return Err(err),
+    };
+    if has_risk_override {
+        return Ok(());
+    }
+
+    let existing_risks: std::collections::HashMap<String, Risk> = crate::sql_as!(
+        Risk,
+        "SELECT * FROM risks WHERE model_id=? AND organization_id=?",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?
+    .into_iter()
+    .map(|risk| (risk.id.clone(), risk))
+    .collect();
+
+    let existing_treatments = crate::sql_as!(
+        RiskTreatment,
+        "SELECT t.* FROM risk_treatments t
+         JOIN risks r ON r.id = t.risk_id AND r.organization_id = t.organization_id
+         WHERE r.model_id=? AND t.organization_id=?
+         ORDER BY t.created_at ASC, t.id ASC",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+
+    type AcceptTreatmentSig = (String, Option<String>, Option<String>);
+    let mut existing_accepts: std::collections::HashMap<String, Vec<AcceptTreatmentSig>> =
+        std::collections::HashMap::new();
+    for row in existing_treatments {
+        if row.strategy.trim().eq_ignore_ascii_case("accept") {
+            let status = if row.status.trim().is_empty() {
+                "planned".to_string()
+            } else {
+                row.status.trim().to_string()
+            };
+            existing_accepts.entry(row.risk_id).or_default().push((
+                status,
+                nonempty(row.notes.as_deref()),
+                nonempty(row.accept_expires_at.as_deref()),
+            ));
+        }
+    }
+
+    let mut imported_accepts: std::collections::HashMap<String, Vec<AcceptTreatmentSig>> =
+        std::collections::HashMap::new();
+    if let Some(treatments) = security.treatments.as_deref() {
+        for row in treatments {
+            if row.strategy.trim().eq_ignore_ascii_case("accept") {
+                let status = if row.status.trim().is_empty() {
+                    "planned".to_string()
+                } else {
+                    row.status.trim().to_string()
+                };
+                imported_accepts
+                    .entry(row.risk_id.clone())
+                    .or_default()
+                    .push((
+                        status,
+                        nonempty(row.notes.as_deref()),
+                        nonempty(row.accept_expires_at.as_deref()),
+                    ));
+            }
+        }
+    }
+
+    for risk in &security.risks {
+        let status = normalized_imported_risk_status(&risk.status)?;
+        let existing = existing_risks.get(&risk.id);
+
+        if status == "accepted" {
+            let already_accepted = existing
+                .map(|row| row.status.trim().eq_ignore_ascii_case("accepted"))
+                .unwrap_or(false);
+            if !already_accepted {
+                return Err(AppError::Forbidden);
+            }
+        }
+
+        let existing_override_breakdown = existing
+            .and_then(|row| row.override_breakdown_json.as_deref())
+            .and_then(parse_risk_breakdown);
+        let existing_override_score = existing.and_then(|row| row.override_score);
+        let existing_override_reason =
+            existing.and_then(|row| nonempty(row.override_reason.as_deref()));
+
+        let imported_override_reason = nonempty(risk.override_reason.as_deref());
+        let override_changed = risk.override_breakdown != existing_override_breakdown
+            || imported_override_reason != existing_override_reason
+            || (risk.override_score.is_some() && risk.override_score != existing_override_score)
+            || (risk.override_score.is_none()
+                && risk.override_breakdown.is_none()
+                && existing_override_score.is_some());
+        if override_changed {
+            return Err(AppError::Forbidden);
+        }
+
+        if status == "accepted" {
+            let existing_list = existing_accepts
+                .get(&risk.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let imported_list = imported_accepts
+                .get(&risk.id)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if imported_list != existing_list {
+                return Err(AppError::Forbidden);
+            }
+        }
+    }
+
+    for (risk_id, imported_list) in &imported_accepts {
+        let existing_list = existing_accepts
+            .get(risk_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if imported_list.as_slice() != existing_list {
+            return Err(AppError::Forbidden);
+        }
+    }
+
+    Ok(())
+}
+
 async fn apply_imported_security(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -11171,11 +11349,7 @@ async fn apply_imported_security(
             None => None,
         };
         let id = risk_ids.get(&risk.id).unwrap();
-        let status = if risk.status.trim().is_empty() {
-            "open"
-        } else {
-            risk.status.trim()
-        };
+        let status = normalized_imported_risk_status(&risk.status)?;
         let import_def = match risk
             .calculated_breakdown
             .as_ref()
@@ -11241,7 +11415,7 @@ async fn apply_imported_security(
         .bind(&threat_id)
         .bind(&scenario_id)
         .bind(title)
-        .bind(status)
+        .bind(&status)
         .bind(calculated.breakdown.method().as_str())
         .bind(&breakdown_json)
         .bind(calculated.score)
@@ -11690,6 +11864,8 @@ pub async fn commit_import_draft(
             "import draft has validation errors".into(),
         ));
     }
+    validate_imported_security_for_model(&state.pool, ctx, model_id, parsed.security.as_ref())
+        .await?;
     let (architecture, remap) = put_architecture_remapped(
         &state.pool,
         ctx,
