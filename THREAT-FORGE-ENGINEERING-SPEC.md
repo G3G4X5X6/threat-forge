@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.4)
-Delivered: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit). AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.5)
+Delivered through 2.0.5: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, and acceptance review dates that return expired acceptances to the Risks inbox. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,7 +81,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.4**.
+Current version: **2.0.5**.
 
 ## What you can do
 
@@ -95,6 +95,7 @@ Current version: **2.0.4**.
 - **Reports.** Technical and executive Markdown reports. Technical reports include the reasoned attack paths.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
+- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so) and returns to the Findings Center Risks queue.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.
 - **Custom roles.** Administration → Access loads the permissions catalog when creating a custom role.
 
@@ -1619,6 +1620,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.5** connects acceptance review dates in the Risks inspector (treat and status paths), shows the date on treatment history, and returns expired acceptances to the Findings Center Risks queue so it matches the release gate.
 
 > **2.0.4** closes the mitigate verification loop: a later failed or partial verification, or an unsettled control change, reopens an already mitigated risk; parking a risk as treatment_planned auto-closes when mitigate/lifecycle controls are already settled; security requirements cannot be marked verified via PATCH (verify endpoint + evidence only); and the Requirements UI links threats/controls, search, evidence, and pass/fail verification.
 
