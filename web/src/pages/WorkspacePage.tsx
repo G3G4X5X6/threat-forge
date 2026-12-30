@@ -62,6 +62,14 @@ import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
 import {
+  defaultRemediationTitle,
+  filterRemediationByStatus,
+  nextRemediationTitle,
+  remediationOverdue,
+  REMEDIATION_STATUS_FILTERS,
+  type RemediationStatusFilter,
+} from "../lib/remediation";
+import {
   expiredAcceptanceDate,
   latestTreatmentId,
   treatmentReviewDateSuffix,
@@ -1591,6 +1599,9 @@ function WorkInspector({
       }
       void qc.invalidateQueries({ queryKey: ["release-gate"] });
       void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
+      if (kind === "remediation") {
+        void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      }
       setSelectedId("");
       toast(`${kind} removed`);
     },
@@ -1934,9 +1945,15 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     queryKey: ["architecture", modelId],
     queryFn: () => client.architecture(modelId),
   });
+  // Keyed on the element list itself, so a background refetch that returns the same elements
+  // keeps the same options instead of re-seeding the threat detail.
+  const elementOptionsKey = JSON.stringify(
+    (architecture.data?.elements ?? []).map((el) => [el.id, el.name]),
+  );
   const elementOptions = useMemo(
-    () => (architecture.data?.elements ?? []).map((el) => ({ id: el.id, name: el.name })),
-    [architecture.data],
+    () =>
+      (JSON.parse(elementOptionsKey) as Array<[string, string]>).map(([id, name]) => ({ id, name })),
+    [elementOptionsKey],
   );
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
@@ -1987,6 +2004,11 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
     setThreatTaxonomy(parseTaxonomy(threatEdit));
+  }, [kind, threatEdit]);
+  // Element links are pruned separately, so an architecture refetch never resets unsaved
+  // status or taxonomy edits on the selected threat.
+  useEffect(() => {
+    if (kind !== "threat" || !threatEdit) return;
     const stored = threatElementIds(threatEdit.affected_element_ids_json);
     // Until the architecture is loaded there is no list of live elements to compare against.
     if (!architecture.isSuccess) {
@@ -1997,7 +2019,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
     const { kept, pruned } = pruneMissingElementIds(stored, elementOptions);
     setThreatElements(kept);
     setThreatElementsPruned(pruned.length);
-  }, [kind, threatEdit, architecture.isSuccess, elementOptions]);
+  }, [kind, threatEdit, architecture.isSuccess, elementOptionsKey, elementOptions]);
   // "Add scenario" on a threat detail opens this form with that threat already chosen.
   useEffect(() => {
     if (kind !== "scenario" || !threatHandoff || threatHandoff.target !== "scenario") return;
@@ -2561,6 +2583,18 @@ function Findings({ modelId }: { modelId: string }) {
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
+  const setTab = useUi((s) => s.setTab);
+  const setRemediationHandoff = useUi((s) => s.setRemediationHandoff);
+  // Opens the Remediation tab with this finding already chosen in its Add task toolbar, so the
+  // analyst can set an assignee and due date before creating, or review the finding's tasks.
+  const viewInRemediation = (finding: Record<string, unknown>) => {
+    setRemediationHandoff({
+      findingId: String(finding.id),
+      title: defaultRemediationTitle(finding.title),
+    });
+    setSelectedId(null);
+    setTab("remediation");
+  };
   const openRemediation = useMutation({
     mutationFn: (finding: Record<string, unknown>) =>
       client.createRemediation(modelId, {
@@ -2680,6 +2714,9 @@ function Findings({ modelId }: { modelId: string }) {
                 onClick={() => openRemediation.mutate(selected)}
               >
                 Open remediation task
+              </button>
+              <button className="btn" type="button" onClick={() => viewInRemediation(selected)}>
+                View in Remediation
               </button>
             </div>
           ) : null
@@ -5125,10 +5162,77 @@ function Remediation({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const remediationHandoff = useUi((s) => s.remediationHandoff);
+  const setRemediationHandoff = useUi((s) => s.setRemediationHandoff);
   const q = useQuery({ queryKey: ["remediation", modelId], queryFn: () => client.remediation(modelId) });
+  const findings = useQuery({ queryKey: ["findings", modelId], queryFn: () => client.findings(modelId) });
   const catalog = useWorkCatalog(modelId);
   const rows = q.data ?? [];
-  const selected = rows.find((row) => String(row.id) === selectedId) ?? rows[0];
+  const findingRows = useMemo(() => findings.data ?? [], [findings.data]);
+  const [statusFilter, setStatusFilter] = useState<RemediationStatusFilter>("all");
+  const visibleRows = filterRemediationByStatus(rows, statusFilter);
+  const selected = visibleRows.find((row) => String(row.id) === selectedId) ?? visibleRows[0];
+  const [newFindingId, setNewFindingId] = useState("");
+  const [newTitle, setNewTitle] = useState("");
+  const [newAssignee, setNewAssignee] = useState("");
+  const [newDueAt, setNewDueAt] = useState("");
+  // Finding carried over by "View in Remediation"; its existing task is selected once tasks load.
+  const [handoffFindingId, setHandoffFindingId] = useState<string | null>(null);
+  const findingTitle = (id: string) =>
+    findingRows.find((row) => String(row.id) === id)?.title;
+  const chooseFinding = (id: string) => {
+    const previous = newFindingId ? defaultRemediationTitle(findingTitle(newFindingId)) : "";
+    const next = id ? defaultRemediationTitle(findingTitle(id)) : "";
+    setNewTitle((current) => nextRemediationTitle(current, previous, next));
+    setNewFindingId(id);
+  };
+  // Once findings load, default to the first one unless a handoff chose it. Only once, so
+  // clearing the selector or finishing a create does not pick a finding again.
+  const [findingDefaulted, setFindingDefaulted] = useState(false);
+  useEffect(() => {
+    if (findingDefaulted || remediationHandoff || handoffFindingId || !findings.isSuccess) return;
+    setFindingDefaulted(true);
+    if (newFindingId || findingRows.length === 0) return;
+    const first = findingRows[0];
+    setNewFindingId(String(first.id));
+    setNewTitle((current) => (current.trim() ? current : defaultRemediationTitle(first.title)));
+  }, [findingDefaulted, remediationHandoff, handoffFindingId, findings.isSuccess, newFindingId, findingRows]);
+  useEffect(() => {
+    if (!remediationHandoff) return;
+    setNewFindingId(remediationHandoff.findingId);
+    setNewTitle((current) => (current.trim() ? current : remediationHandoff.title));
+    setHandoffFindingId(remediationHandoff.findingId);
+    setStatusFilter("all");
+    setFindingDefaulted(true);
+    setRemediationHandoff(null);
+  }, [remediationHandoff, setRemediationHandoff]);
+  useEffect(() => {
+    if (handoffFindingId === null || !q.isSuccess) return;
+    const existing = (q.data ?? []).find((row) => String(row.finding_id) === handoffFindingId);
+    if (existing) setSelectedId(String(existing.id));
+    setHandoffFindingId(null);
+  }, [handoffFindingId, q.isSuccess, q.data, setSelectedId]);
+  const create = useMutation({
+    mutationFn: () =>
+      client.createRemediation(modelId, {
+        finding_id: newFindingId,
+        title: newTitle.trim(),
+        assignee: newAssignee.trim() || undefined,
+        due_at: newDueAt.trim() || undefined,
+      }),
+    onSuccess: (row) => {
+      void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      setStatusFilter("all");
+      setSelectedId(String(row.id));
+      setNewTitle("");
+      setNewAssignee("");
+      setNewDueAt("");
+      toast("Remediation task added");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
   const [status, setStatus] = useState<(typeof REMEDIATION_STATUSES)[number]>("in_progress");
   const [assignee, setAssignee] = useState("");
   const [dueAt, setDueAt] = useState("");
@@ -5156,6 +5260,7 @@ function Remediation({ modelId }: { modelId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Remediation updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -5163,9 +5268,94 @@ function Remediation({ modelId }: { modelId: string }) {
   if (q.isError) {
     return <QueryError message={(q.error as Error).message} onRetry={() => void q.refetch()} />;
   }
+  const noFindings = findings.isSuccess && findingRows.length === 0;
+  const canCreate = Boolean(newFindingId) && Boolean(newTitle.trim()) && !create.isPending;
   return (
     <div className="workspace-body">
       <div className="page">
+        <form
+          className="row toolbar toolbar-end"
+          aria-label="Add remediation task"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (canCreate) create.mutate();
+          }}
+        >
+          <label className="field-tight">
+            <span className="kicker">Finding</span>
+            <select
+              aria-label="Remediation finding"
+              className="field-md"
+              value={newFindingId}
+              disabled={findingRows.length === 0}
+              onChange={(e) => chooseFinding(e.target.value)}
+            >
+              <option value="">Select a finding…</option>
+              {findingRows.map((finding) => (
+                <option key={String(finding.id)} value={String(finding.id)}>
+                  {String(finding.title)}
+                  {finding.severity ? " (" + String(finding.severity) + ")" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="field-tight">
+            <span className="kicker">Title</span>
+            <input
+              className="search filter-input"
+              aria-label="New remediation title"
+              value={newTitle}
+              disabled={noFindings}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Task title"
+            />
+          </label>
+          <label className="field-tight">
+            <span className="kicker">Assignee</span>
+            <input
+              className="search filter-input"
+              aria-label="New remediation assignee"
+              value={newAssignee}
+              disabled={noFindings}
+              onChange={(e) => setNewAssignee(e.target.value)}
+              placeholder="Optional owner or team"
+            />
+          </label>
+          <label className="field-tight">
+            <span className="kicker">Due date</span>
+            <input
+              type="date"
+              aria-label="New remediation due date"
+              value={newDueAt}
+              disabled={noFindings}
+              onChange={(e) => setNewDueAt(e.target.value)}
+            />
+          </label>
+          <button className="btn btn-primary" type="submit" disabled={!canCreate || noFindings}>
+            {create.isPending ? "Adding…" : "Add task"}
+          </button>
+          {noFindings && (
+            <p className="kicker" role="status">
+              No findings yet. Accept a threat or import SARIF on the Findings tab before adding a remediation task.
+            </p>
+          )}
+        </form>
+        <div className="row toolbar">
+          <label className="field-tight">
+            <span className="kicker">Status</span>
+            <select
+              aria-label="Filter remediation by status"
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as RemediationStatusFilter)}
+            >
+              {REMEDIATION_STATUS_FILTERS.map((item) => (
+                <option key={item} value={item}>
+                  {item === "all" ? "All statuses" : prettyStatus(item)}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -5184,12 +5374,17 @@ function Remediation({ modelId }: { modelId: string }) {
                   </td>
                 </tr>
               )}
-              {!q.isLoading && (rows.length === 0 || (q.data ?? []).length === 0) && (
+              {!q.isLoading && rows.length === 0 && (
                 <tr>
-                  <td colSpan={4} className="empty-row">No remediation tasks yet. Accept a finding-backed threat, or open a task from Findings.</td>
+                  <td colSpan={4} className="empty-row">No remediation tasks yet. Add a task above, accept a finding-backed threat, or open a task from Findings.</td>
                 </tr>
               )}
-              {rows.map((t) => (
+              {!q.isLoading && rows.length > 0 && visibleRows.length === 0 && (
+                <tr>
+                  <td colSpan={4} className="empty-row">No {prettyStatus(statusFilter)} remediation tasks.</td>
+                </tr>
+              )}
+              {visibleRows.map((t) => (
                 <tr
                   key={String(t.id)}
                   data-clickable="true"
@@ -5198,7 +5393,15 @@ function Remediation({ modelId }: { modelId: string }) {
                 >
                   <td>{String(t.title)}</td>
                   <td>{String(t.assignee ?? "—")}</td>
-                  <td className="mono">{String(t.due_at ?? "—").slice(0, 10)}</td>
+                  <td className="mono">
+                    {String(t.due_at ?? "—").slice(0, 10)}
+                    {remediationOverdue(t.status, t.due_at) ? (
+                      <>
+                        {" "}
+                        <span className="chip chip-danger">Overdue</span>
+                      </>
+                    ) : null}
+                  </td>
                   <td>{prettyStatus(String(t.status))}</td>
                 </tr>
               ))}
