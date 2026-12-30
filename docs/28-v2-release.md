@@ -1,3 +1,5 @@
+> **2.0.6** keeps unfinished findings and remediation (`open` and `in_progress`) in the Findings Center queues and organization work counts, matching the release gate's definition of open work. Marking a task or finding in progress no longer drops it from the to-do list.
+
 > **2.0.5** connects acceptance review dates in the Risks inspector (treat and status paths), shows the date on treatment history, and returns expired acceptances to the Findings Center Risks queue so it matches the release gate.
 
 > **2.0.4** closes the mitigate verification loop: a later failed or partial verification, or an unsettled control change, reopens an already mitigated risk; parking a risk as treatment_planned auto-closes when mitigate/lifecycle controls are already settled; security requirements cannot be marked verified via PATCH (verify endpoint + evidence only); and the Requirements UI links threats/controls, search, evidence, and pass/fail verification.
