@@ -563,6 +563,10 @@ pub struct PatchThreat {
     pub status: Option<String>,
     #[serde(default)]
     pub taxonomy: Option<Vec<crate::domain::TaxonomyMapping>>,
+    /// Replace the architecture elements this threat affects. Omit to keep the stored links;
+    /// send an empty list to unlink every element.
+    #[serde(default)]
+    pub affected_element_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -5558,9 +5562,9 @@ pub async fn patch_threat(
     id: &str,
     body: PatchThreat,
 ) -> AppResult<Threat> {
-    if body.status.is_none() && body.taxonomy.is_none() {
+    if body.status.is_none() && body.taxonomy.is_none() && body.affected_element_ids.is_none() {
         return Err(AppError::Validation(
-            "provide status and/or taxonomy to update".into(),
+            "provide status, taxonomy, and/or affected_element_ids to update".into(),
         ));
     }
     let current = crate::sql_as!(
@@ -5596,12 +5600,28 @@ pub async fn patch_threat(
         current.taxonomy_json.clone()
     };
 
+    // Links are validated against the threat's own model before anything is written, so a
+    // foreign or unknown element refuses the whole patch.
+    let affected_json = if body.affected_element_ids.is_some() {
+        let affected = validate_affected_elements(
+            pool,
+            ctx,
+            &current.model_id,
+            body.affected_element_ids.clone(),
+        )
+        .await?;
+        serde_json::to_string(&affected)?
+    } else {
+        current.affected_element_ids_json.clone()
+    };
+
     let ts = now();
     crate::sql!(
-        "UPDATE threats SET status=?, taxonomy_json=?, updated_at=? WHERE id=? AND organization_id=?",
+        "UPDATE threats SET status=?, taxonomy_json=?, affected_element_ids_json=?, updated_at=? WHERE id=? AND organization_id=?",
     )
     .bind(&status)
     .bind(&taxonomy_json)
+    .bind(&affected_json)
     .bind(&ts)
     .bind(id)
     .bind(&ctx.organization_id)

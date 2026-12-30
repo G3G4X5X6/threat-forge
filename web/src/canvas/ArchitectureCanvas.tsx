@@ -170,6 +170,18 @@ function CanvasInner({
   const [selected, setSelected] = useState<Selection | null>(null);
   const selectedRef = useRef<Selection | null>(null);
   selectedRef.current = selected;
+  // Remember the canvas selection in the UI store so the threat forms on other tabs can start
+  // from the elements the analyst picked here. The canvas unmounts when its tab closes, so the
+  // first render (always an empty selection) must not wipe what was remembered.
+  const setCanvasSelectionIds = useUi((s) => s.setCanvasSelectionIds);
+  const selectionRemembered = useRef(false);
+  useEffect(() => {
+    if (!selectionRemembered.current) {
+      selectionRemembered.current = true;
+      return;
+    }
+    setCanvasSelectionIds(idsOfSelection(selected));
+  }, [selected, setCanvasSelectionIds]);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>("threats");
   const [tool, setTool] = useState<CanvasTool>("select");
   const [connectFrom, setConnectFrom] = useState<string | null>(null);

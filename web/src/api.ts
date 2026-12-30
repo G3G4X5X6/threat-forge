@@ -535,7 +535,11 @@ export const client = {
     }),
   patchThreat: (
     id: string,
-    body: { status?: string; taxonomy?: Array<{ scheme: string; key: string }> },
+    body: {
+      status?: string;
+      taxonomy?: Array<{ scheme: string; key: string }>;
+      affected_element_ids?: string[];
+    },
   ) => api<Record<string, unknown>>(`/threats/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
   scenarios: (id: string) => api<Array<Record<string, unknown>>>(`/threat-models/${id}/scenarios`),
   createScenario: (
