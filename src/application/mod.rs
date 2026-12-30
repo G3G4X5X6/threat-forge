@@ -10237,7 +10237,7 @@ pub async fn import_model(
             "import failed validation: {issues:?}"
         )));
     }
-    normalize_imported_exception_expiry(parsed.security.as_mut())?;
+    normalize_imported_expiry(parsed.security.as_mut())?;
     let live = get_model(pool, ctx, model_id).await?;
     let rewrite_locked = apply_identity && live.architecture_locked.as_bool();
     if rewrite_locked {
@@ -10306,7 +10306,7 @@ pub async fn create_import_draft(
         return Err(AppError::Locked);
     }
     let (mut parsed, format) = parse_import_text(text)?;
-    normalize_imported_exception_expiry(parsed.security.as_mut())?;
+    normalize_imported_expiry(parsed.security.as_mut())?;
     let issues = engines::validate(&parsed);
     let current = canonical_for_model(pool, ctx, model_id).await?;
     let diff = current.diff_architecture(&parsed);
@@ -10599,6 +10599,40 @@ fn normalize_imported_exception_expiry(
         })?;
     }
     Ok(())
+}
+
+/// Imported candidates go through the same suppression expiry check as the suppress API, so an
+/// import, a committed draft, a restored snapshot, or an applied template cannot store an expiry
+/// the suppress API would reject. An RFC3339 expiry with an offset is stored in UTC, which matters
+/// because the pending-review SQL compares a stored timestamp with now as text. Runs before any
+/// write so a rejected file changes nothing.
+fn normalize_imported_suppression_expiry(
+    security: Option<&mut crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    for row in security.candidates.as_deref_mut().unwrap_or(&mut []) {
+        row.suppression_expires_at =
+            normalize_suppression_expiry(row.suppression_expires_at.as_deref()).map_err(|_| {
+                AppError::Validation(format!(
+                    "imported candidate {} suppression_expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp",
+                    row.id
+                ))
+            })?;
+    }
+    Ok(())
+}
+
+/// Every expiry an imported security block carries that the API validates on write.
+fn normalize_imported_expiry(
+    security: Option<&mut crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    normalize_imported_exception_expiry(Some(&mut *security))?;
+    normalize_imported_suppression_expiry(Some(security))
 }
 
 async fn apply_imported_security(
@@ -11388,7 +11422,7 @@ pub async fn commit_import_draft(
     get_model_for(&state.pool, ctx, model_id, Permission::ModelWrite).await?;
     let mut parsed = load_import_payload(&state.pool, ctx, model_id).await?;
     let issues = engines::validate(&parsed);
-    normalize_imported_exception_expiry(parsed.security.as_mut())?;
+    normalize_imported_expiry(parsed.security.as_mut())?;
     if engines::validation::has_errors(&issues) {
         return Err(AppError::Validation(
             "import draft has validation errors".into(),

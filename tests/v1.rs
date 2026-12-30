@@ -15946,3 +15946,70 @@ async fn import_normalizes_rule_exception_expiry() {
     assert_eq!(status, StatusCode::OK, "{listed}");
     assert_eq!(listed[0]["expires_at"], "2030-06-30", "{listed}");
 }
+
+#[tokio::test]
+async fn import_normalizes_candidate_suppression_expiry() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Import suppression expiry").await;
+    let doc = |expires: &str| {
+        format!(
+            "schema_version: \"1.0\"\nid: tm-import-suppression\nname: Import suppression\nelements:\n  - id: api\n    type: process\n    name: API\nflows: []\nsecurity:\n  threats: []\n  scenarios: []\n  risks: []\n  controls: []\n  candidates:\n    - id: cand-import-1\n      rule_id: stride.spoofing-unauthenticated-entry\n      rule_version: \"1\"\n      fingerprint: fp-import-suppression\n      title: Imported suppressed candidate\n      status: suppressed\n      suppression_reason: partner gateway\n      suppression_expires_at: \"{expires}\"\n"
+        )
+    };
+    let stored = |_: ()| format!("/api/v1/threat-models/{model_id}/candidates");
+
+    // An expiry the suppress API would reject is refused before anything is written.
+    let (status, rejected) = app
+        .import_and_commit(&token, &model_id, &doc("next tuesday"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert!(
+        rejected.to_string().contains("suppression_expires_at"),
+        "{rejected}"
+    );
+    let (status, listed) = app.json("GET", &stored(()), None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 0, "{listed}");
+
+    // An RFC3339 expiry with an offset is stored in UTC, as the suppress API stores it.
+    let (status, committed) = app
+        .import_and_commit(&token, &model_id, &doc("2030-01-01T08:00:00+08:00"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app.json("GET", &stored(()), None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        listed[0]["suppression_expires_at"], "2030-01-01T00:00:00.000Z",
+        "{listed}"
+    );
+    assert_eq!(listed[0]["status"], "suppressed", "{listed}");
+
+    // A date-only expiry is kept as written.
+    let (status, committed) = app
+        .import_and_commit(&token, &model_id, &doc("2030-06-30"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app.json("GET", &stored(()), None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed[0]["suppression_expires_at"], "2030-06-30",
+        "{listed}"
+    );
+
+    // An expired suppression imported with an offset that is still ahead as written is
+    // pending review again, the same as one suppressed through the API.
+    let (status, committed) = app
+        .import_and_commit(&token, &model_id, &doc("2020-01-01T08:00:00+08:00"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app.json("GET", &stored(()), None, Some(&token)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed[0]["suppression_expires_at"], "2020-01-01T00:00:00.000Z",
+        "{listed}"
+    );
+    assert_eq!(listed[0]["status"], "candidate", "{listed}");
+}
