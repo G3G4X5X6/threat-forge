@@ -83,3 +83,12 @@ export function suppressionExpiryLine(
   }
   return `Suppression expires ${expires}`;
 }
+
+/// Whether the Review tab candidate detail shows a stored suppression expiry for a candidate
+/// in `status`. A suppression expiry describes a suppression, so it is shown while the
+/// candidate is suppressed or while an expired suppression has reopened it as pending review.
+/// Once the candidate is accepted or rejected, a later decision replaced the suppression, and
+/// an expiry left on a row stored before accept and reject cleared it no longer describes it.
+export function suppressionExpiryShown(status: unknown): boolean {
+  return status !== "accepted" && status !== "rejected";
+}
