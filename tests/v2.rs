@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.25");
+    assert_eq!(body["version"], "2.0.26");
 }
 
 #[tokio::test]
@@ -2180,4 +2180,59 @@ async fn reopening_closed_risk_brings_twin_findings_back() {
         "leaving a closed status must reopen auto-resolved twins"
     );
     assert!(finding_in_inbox(&app, &token, &model_id).await);
+}
+
+/// `threat-forge gate` starts from the release policy the file carries. A flag that was not
+/// passed must not reset part of that policy: a file whose policy requires verified controls
+/// is blocked by an unverified control unless `--require-controls-verified=false` lifts it.
+#[test]
+fn file_gate_keeps_the_files_controls_verified_requirement_unless_the_flag_overrides_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let model = |name: &str, policy: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!(
+                "schema_version: \"1.0\"\nid: tm-cli-gate\nname: CLI gate\nelements: []\nflows: []\nboundaries: []\n{policy}security:\n  threats: []\n  scenarios: []\n  risks: []\n  controls:\n    - id: ci-1\n      control_id: AC-1\n      status: implemented\n"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let required = model(
+        "required.yaml",
+        "gate_policy:\n  fail_on_level: high\n  fail_on_finding_severity: high\n  require_controls_verified: true\n  fail_on_expired_acceptance: true\n",
+    );
+    let optional = model("optional.yaml", "");
+    let run = |path: &std::path::Path, extra: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_threat-forge"))
+            .arg("gate")
+            .arg("--model")
+            .arg(path)
+            .args(extra)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    let (code, out) = run(&required, &[]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("unverified_control ci-1"), "{out}");
+
+    let (code, out) = run(&required, &["--require-controls-verified"]);
+    assert_eq!(code, Some(1), "{out}");
+
+    let (code, out) = run(&required, &["--require-controls-verified=false"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(out.contains("release gate: allowed"), "{out}");
+
+    let (code, out) = run(&optional, &[]);
+    assert_eq!(code, Some(0), "{out}");
+
+    let (code, out) = run(&optional, &["--require-controls-verified"]);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("unverified_control ci-1"), "{out}");
 }
