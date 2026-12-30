@@ -213,10 +213,8 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
                OR (
                  r.status = 'accepted'
                  AND (
-                   SELECT t.accept_expires_at FROM risk_treatments t
+                   SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
                     WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
-                      AND t.accept_expires_at IS NOT NULL
-                      AND t.accept_expires_at != ''
                     ORDER BY t.created_at DESC, t.id DESC LIMIT 1
                  ) < ?
                )
@@ -233,10 +231,8 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
                OR (
                  r.status = 'accepted'
                  AND (
-                   SELECT t.accept_expires_at FROM risk_treatments t
+                   SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
                     WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
-                      AND t.accept_expires_at IS NOT NULL
-                      AND t.accept_expires_at != ''
                     ORDER BY t.created_at DESC, t.id DESC LIMIT 1
                  ) < ?
                )
@@ -447,10 +443,8 @@ pub async fn list_risks_inbox(
              OR (
                r.status = 'accepted'
                AND (
-                 SELECT t.accept_expires_at FROM risk_treatments t
+                 SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
                   WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
-                    AND t.accept_expires_at IS NOT NULL
-                    AND t.accept_expires_at != ''
                   ORDER BY t.created_at DESC, t.id DESC LIMIT 1
                ) < ?
              )

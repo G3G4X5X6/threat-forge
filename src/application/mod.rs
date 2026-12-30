@@ -3367,6 +3367,12 @@ async fn attach_security_export(
                     strategy: row.strategy,
                     status: row.status,
                     notes: row.notes,
+                    accept_expires_at: row
+                        .accept_expires_at
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_string),
                 })
                 .collect(),
         ),
@@ -5774,9 +5780,8 @@ async fn gate_decision(
     let rows: Vec<Row> = sqlx::query_as(
         crate::db::translate(
             "SELECT r.id, r.title, r.status, r.final_score,
-                (SELECT t.accept_expires_at FROM risk_treatments t
+                (SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
                   WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
-                    AND t.accept_expires_at IS NOT NULL
                   ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS accept_expires_at
          FROM risks r
          WHERE r.organization_id = ? AND r.model_id = ?",
@@ -10726,8 +10731,8 @@ async fn apply_imported_security(
             row.status.trim()
         };
         crate::sql!(
-            "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(id)
         .bind(&ctx.organization_id)
@@ -10737,6 +10742,7 @@ async fn apply_imported_security(
         .bind(&row.notes)
         .bind(&ctx.user_id)
         .bind(&ts)
+        .bind(nonempty(row.accept_expires_at.as_deref()))
         .execute(pool)
         .await?;
     }
@@ -12033,7 +12039,7 @@ pub fn file_gate(
             status: risk.status.clone(),
             final_score: risk.final_score,
             level: risk_engine::risk_level(&def, risk.final_score),
-            accept_expires_at: None,
+            accept_expires_at: model.latest_accept_expires_at(&risk.id),
         })
         .collect();
     let findings: Vec<gate_engine::GateFinding> = rows
