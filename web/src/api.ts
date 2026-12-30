@@ -780,9 +780,15 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  treatRisk: (id: string, body: { strategy: string; notes?: string }) =>
+  treatRisk: (
+    id: string,
+    body: { strategy: string; notes?: string; accept_expires_at?: string },
+  ) =>
     api<Record<string, unknown>>(`/risks/${id}/treat`, { method: "POST", body: JSON.stringify(body) }),
-  patchRiskStatus: (id: string, body: { status: string; notes?: string }) =>
+  patchRiskStatus: (
+    id: string,
+    body: { status: string; notes?: string; accept_expires_at?: string },
+  ) =>
     api<Record<string, unknown>>(`/risks/${id}/status`, { method: "PATCH", body: JSON.stringify(body) }),
   riskTreatments: (id: string) => api<Array<Record<string, unknown>>>(`/risks/${id}/treatments`),
   controlVerifications: (id: string) =>
