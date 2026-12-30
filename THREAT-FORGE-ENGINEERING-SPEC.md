@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.6)
-Delivered through 2.0.6: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox, and unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.7)
+Delivered through 2.0.7: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, and closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,7 +81,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.6**.
+Current version: **2.0.7**.
 
 ## What you can do
 
@@ -97,6 +97,7 @@ Current version: **2.0.6**.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
 - **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so) and returns to the Findings Center Risks queue.
 - **Unfinished work stays visible.** Findings and remediation marked `in_progress` stay in the Findings Center queues and org work counts, matching the release gate.
+- **Closed risks clear twin findings.** Accepting, rejecting, or marking a risk false positive resolves the accepted-candidate finding and its unfinished remediation, matching mitigate/verified. Re-opening the risk brings those twins back.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.
 - **Custom roles.** Administration → Access loads the permissions catalog when creating a custom role.
 
@@ -298,7 +299,7 @@ Control implementation: Not Implemented → Partially Implemented → Implemente
 - Run validation and deterministic threat analysis.
 - Review candidates with evidence and explanations, and record a model rule exception so a later Analyze skips that rule.
 - Add further scenarios to a formal threat.
-- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario. Risks that are not yet closed (`open`, `in_review`, `treatment_planned`, `deferred`) appear in the Findings Center queue (`/findings/risks`) and in the Projects work hint, each row deep-linking to the model's Risks tab. Choosing **mitigate**, implementing the linked control, attaching evidence, and recording a **pass** verification advances the risk to `mitigated` and resolves the twin finding/remediation created on accept, so the release gate is not left stranded on `treatment_planned`.
+- Adjust risk using controlled overrides, and record a manual scored risk optionally attached to a scenario. Risks that are not yet closed (`open`, `in_review`, `treatment_planned`, `deferred`) appear in the Findings Center queue (`/findings/risks`) and in the Projects work hint, each row deep-linking to the model's Risks tab. Choosing **mitigate**, implementing the linked control, attaching evidence, and recording a **pass** verification advances the risk to `mitigated` and resolves the twin finding/remediation created on accept, so the release gate is not left stranded on `treatment_planned`. Accepting, rejecting, or marking the risk false positive likewise resolves that twin tracking row.
 - Map threats to controls and verify implementations.
 - Track findings and remediation, including SARIF scanner import into Findings (not Threats).
 - Compare revisions and produce technical/executive reports.
@@ -927,7 +928,7 @@ it too (`Insider abuse score=9.8 … (first scored dread 26)`), printing the ori
 method's scale.
 
 ## Treatment
-Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). A `mitigate` risk in `treatment_planned` becomes `mitigated` once every control behind its threat is settled, where settled means `verified` or `not_applicable` (the same pair the release gate and controls inbox treat as closed). The check runs after a passing verification, after `mitigate` is recorded, after a control is patched to `not_applicable`, after a linked control is deleted, and after a control is linked to the threat, so the order of treatment and verification does not matter. A failed, implemented, or not-implemented control keeps the risk open, and a mitigation with no control behind it is never closed automatically. `avoid` and `transfer` are decisions that do not depend on controls; they stay `treatment_planned` until a person changes the lifecycle status. Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
+Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Closing a risk (`mitigated`, `verified`, `accepted`, `rejected`, or `false_positive`) resolves its accepted-candidate twin finding and unfinished remediation (`open` or `in_progress`); moving it back to open work reopens those twins. A `mitigate` risk in `treatment_planned` becomes `mitigated` once every control behind its threat is settled, where settled means `verified` or `not_applicable` (the same pair the release gate and controls inbox treat as closed). The check runs after a passing verification, after `mitigate` is recorded, after a control is patched to `not_applicable`, after a linked control is deleted, and after a control is linked to the threat, so the order of treatment and verification does not matter. A failed, implemented, or not-implemented control keeps the risk open, and a mitigation with no control behind it is never closed automatically. `avoid` and `transfer` are decisions that do not depend on controls; they stay `treatment_planned` until a person changes the lifecycle status. Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
 
 **Acceptance is a risk decision**, so it needs `risk.override` rather than the plain `model.write` a treatment otherwise needs, and it requires `notes` as its justification. That holds on both paths that can record it (`treat` with `strategy=accept`, and `PATCH /risks/{id}/status` with `accepted`), so the status endpoint is not a soft way past the guard. An acceptance can carry `accept_expires_at` (its review date); omitted means it never expires. Recording a treatment is audited as action `treat` on resource `risk`.
 
@@ -1621,6 +1622,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.7** closes the accept/reject/false-positive decision loop the same way mitigate already did: when a risk reaches a closed status, its accepted-candidate twin finding and unfinished remediation (`open` or `in_progress`) resolve so the Findings Center and release gate are not left stranded on tracking rows. Moving a closed risk back to open work reopens those twins.
 
 > **2.0.6** keeps unfinished findings and remediation (`open` and `in_progress`) in the Findings Center queues and organization work counts, matching the release gate's definition of open work. Marking a task or finding in progress no longer drops it from the to-do list.
 
