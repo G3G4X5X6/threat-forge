@@ -12263,7 +12263,35 @@ pub fn file_analyze_with_profile(
         return Ok((issues, vec![]));
     }
     let hits = engines::analyze(&model, profile).map_err(AppError::Internal)?;
+    // A stored Analyze run skips a rule that has an active rule exception on the model, and an
+    // exported file carries those exceptions. Skip the same rules here, with the same active
+    // check the file technical report uses to list exceptions, so file analysis proposes the
+    // candidates the stored run would record.
+    let excepted = file_active_exception_rule_ids(&model);
+    let hits = hits
+        .into_iter()
+        .filter(|hit| !excepted.contains(hit.rule_id.as_str()))
+        .collect();
     Ok((issues, hits))
+}
+
+/// Rule ids of the file's active rule exceptions, judged like the file technical report:
+/// an expiry is normalized the way import stores it, and an unreadable one is read as written.
+fn file_active_exception_rule_ids(model: &CanonicalModel) -> std::collections::HashSet<String> {
+    let ts = now();
+    model
+        .security
+        .as_ref()
+        .and_then(|security| security.rule_exceptions.as_deref())
+        .unwrap_or(&[])
+        .iter()
+        .filter(|row| {
+            let checked = normalize_exception_expiry(row.expires_at.as_deref())
+                .unwrap_or_else(|_| row.expires_at.clone());
+            exception_is_active(checked.as_deref(), &ts)
+        })
+        .map(|row| row.rule_id.clone())
+        .collect()
 }
 
 struct FileReportRows {

@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.30");
+    assert_eq!(body["version"], "2.0.31");
 }
 
 #[tokio::test]
@@ -2180,6 +2180,68 @@ async fn reopening_closed_risk_brings_twin_findings_back() {
         "leaving a closed status must reopen auto-resolved twins"
     );
     assert!(finding_in_inbox(&app, &token, &model_id).await);
+}
+
+/// `threat-forge analyze` on a model file proposes the candidates a stored Analyze run would
+/// record. A stored run skips a rule that has an active rule exception on the model, and an
+/// exported file carries those exceptions, so the file analysis must skip the same rules. An
+/// expired exception no longer skips its rule.
+#[test]
+fn file_analyze_skips_rules_with_an_active_rule_exception() {
+    let dir = tempfile::tempdir().unwrap();
+    let example = std::fs::read_to_string("examples/example-threat-model.yaml").unwrap();
+    let write = |name: &str, exceptions: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(
+            &path,
+            format!("{example}security:\n  rule_exceptions:\n{exceptions}"),
+        )
+        .unwrap();
+        path
+    };
+    let run = |path: &std::path::Path| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_threat-forge"))
+            .arg("analyze")
+            .arg("--model")
+            .arg(path)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    let active = write(
+        "active.yaml",
+        "    - id: ex-active\n      rule_id: api.missing-authentication\n      reason: gateway authenticates\n    - id: ex-expired\n      rule_id: cloud.unencrypted-data-store\n      reason: earlier window\n      expires_at: \"2020-01-01\"\n",
+    );
+    let (code, out) = run(&active);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        !out.contains("[api.missing-authentication]"),
+        "an active rule exception must skip its rule: {out}"
+    );
+    assert!(
+        out.contains("[cloud.unencrypted-data-store]"),
+        "an expired rule exception no longer skips its rule: {out}"
+    );
+    assert!(
+        out.contains("[stride.spoofing-unauthenticated-entry]"),
+        "{out}"
+    );
+
+    let all = write(
+        "all.yaml",
+        "    - id: ex-1\n      rule_id: api.missing-authentication\n      reason: r\n    - id: ex-2\n      rule_id: stride.spoofing-unauthenticated-entry\n      reason: r\n    - id: ex-3\n      rule_id: stride.repudiation-missing-audit\n      reason: r\n    - id: ex-4\n      rule_id: stride.dos-missing-rate-limit\n      reason: r\n    - id: ex-5\n      rule_id: cloud.unencrypted-data-store\n      reason: r\n      expires_at: \"2099-01-01T00:00:00+08:00\"\n",
+    );
+    let (code, out) = run(&all);
+    assert_eq!(
+        code,
+        Some(0),
+        "every hit is excepted, so analyze passes: {out}"
+    );
+    assert!(out.trim().is_empty(), "{out}");
 }
 
 /// `threat-forge gate` starts from the release policy the file carries. A flag that was not
