@@ -1262,6 +1262,10 @@ function useWorkCatalog(modelId: string) {
   const scenarios = useQuery({ queryKey: ["scenarios", modelId], queryFn: () => client.scenarios(modelId) });
   const risks = useQuery({ queryKey: ["risks", modelId], queryFn: () => client.risks(modelId) });
   const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
+  const requirements = useQuery({
+    queryKey: ["security-requirements", modelId],
+    queryFn: () => client.securityRequirements(modelId),
+  });
   const findings = useQuery({ queryKey: ["findings", modelId], queryFn: () => client.findings(modelId) });
   const remediations = useQuery({ queryKey: ["remediation", modelId], queryFn: () => client.remediation(modelId) });
   const evidence = useQuery({ queryKey: ["evidence", modelId], queryFn: () => client.evidence(modelId) });
@@ -1270,6 +1274,7 @@ function useWorkCatalog(modelId: string) {
     scenarios: scenarios.data ?? [],
     risks: risks.data ?? [],
     controls: controls.data ?? [],
+    requirements: requirements.data ?? [],
     findings: findings.data ?? [],
     remediations: remediations.data ?? [],
     evidence: evidence.data ?? [],
@@ -3844,6 +3849,10 @@ function Activity({
     queryKey: ["remediation", modelId],
     queryFn: () => client.remediation(modelId),
   });
+  const requirements = useQuery({
+    queryKey: ["security-requirements", modelId],
+    queryFn: () => client.securityRequirements(modelId),
+  });
   useEffect(() => {
     if (!selectedId) return;
     document.getElementById(`comment-${selectedId}`)?.scrollIntoView({ block: "nearest" });
@@ -3891,6 +3900,12 @@ function Activity({
         label: String(row.title ?? row.id),
       }));
     }
+    if (relatedType === "requirement") {
+      return (requirements.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String((row.code ? row.code + " " : "") + (row.title ?? row.id)),
+      }));
+    }
     return [];
   }, [
     relatedType,
@@ -3901,6 +3916,7 @@ function Activity({
     findings.data,
     candidates.data,
     remediations.data,
+    requirements.data,
   ]);
   const post = useMutation({
     mutationFn: () =>
@@ -3974,6 +3990,7 @@ function Activity({
               <option value="finding">Finding</option>
               <option value="candidate">Candidate</option>
               <option value="remediation">Remediation</option>
+            <option value="requirement">Requirement</option>
             </select>
           </label>
           {relatedType ? (
@@ -4992,6 +5009,10 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
     queryKey: ["remediation", modelId],
     queryFn: () => client.remediation(modelId),
   });
+  const requirements = useQuery({
+    queryKey: ["security-requirements", modelId],
+    queryFn: () => client.securityRequirements(modelId),
+  });
   useEffect(() => {
     if (!selectedId) return;
     document.getElementById(`reference-${selectedId}`)?.scrollIntoView({ block: "nearest" });
@@ -5039,6 +5060,12 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
         label: String(row.title ?? row.id),
       }));
     }
+    if (relatedType === "requirement") {
+      return (requirements.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String((row.code ? row.code + " " : "") + (row.title ?? row.id)),
+      }));
+    }
     return [];
   }, [
     relatedType,
@@ -5049,6 +5076,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
     findings.data,
     candidates.data,
     remediations.data,
+    requirements.data,
   ]);
   const create = useMutation({
     mutationFn: () =>
@@ -5100,6 +5128,7 @@ function ReferencesPanel({ modelId }: { modelId: string }) {
             <option value="finding">Finding</option>
             <option value="candidate">Candidate</option>
             <option value="remediation">Remediation</option>
+            <option value="requirement">Requirement</option>
           </select>
         </label>
         <label className="field field-md">
@@ -5187,6 +5216,8 @@ function EvidencePanel({ modelId }: { modelId: string }) {
   const toast = useUi((s) => s.toast);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const evidenceRelate = useUi((s) => s.evidenceRelate);
+  const setEvidenceRelate = useUi((s) => s.setEvidenceRelate);
   const [kind, setKind] = useState<"note" | "url" | "file">("note");
   const [title, setTitle] = useState("");
   const [note, setNote] = useState("");
@@ -5198,8 +5229,14 @@ function EvidencePanel({ modelId }: { modelId: string }) {
   const evidence = useQuery({ queryKey: ["evidence", modelId], queryFn: () => client.evidence(modelId) });
   useEffect(() => {
     if (!selectedId) return;
-    document.getElementById(`evidence-${selectedId}`)?.scrollIntoView({ block: "nearest" });
+    document.getElementById("evidence-" + selectedId)?.scrollIntoView({ block: "nearest" });
   }, [selectedId, evidence.data]);
+  useEffect(() => {
+    if (!evidenceRelate) return;
+    setRelatedType(evidenceRelate.type);
+    setRelatedId(evidenceRelate.id);
+    setEvidenceRelate(null);
+  }, [evidenceRelate, setEvidenceRelate]);
   const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
   const scenarios = useQuery({
     queryKey: ["scenarios", modelId],
@@ -5218,6 +5255,10 @@ function EvidencePanel({ modelId }: { modelId: string }) {
   const remediations = useQuery({
     queryKey: ["remediation", modelId],
     queryFn: () => client.remediation(modelId),
+  });
+  const requirements = useQuery({
+    queryKey: ["security-requirements", modelId],
+    queryFn: () => client.securityRequirements(modelId),
   });
   const create = useMutation({
     mutationFn: () => {
@@ -5320,6 +5361,12 @@ function EvidencePanel({ modelId }: { modelId: string }) {
         label: String(row.title ?? row.id),
       }));
     }
+    if (relatedType === "requirement") {
+      return (requirements.data ?? []).map((row) => ({
+        id: String(row.id),
+        label: String((row.code ? row.code + " " : "") + (row.title ?? row.id)),
+      }));
+    }
     return [];
   }, [
     relatedType,
@@ -5330,6 +5377,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
     findings.data,
     candidates.data,
     remediations.data,
+    requirements.data,
   ]);
   const visible = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -5347,7 +5395,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
         Evidence
       </h2>
       <p className="kicker">
-        Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, or remediation. Do not invent evidence.
+        Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, remediation, or requirements. Do not invent evidence.
       </p>
       <div className="row toolbar toolbar-end">
         <label className="field field-sm">
@@ -5424,6 +5472,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
             <option value="finding">Finding</option>
             <option value="candidate">Candidate</option>
             <option value="remediation">Remediation</option>
+            <option value="requirement">Requirement</option>
           </select>
         </label>
         {relatedType ? (
@@ -5572,9 +5621,15 @@ function EvidencePanel({ modelId }: { modelId: string }) {
 function SecurityRequirements({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const selectedId = useUi((s) => s.selectedId);
+  const setSelectedId = useUi((s) => s.setSelectedId);
+  const setTab = useUi((s) => s.setTab);
+  const setEvidenceRelate = useUi((s) => s.setEvidenceRelate);
   const [title, setTitle] = useState("");
   const [statement, setStatement] = useState("");
   const [priority, setPriority] = useState("medium");
+  const [threatId, setThreatId] = useState("");
+  const [controlId, setControlId] = useState("");
   const requirements = useQuery({
     queryKey: ["security-requirements", modelId],
     queryFn: () => client.securityRequirements(modelId),
@@ -5583,16 +5638,32 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
     queryKey: ["requirements-coverage", modelId],
     queryFn: () => client.requirementCoverage(modelId),
   });
+  const threats = useQuery({ queryKey: ["threats", modelId], queryFn: () => client.threats(modelId) });
+  const controls = useQuery({ queryKey: ["controls", modelId], queryFn: () => client.controls(modelId) });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["security-requirements", modelId] });
     void qc.invalidateQueries({ queryKey: ["requirements-coverage", modelId] });
+    void qc.invalidateQueries({ queryKey: ["risks", modelId] });
+    void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
   };
+  useEffect(() => {
+    if (!selectedId) return;
+    document.getElementById("requirement-" + selectedId)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId, requirements.data]);
   const create = useMutation({
     mutationFn: () =>
-      client.createSecurityRequirement(modelId, { title, statement, priority }),
+      client.createSecurityRequirement(modelId, {
+        title,
+        statement,
+        priority,
+        threat_id: threatId || undefined,
+        control_implementation_id: controlId || undefined,
+      }),
     onSuccess: () => {
       setTitle("");
       setStatement("");
+      setThreatId("");
+      setControlId("");
       refresh();
       toast("Requirement added");
     },
@@ -5621,20 +5692,40 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   const coverageByCode = new Map(
     (coverage.data?.requirements ?? []).map((row) => [row.code, row]),
   );
+  const threatById = new Map((threats.data ?? []).map((row) => [String(row.id), row]));
+  const controlById = new Map((controls.data ?? []).map((row) => [String(row.id), row]));
   const rows = requirements.data ?? [];
+  const statusChoices = (current: string) => {
+    const base = ["draft", "approved", "implemented", "waived"];
+    return current === "verified" ? ["verified", ...base] : base;
+  };
+  const openEvidence = (id: string) => {
+    setEvidenceRelate({ type: "requirement", id });
+    setSelectedId(id);
+    setTab("evidence");
+  };
+  const jumpThreat = (id: string) => {
+    setSelectedId(id);
+    setTab("threats");
+  };
+  const jumpControl = (id: string) => {
+    setSelectedId(id);
+    setTab("controls");
+  };
   return (
     <div className="page">
       <h2 className="panel-title">Security requirements</h2>
       <p className="panel-title-sub">
         Threat → requirement → control → verification. Accepting a candidate drafts one; the
-        statement is what a developer builds to and a reviewer tests.
+        statement is what a developer builds to and a reviewer tests. A pass needs evidence linked
+        to the requirement.
       </p>
       {coverage.data && (
         <p className="kicker">
           {coverage.data.summary.requirements} requirements, {coverage.data.summary.verified} verified,{" "}
           {coverage.data.summary.unsatisfied} without a verified control
           {coverage.data.summary.without_threat > 0
-            ? `, ${coverage.data.summary.without_threat} answering no threat`
+            ? ", " + coverage.data.summary.without_threat + " answering no threat"
             : ""}
         </p>
       )}
@@ -5673,6 +5764,28 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
             ))}
           </select>
         </label>
+        <label className="field-tight field-uniform" data-width="md">
+          <span>Threat</span>
+          <select value={threatId} onChange={(e) => setThreatId(e.target.value)} aria-label="Linked threat">
+            <option value="">None</option>
+            {(threats.data ?? []).map((row) => (
+              <option key={String(row.id)} value={String(row.id)}>
+                {String(row.title ?? row.id)}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field-tight field-uniform" data-width="md">
+          <span>Control</span>
+          <select value={controlId} onChange={(e) => setControlId(e.target.value)} aria-label="Linked control">
+            <option value="">None</option>
+            {(controls.data ?? []).map((row) => (
+              <option key={String(row.id)} value={String(row.id)}>
+                {String(row.control_id ?? row.title ?? row.id)}
+              </option>
+            ))}
+          </select>
+        </label>
         <button className="btn btn-primary" type="submit" disabled={create.isPending}>
           Add requirement
         </button>
@@ -5688,6 +5801,8 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
               <tr>
                 <th scope="col">Code</th>
                 <th scope="col">Statement</th>
+                <th scope="col">Threat</th>
+                <th scope="col">Control</th>
                 <th scope="col">Status</th>
                 <th scope="col">Chain</th>
                 <th scope="col">Verification</th>
@@ -5697,20 +5812,51 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
             <tbody>
               {rows.map((row) => {
                 const chain = coverageByCode.get(row.code);
+                const threat = row.threat_id ? threatById.get(String(row.threat_id)) : undefined;
+                const control = row.control_implementation_id
+                  ? controlById.get(String(row.control_implementation_id))
+                  : undefined;
+                const evidenceCount = chain?.evidence_count ?? 0;
                 return (
-                  <tr key={row.id}>
+                  <tr
+                    key={row.id}
+                    id={"requirement-" + row.id}
+                    data-selected={selectedId === row.id ? "true" : undefined}
+                  >
                     <td>{row.code}</td>
                     <td>
                       <strong>{row.title}</strong>
                       <p className="kicker">{row.statement}</p>
                     </td>
                     <td>
+                      {threat ? (
+                        <button className="btn btn-link" type="button" onClick={() => jumpThreat(String(threat.id))}>
+                          {String(threat.title ?? threat.id)}
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
+                      {control ? (
+                        <button
+                          className="btn btn-link"
+                          type="button"
+                          onClick={() => jumpControl(String(control.id))}
+                        >
+                          {String(control.control_id ?? control.id)}
+                        </button>
+                      ) : (
+                        "—"
+                      )}
+                    </td>
+                    <td>
                       <select
-                        aria-label={`Status of ${row.code}`}
+                        aria-label={"Status of " + row.code}
                         value={row.status}
                         onChange={(e) => patch.mutate({ id: row.id, body: { status: e.target.value } })}
                       >
-                        {["draft", "approved", "implemented", "verified", "waived"].map((value) => (
+                        {statusChoices(row.status).map((value) => (
                           <option key={value} value={value}>
                             {prettyStatus(value)}
                           </option>
@@ -5719,24 +5865,44 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
                     </td>
                     <td>
                       {chain?.has_control ? (
-                        <span className={`chip ${chain.verified_controls > 0 ? "chip-ok" : "chip-warning"}`}>
+                        <span className={"chip " + (chain.verified_controls > 0 ? "chip-ok" : "chip-warning")}>
                           {chain.verified_controls > 0 ? "control verified" : "control pending"}
                         </span>
                       ) : (
                         <span className="chip chip-high">no control</span>
                       )}
+                      <p className="kicker">
+                        {evidenceCount > 0 ? evidenceCount + " evidence" : "no evidence"}
+                      </p>
                     </td>
                     <td>
                       {row.verification_method ? prettyStatus(row.verification_method) : "—"}
                       {row.verified_at && <p className="kicker">{formatDateTime(row.verified_at)}</p>}
                     </td>
                     <td className="table-actions">
+                      <button className="btn" type="button" onClick={() => openEvidence(row.id)}>
+                        Evidence
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={verify.isPending || evidenceCount < 1}
+                        onClick={() => verify.mutate({ id: row.id, result: "pass" })}
+                      >
+                        Pass
+                      </button>
                       <button
                         className="btn"
                         disabled={verify.isPending}
-                        onClick={() => verify.mutate({ id: row.id, result: "pass" })}
+                        onClick={() => verify.mutate({ id: row.id, result: "partial" })}
                       >
-                        Mark verified
+                        Partial
+                      </button>
+                      <button
+                        className="btn"
+                        disabled={verify.isPending}
+                        onClick={() => verify.mutate({ id: row.id, result: "fail" })}
+                      >
+                        Fail
                       </button>
                       <button
                         className="btn btn-danger"
@@ -5756,6 +5922,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
     </div>
   );
 }
+
 
 function AssetsData({ modelId }: { modelId: string }) {
   const qc = useQueryClient();

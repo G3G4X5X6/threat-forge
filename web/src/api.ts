@@ -163,6 +163,8 @@ export type RequirementCoverage = {
     code: string;
     title: string;
     status: string;
+    threat_id: string | null;
+    control_implementation_id: string | null;
     has_control: boolean;
     control_status: string | null;
     verified_controls: number;

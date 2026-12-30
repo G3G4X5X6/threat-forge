@@ -323,6 +323,7 @@ fn requirement_patch(
     body: PatchSecurityRequirement,
     current: &SecurityRequirement,
 ) -> AppResult<RequirementFields> {
+    let status_provided = body.status.is_some();
     let status = body
         .status
         .map(|value| value.trim().to_ascii_lowercase())
@@ -330,6 +331,13 @@ fn requirement_patch(
     if !crate::domain::REQUIREMENT_STATUSES.contains(&status.as_str()) {
         return Err(AppError::Validation(
             "requirement status must be draft, approved, implemented, verified, or waived".into(),
+        ));
+    }
+    // `verified` claims the requirement was checked with evidence. Recording it as a status
+    // would step around that gate, so it has to go through the verification endpoint.
+    if status_provided && status == "verified" {
+        return Err(AppError::Validation(
+            "record a verification result instead of setting status=verified".into(),
         ));
     }
     let priority = body
@@ -7006,7 +7014,7 @@ pub async fn treat_risk(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            advance_mitigated_risks_for_threats(
+            reevaluate_mitigate_risks_for_threats(
                 pool,
                 ctx,
                 &current.model_id,
@@ -7111,6 +7119,24 @@ pub async fn patch_risk_status(
     if status == "mitigated" || status == "verified" {
         resolve_findings_for_mitigated_risk(pool, ctx, id).await?;
     }
+    // Manually parking a risk as treatment_planned should still close when mitigate/lifecycle
+    // controls are already settled (avoid/transfer stay planned).
+    if status == "treatment_planned" {
+        if let Some(threat_id) = current
+            .threat_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            reevaluate_mitigate_risks_for_threats(
+                pool,
+                ctx,
+                &current.model_id,
+                &[threat_id.to_string()],
+            )
+            .await?;
+        }
+    }
     risk_view(pool, ctx, id).await
 }
 
@@ -7192,7 +7218,18 @@ pub async fn create_control(
     {
         link_control_threat_row(pool, &id, threat_id).await?;
     }
-    get_control(pool, ctx, &id).await
+    let created = get_control(pool, ctx, &id).await?;
+    // A new unsettled control after mitigation must reopen the mitigate loop.
+    if created
+        .threat_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        reevaluate_mitigate_risks_after_control_change(pool, ctx, &created).await?;
+    }
+    Ok(created)
 }
 
 async fn get_control(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<ControlImplementation> {
@@ -7306,12 +7343,9 @@ pub async fn verify_control(
         json!({"result": result, "method": method, "notes": body.notes}),
     )
     .await?;
-    // A passed verification is the evidence-backed end of Risk → Treatment → Control →
-    // Verification for mitigate treatments. Advance those risks so the release gate and
-    // Findings queues are not left staring at treatment_planned work with nothing left to do.
-    if result == "pass" {
-        advance_mitigated_risks_after_control_verified(pool, ctx, &control).await?;
-    }
+    // Any verification result can settle or unsettle the mitigate loop: a pass may close
+    // treatment_planned risks, and a fail/partial after a prior pass must reopen mitigated ones.
+    reevaluate_mitigate_risks_after_control_change(pool, ctx, &control).await?;
     get_control(pool, ctx, id).await
 }
 
@@ -7351,21 +7385,29 @@ async fn control_threat_ids(
     Ok(threat_ids)
 }
 
-async fn advance_mitigated_risks_after_control_verified(
+async fn reevaluate_mitigate_risks_after_control_change(
     pool: &DbPool,
     ctx: &TenantCtx,
     control: &ControlImplementation,
 ) -> AppResult<()> {
     let threat_ids = control_threat_ids(pool, control).await?;
-    advance_mitigated_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await
+    reevaluate_mitigate_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await
 }
 
-/// Close `treatment_planned` risks whose latest treatment is `mitigate` once every control
-/// behind the parent threat is settled. A control is settled when it is `verified` or
-/// `not_applicable`, the same pair the release gate and the controls inbox treat as no longer
-/// open work. Failed, implemented and not-implemented controls keep the risk open, and a
-/// mitigation with no control behind it is never closed here.
-async fn advance_mitigated_risks_for_threats(
+/// Re-evaluate mitigate/lifecycle risks for the given threats after control settlement changes.
+///
+/// Close rules:
+/// - `mitigate`: close `treatment_planned` when every linked control is settled
+///   (`verified` or `not_applicable`) and at least one control exists.
+/// - `lifecycle`: same, but only when controls exist (a human close with no controls stays put
+///   if later reopened logic would otherwise fight it).
+/// - `avoid` / `transfer` stay `treatment_planned` until a person closes them.
+///
+/// Reopen rules (for `mitigated` / `verified` risks):
+/// - `mitigate`: reopen to `treatment_planned` when controls are missing or not all settled.
+/// - `lifecycle`: reopen only when controls exist and are not all settled (no-control human
+///   closes stay closed).
+async fn reevaluate_mitigate_risks_for_threats(
     pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
@@ -7376,7 +7418,8 @@ async fn advance_mitigated_risks_for_threats(
         let risks: Vec<(String, String)> = sqlx::query_as(
             crate::db::translate(
                 "SELECT id, status FROM risks
-             WHERE organization_id=? AND model_id=? AND threat_id=? AND status='treatment_planned'",
+             WHERE organization_id=? AND model_id=? AND threat_id=?
+               AND status IN ('treatment_planned', 'mitigated', 'verified')",
             )
             .as_ref(),
         )
@@ -7385,22 +7428,75 @@ async fn advance_mitigated_risks_for_threats(
         .bind(threat_id)
         .fetch_all(pool)
         .await?;
-        for (risk_id, _status) in risks {
-            let strategy: Option<String> = crate::sql_scalar!(
-                "SELECT strategy FROM risk_treatments
-                 WHERE risk_id=? AND organization_id=?
-                 ORDER BY created_at DESC, id DESC LIMIT 1",
-            )
-            .bind(&risk_id)
-            .bind(&ctx.organization_id)
-            .fetch_optional(pool)
-            .await?;
-            if strategy.as_deref() != Some("mitigate") {
-                continue;
+        for (risk_id, status) in risks {
+            let strategy = latest_risk_strategy(pool, ctx, &risk_id)
+                .await?
+                .unwrap_or_else(|| "lifecycle".into());
+            let (total, settled) =
+                control_settlement_counts(pool, ctx, model_id, threat_id).await?;
+            let all_settled = total > 0 && settled >= total;
+            match status.as_str() {
+                "treatment_planned" => {
+                    let can_close = match strategy.as_str() {
+                        "mitigate" => all_settled,
+                        "lifecycle" => all_settled,
+                        _ => false,
+                    };
+                    if can_close {
+                        close_risk_as_mitigated(pool, ctx, &risk_id, &strategy, "controls_settled")
+                            .await?;
+                    }
+                }
+                "mitigated" | "verified" => {
+                    let should_reopen = match strategy.as_str() {
+                        "mitigate" => total == 0 || settled < total,
+                        "lifecycle" => total > 0 && settled < total,
+                        _ => false,
+                    };
+                    if should_reopen {
+                        reopen_risk_as_treatment_planned(
+                            pool,
+                            ctx,
+                            &risk_id,
+                            &strategy,
+                            "controls_unsettled",
+                        )
+                        .await?;
+                    }
+                }
+                _ => {}
             }
-            let counts: (i64, i64) = sqlx::query_as(
-                crate::db::translate(
-                    "SELECT
+        }
+    }
+    Ok(())
+}
+
+async fn latest_risk_strategy(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    risk_id: &str,
+) -> AppResult<Option<String>> {
+    let strategy: Option<String> = crate::sql_scalar!(
+        "SELECT strategy FROM risk_treatments
+         WHERE risk_id=? AND organization_id=?
+         ORDER BY created_at DESC, id DESC LIMIT 1",
+    )
+    .bind(risk_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(strategy.filter(|s| !s.trim().is_empty()))
+}
+
+async fn control_settlement_counts(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    threat_id: &str,
+) -> AppResult<(i64, i64)> {
+    let counts: (i64, i64) = sqlx::query_as(
+        crate::db::translate(
+            "SELECT
                     (SELECT COUNT(*) FROM control_implementations ci
                       WHERE ci.organization_id = ? AND ci.model_id = ?
                         AND (ci.threat_id = ?
@@ -7414,43 +7510,43 @@ async fn advance_mitigated_risks_for_threats(
                              OR EXISTS (SELECT 1 FROM threat_controls tc
                                          WHERE tc.threat_id = ?
                                            AND tc.control_implementation_id = ci.id)))",
-                )
-                .as_ref(),
-            )
-            .bind(&ctx.organization_id)
-            .bind(model_id)
-            .bind(threat_id)
-            .bind(threat_id)
-            .bind(&ctx.organization_id)
-            .bind(model_id)
-            .bind(threat_id)
-            .bind(threat_id)
-            .fetch_one(pool)
-            .await?;
-            let (mitigating, settled) = counts;
-            if mitigating == 0 || settled < mitigating {
-                continue;
-            }
-            close_risk_as_mitigated(pool, ctx, &risk_id, "control_verified").await?;
-        }
-    }
-    Ok(())
+        )
+        .as_ref(),
+    )
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(threat_id)
+    .bind(threat_id)
+    .bind(&ctx.organization_id)
+    .bind(model_id)
+    .bind(threat_id)
+    .bind(threat_id)
+    .fetch_one(pool)
+    .await?;
+    Ok(counts)
 }
 
 async fn close_risk_as_mitigated(
     pool: &DbPool,
     ctx: &TenantCtx,
     risk_id: &str,
+    strategy: &str,
     reason: &str,
 ) -> AppResult<()> {
     let ts = now();
+    let strategy = if strategy.trim().is_empty() {
+        "mitigate"
+    } else {
+        strategy
+    };
     crate::sql!(
         "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
-         VALUES (?, ?, ?, 'mitigate', 'mitigated', ?, ?, ?, NULL)",
+         VALUES (?, ?, ?, ?, 'mitigated', ?, ?, ?, NULL)",
     )
     .bind(new_id())
     .bind(&ctx.organization_id)
     .bind(risk_id)
+    .bind(strategy)
     .bind(format!("Auto-closed after settled mitigating controls ({reason})"))
     .bind(&ctx.user_id)
     .bind(&ts)
@@ -7527,6 +7623,108 @@ async fn resolve_findings_for_mitigated_risk(
             "status",
             None,
             json!({"status": "resolved", "reason": "linked_risk_mitigated"}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn reopen_risk_as_treatment_planned(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    risk_id: &str,
+    strategy: &str,
+    reason: &str,
+) -> AppResult<()> {
+    let ts = now();
+    let strategy = if strategy.trim().is_empty() {
+        "mitigate"
+    } else {
+        strategy
+    };
+    crate::sql!(
+        "INSERT INTO risk_treatments (id, organization_id, risk_id, strategy, status, notes, created_by, created_at, accept_expires_at)
+         VALUES (?, ?, ?, ?, 'treatment_planned', ?, ?, ?, NULL)",
+    )
+    .bind(new_id())
+    .bind(&ctx.organization_id)
+    .bind(risk_id)
+    .bind(strategy)
+    .bind(format!("Reopened after linked controls became unsettled ({reason})"))
+    .bind(&ctx.user_id)
+    .bind(&ts)
+    .execute(pool)
+    .await?;
+    crate::sql!(
+        "UPDATE risks SET status='treatment_planned', updated_at=? WHERE id=? AND organization_id=?"
+    )
+    .bind(&ts)
+    .bind(risk_id)
+    .bind(&ctx.organization_id)
+    .execute(pool)
+    .await?;
+    audit(
+        pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "risk",
+        Some(risk_id),
+        "status",
+        None,
+        json!({"status": "treatment_planned", "reason": reason, "strategy": strategy}),
+    )
+    .await?;
+    reopen_findings_for_reopened_risk(pool, ctx, risk_id).await?;
+    Ok(())
+}
+
+/// When a mitigated risk reopens, its accepted-candidate findings that were auto-resolved come
+/// back to open work. Explicitly closed findings stay closed.
+async fn reopen_findings_for_reopened_risk(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    risk_id: &str,
+) -> AppResult<()> {
+    let ts = now();
+    let findings: Vec<(String,)> = sqlx::query_as(
+        crate::db::translate(
+            "SELECT id FROM findings
+         WHERE organization_id=? AND risk_id=? AND source='accepted_candidate'
+           AND status='resolved'",
+        )
+        .as_ref(),
+    )
+    .bind(&ctx.organization_id)
+    .bind(risk_id)
+    .fetch_all(pool)
+    .await?;
+    for (finding_id,) in findings {
+        crate::sql!(
+            "UPDATE findings SET status='open', updated_at=? WHERE id=? AND organization_id=?",
+        )
+        .bind(&ts)
+        .bind(&finding_id)
+        .bind(&ctx.organization_id)
+        .execute(pool)
+        .await?;
+        crate::sql!(
+            "UPDATE remediation_tasks SET status='open', updated_at=?
+             WHERE organization_id=? AND finding_id=? AND status='done'",
+        )
+        .bind(&ts)
+        .bind(&ctx.organization_id)
+        .bind(&finding_id)
+        .execute(pool)
+        .await?;
+        audit(
+            pool,
+            Some(&ctx.organization_id),
+            Some(&ctx.user_id),
+            "finding",
+            Some(&finding_id),
+            "status",
+            None,
+            json!({"status": "open", "reason": "linked_risk_reopened"}),
         )
         .await?;
     }
@@ -7641,11 +7839,10 @@ pub async fn patch_control(
         json!({"status": status, "owner": owner}),
     )
     .await?;
-    // Marking a control not applicable settles it the way the release gate does, so a mitigate
-    // risk whose other controls are already settled can close now.
-    if status == "not_applicable" {
+    // Status changes settle or unsettle the mitigate loop (N/A closes; failed/implemented reopens).
+    if body.status.is_some() {
         let control = get_control(pool, ctx, id).await?;
-        advance_mitigated_risks_after_control_verified(pool, ctx, &control).await?;
+        reevaluate_mitigate_risks_after_control_change(pool, ctx, &control).await?;
     }
     get_control(pool, ctx, id).await
 }
@@ -7727,7 +7924,7 @@ pub async fn link_control_threat(
     // A control verified before it was attached to the threat settles that threat's mitigate
     // risks only once the link exists.
     let linked = get_control(pool, ctx, id).await?;
-    advance_mitigated_risks_after_control_verified(pool, ctx, &linked).await?;
+    reevaluate_mitigate_risks_after_control_change(pool, ctx, &linked).await?;
     list_control_threats(pool, ctx, id).await
 }
 
@@ -8035,7 +8232,7 @@ pub async fn delete_control(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResu
     .await?;
     // Removing the last unsettled control can leave every remaining control behind a mitigate
     // risk settled; re-check those threats so the risk does not stay treatment_planned.
-    advance_mitigated_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await?;
+    reevaluate_mitigate_risks_for_threats(pool, ctx, &control.model_id, &threat_ids).await?;
     Ok(())
 }
 
