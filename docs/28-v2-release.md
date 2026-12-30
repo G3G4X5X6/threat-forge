@@ -1,3 +1,7 @@
+> **2.0.10** keeps acceptance review dates through model export, import, and snapshot restore: exported treatment records carry `accept_expires_at`, and import writes it back, so a copy or a restored snapshot of an expired acceptance stays in the Findings Center Risks queue and keeps blocking the release gate. The release gate posture and the executive report now count expired accepted high/critical risks as open, and an expired acceptance of any level no longer leaves the posture reading "Acceptable pending remaining treatments" while the gate blocks release.
+
+> **2.0.9** reads an acceptance review date from the latest treatment recorded for the risk. Accepting an expired risk again without a review date now clears the earlier expiry, so the risk leaves the Findings Center Risks queue, stops counting in dashboard `open_risks`, and no longer blocks the release gate, matching the treatment history that shows the renewal with no end date.
+
 > **2.0.8** aligns organization work counts with the Risks inbox and release gate: an accepted risk whose review date has passed counts in dashboard `open_risks`, so the Projects work hint cannot hide an expired acceptance.
 
 > **2.0.7** closes the accept/reject/false-positive decision loop the same way mitigate already did: when a risk reaches a closed status, its accepted-candidate twin finding and unfinished remediation (`open` or `in_progress`) resolve so the Findings Center and release gate are not left stranded on tracking rows. Moving a closed risk back to open work reopens those twins.

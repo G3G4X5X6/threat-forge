@@ -404,6 +404,10 @@ pub struct ExportedTreatment {
     pub status: String,
     #[serde(default)]
     pub notes: Option<String>,
+    /// Review date of an acceptance. Absent means the acceptance never expires; older files
+    /// omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_expires_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1110,6 +1114,23 @@ fn exception_entry(row: &ExportedRuleException) -> ComparedRecord {
     }
 }
 
+impl CanonicalModel {
+    /// The acceptance review date in force for a risk in this file: the one on the latest
+    /// treatment recorded for it. Exported treatments are in recording order, so the last row
+    /// for the risk is the latest decision, and a later treatment without a date clears an
+    /// earlier expiry. `None` means the acceptance never expires.
+    pub fn latest_accept_expires_at(&self, risk_id: &str) -> Option<String> {
+        treatment_rows(self)
+            .iter()
+            .rev()
+            .find(|row| row.risk_id == risk_id)
+            .and_then(|row| row.accept_expires_at.as_deref())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+    }
+}
+
 fn treatment_rows(model: &CanonicalModel) -> &[ExportedTreatment] {
     model
         .security
@@ -1218,6 +1239,7 @@ fn treatment_entry(row: &ExportedTreatment) -> ComparedRecord {
             text_field("status", Some(&row.status)),
             text_field("notes", row.notes.as_deref()),
             text_field("risk_id", Some(&row.risk_id)),
+            text_field("accept_expires_at", row.accept_expires_at.as_deref()),
         ],
     }
 }
