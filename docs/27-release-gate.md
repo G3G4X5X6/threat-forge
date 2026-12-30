@@ -24,7 +24,7 @@ A policy naming a severity the platform does not have is rejected rather than si
 - `unverified_control` — only when `require_controls_verified` is set.
 - `expired_acceptance` — the risk is `accepted` and its review date is before today.
 
-`posture` is the same sentence the executive report printed, and `open_high_risks`/`open_high_findings` are the counts behind it, so a report renders the gate's answer instead of re-counting.
+`posture` is the same sentence the executive report printed, and `open_high_risks`/`open_high_findings` are the counts behind it, so a report renders the gate's answer instead of re-counting. Those counts are open risks and findings at `high` or above; when the policy is stricter and the gate blocks on a lower risk or finding, a score floor, or an unverified control while the counts leave the posture acceptable, the posture names that blocking work instead (`Elevated — risks that block release remain open`, `Elevated — controls remain unverified`, and combinations), so it never reads acceptable while release is blocked.
 
 ## Surfaces
 - `GET /threat-models/{id}/release-gate` (`model.read`) answers with the decision, judged by the model's stored policy. Optional query parameters override individual fields for that one question (`fail_on_level`, `fail_on_risk_score`, `fail_on_finding_severity`, `require_controls_verified`, `fail_on_expired_acceptance`); an override starts from the stored policy, so naming one field cannot silently reset the others.
