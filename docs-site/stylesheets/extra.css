@@ -1,0 +1,29 @@
+.tf-notice {
+  margin: 0;
+  text-align: center;
+}
+
+.md-banner .tf-notice {
+  color: inherit;
+}
+
+.tf-home-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: center;
+  margin: 0.4rem 0 1rem;
+}
+
+.tf-version {
+  display: inline-block;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 999px;
+  padding: 0.15rem 0.7rem;
+  font-weight: 600;
+}
+
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid > .card {
+  border-radius: 0.4rem;
+}
