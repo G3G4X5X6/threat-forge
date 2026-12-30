@@ -4704,6 +4704,90 @@ async fn risk_acceptance_needs_a_reason_and_the_override_authority() {
 }
 
 #[tokio::test]
+async fn expired_acceptance_returns_to_the_risks_inbox_and_blocks_release() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired acceptance").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Accepted with a past review date", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+
+    // A still-current acceptance stays out of the inbox: accepted is closed work until the review
+    // date passes.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Still inside the review window",
+                "accept_expires_at": "2099-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["id"] != risk_id),
+        "unexpired acceptance must not appear in the inbox: {inbox}"
+    );
+
+    // Once the review date is in the past, the gate and the inbox both treat it as open work.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Review window has passed",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == risk_id && row["status"] == "accepted"),
+        "expired acceptance must return to the inbox: {inbox}"
+    );
+    let (status, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    assert!(
+        gate["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["code"] == "expired_acceptance" && b["subject_id"] == risk_id),
+        "expired acceptance must block release: {gate}"
+    );
+}
+
+#[tokio::test]
 async fn revision_compare_reports_architecture_rename_and_add() {
     let mut app = TestApp::spawn().await;
     app.setup().await;

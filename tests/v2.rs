@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.4");
+    assert_eq!(body["version"], "2.0.5");
 }
 
 #[tokio::test]
@@ -1018,7 +1018,7 @@ async fn new_project(app: &axum::Router, token: &str) -> String {
         token,
         "POST",
         "/api/v1/projects",
-        Some(json!({"name": "Regression", "description": "2.0.4"})),
+        Some(json!({"name": "Regression", "description": "2.0.5"})),
     )
     .await;
     project["id"].as_str().unwrap().to_string()

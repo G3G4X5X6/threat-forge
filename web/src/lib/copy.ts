@@ -464,6 +464,17 @@ export function riskStatusValid(value: string): boolean {
   return (RISK_STATUSES as readonly string[]).includes(value.trim());
 }
 
+/** Accepting a risk needs a human reason on both the treat and status paths. */
+export function riskAcceptNeedsReason(strategyOrStatus: string): boolean {
+  const key = strategyOrStatus.trim();
+  return key === "accept" || key === "accepted";
+}
+
+export function riskAcceptReasonValid(strategyOrStatus: string, notes: string): boolean {
+  if (!riskAcceptNeedsReason(strategyOrStatus)) return true;
+  return notes.trim().length > 0;
+}
+
 export function prettyStatus(value: string) {
   return value.replaceAll("_", " ");
 }

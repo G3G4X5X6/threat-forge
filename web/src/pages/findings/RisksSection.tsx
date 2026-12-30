@@ -41,7 +41,7 @@ export default function RisksSection() {
               {(risks.data ?? []).length === 0 ? (
                 <tr>
                   <td colSpan={8} className="empty-row">
-                    No open risks waiting for treatment.
+                    No open risks waiting for treatment, and no expired acceptances.
                   </td>
                 </tr>
               ) : (

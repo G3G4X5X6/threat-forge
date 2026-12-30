@@ -386,6 +386,10 @@ pub async fn list_risks_inbox(
     pool: &DbPool,
     ctx: &TenantCtx,
 ) -> AppResult<Vec<crate::domain::RiskInboxItem>> {
+    // Open work plus accepted risks whose latest recorded acceptance review date has passed.
+    // The release gate already treats those as blockers; the inbox must list them too so the
+    // Findings Center Risks queue matches the gate to-do list.
+    let today = crate::ids::now()[..10].to_string();
     let mut sql = String::from(
         "SELECT r.id, r.organization_id, r.model_id, r.threat_id, r.scenario_id, r.title, r.status,
                 r.scoring_method, r.final_score, r.updated_at,
@@ -394,7 +398,19 @@ pub async fn list_risks_inbox(
          JOIN threat_models tm ON tm.id = r.model_id AND tm.organization_id = r.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
          WHERE r.organization_id = ?
-           AND r.status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')",
+           AND (
+             r.status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')
+             OR (
+               r.status = 'accepted'
+               AND (
+                 SELECT t.accept_expires_at FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                    AND t.accept_expires_at IS NOT NULL
+                    AND t.accept_expires_at != ''
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1
+               ) < ?
+             )
+           )",
     );
     let scoped = !ctx.has(Permission::ModelRead);
     if scoped {
@@ -403,8 +419,9 @@ pub async fn list_risks_inbox(
     }
     sql.push_str(" ORDER BY r.updated_at DESC");
     let sql = crate::db::translate(&sql).into_owned();
-    let mut query =
-        sqlx::query_as::<_, crate::domain::RiskInboxItem>(&sql).bind(&ctx.organization_id);
+    let mut query = sqlx::query_as::<_, crate::domain::RiskInboxItem>(&sql)
+        .bind(&ctx.organization_id)
+        .bind(&today);
     if scoped {
         query = query
             .bind(&ctx.organization_id)

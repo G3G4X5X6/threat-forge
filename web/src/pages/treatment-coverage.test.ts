@@ -31,3 +31,20 @@ describe("risk treatment coverage", () => {
     expect(invalidations.length).toBeGreaterThan(2);
   });
 });
+
+describe("risk acceptance expiry", () => {
+  it("sends accept_expires_at on treat and status paths", () => {
+    expect(api).toContain("accept_expires_at?: string");
+    expect(api).toMatch(/treatRisk:[\s\S]*accept_expires_at/);
+    expect(api).toMatch(/patchRiskStatus:[\s\S]*accept_expires_at/);
+  });
+
+  it("lets an engineer set an acceptance review date when accepting", () => {
+    expect(workspace).toContain('aria-label="Acceptance expires"');
+    expect(workspace).toContain('aria-label="Status acceptance expires"');
+    expect(workspace).toContain("YYYY-MM-DD or blank (never expires)");
+    expect(workspace).toContain("riskAcceptReasonValid");
+    expect(workspace).toContain("Accepting a risk requires a reason");
+    expect(workspace).toContain("row.accept_expires_at");
+  });
+});

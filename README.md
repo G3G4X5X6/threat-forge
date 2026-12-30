@@ -8,7 +8,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.4**.
+Current version: **2.0.5**.
 
 ## What you can do
 
@@ -22,6 +22,7 @@ Current version: **2.0.4**.
 - **Reports.** Technical and executive Markdown reports. Technical reports include the reasoned attack paths.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
+- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so) and returns to the Findings Center Risks queue.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.
 - **Custom roles.** Administration → Access loads the permissions catalog when creating a custom role.
 

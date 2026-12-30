@@ -59,7 +59,7 @@ describe("Findings Center queues", () => {
     expect(candidatesSection).toContain("row.assignee");
     expect(candidatesSection).toContain("Open");
     expect(controlsSection).toContain("No controls waiting for verification.");
-    expect(risksSection).toContain("No open risks waiting for treatment.");
+    expect(risksSection).toContain("No open risks waiting for treatment, and no expired acceptances.");
     expect(findingsSection).toContain("Finding status filter");
     expect(findingsSection).toContain("No findings match this filter.");
     expect(remediationSection).toContain("No open remediation tasks.");
