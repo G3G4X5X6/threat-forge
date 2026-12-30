@@ -228,8 +228,11 @@ fn requirement_lines(requirements: &[SecurityRequirement]) -> Vec<String> {
 /// resolved against the built-in DREAD ladder, which is what an offline file can be scored
 /// against: a file carries no risk model, so a caller with an active model passes its own
 /// decision instead.
-fn gate_risks(model: &CanonicalModel, risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
-    let def = crate::engines::risk::RiskModelDef::default();
+fn gate_risks(
+    model: &CanonicalModel,
+    risks: &[Risk],
+    def: &crate::engines::risk::RiskModelDef,
+) -> Vec<crate::engines::gate::GateRisk> {
     risks
         .iter()
         .map(|risk| crate::engines::gate::GateRisk {
@@ -237,7 +240,7 @@ fn gate_risks(model: &CanonicalModel, risks: &[Risk]) -> Vec<crate::engines::gat
             title: risk.title.clone(),
             status: risk.status.clone(),
             final_score: risk.final_score,
-            level: crate::engines::risk::risk_level(&def, risk.final_score),
+            level: crate::engines::risk::risk_level(def, risk.final_score),
             // A file carries its treatments, so an expired acceptance is visible offline too.
             accept_expires_at: model.latest_accept_expires_at(&risk.id),
         })
@@ -286,14 +289,19 @@ pub fn render_executive(
     // The caller's gate decision, so the report's posture sentence and the release gate cannot
     // disagree. `None` falls back to the default policy over the rows at hand.
     gate: Option<&crate::engines::gate::GateDecision>,
+    // The risk model whose ladder turns a score into a band. None reads scores against the
+    // built-in DREAD ladder.
+    risk_model: Option<&crate::engines::risk::RiskModelDef>,
 ) -> AppResult<String> {
+    let default_def = crate::engines::risk::RiskModelDef::default();
+    let def = risk_model.unwrap_or(&default_def);
     let decision = match gate {
         Some(decision) => decision.clone(),
         None => {
             let now = crate::ids::now();
             crate::engines::gate::evaluate_with_candidates(
                 &crate::engines::gate::GatePolicy::default(),
-                &gate_risks(model, risks),
+                &gate_risks(model, risks, def),
                 &gate_findings(findings),
                 &[],
                 &gate_candidates(candidates),
@@ -329,7 +337,6 @@ pub fn render_executive(
     } else {
         String::new()
     };
-    let def = crate::engines::risk::RiskModelDef::default();
     // The bar the posture was judged by, so a reader is not left to infer it from the verdict.
     let release_policy = crate::engines::gate::policy_summary(&decision.policy);
     tmpl.render(context! {
@@ -342,7 +349,7 @@ pub fn render_executive(
             open_high_findings
         ),
         top_risks => item_list(risks.iter().take(5).map(|r| {
-            let scored = crate::engines::risk::risk_level(&def, r.final_score);
+            let scored = crate::engines::risk::risk_level(def, r.final_score);
             let total = risk_score_text(r);
             match r.threat_id.as_deref().and_then(|id| evidence_for_threat(id, threats, evidence)) {
                 Some(text) => format!("{} (score {}, {}) — {}", r.title, total, scored, text),
@@ -1438,6 +1445,7 @@ boundaries:
             ReportFormat::Markdown,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(body.contains("No auth on inbound HTTPS"), "{body}");
@@ -1936,6 +1944,7 @@ boundaries:
             ReportFormat::Markdown,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(executive.contains("(score 9.8, critical)"), "{executive}");
@@ -1955,6 +1964,7 @@ boundaries:
             None,
             "core@1.0.0",
             ReportFormat::Html,
+            None,
             None,
             None,
         )
@@ -2067,6 +2077,7 @@ boundaries:
             ReportFormat::Markdown,
             None,
             None,
+            None,
         )
         .unwrap();
         let section = executive.split("## Remediation").nth(1).unwrap_or("");
@@ -2100,6 +2111,7 @@ boundaries:
             None,
             "n/a",
             ReportFormat::Markdown,
+            None,
             None,
             None,
         )
@@ -2137,6 +2149,7 @@ boundaries:
             ReportFormat::Markdown,
             None,
             None,
+            None,
         )
         .unwrap();
         assert!(
@@ -2156,6 +2169,7 @@ boundaries:
             None,
             "n/a",
             ReportFormat::Markdown,
+            None,
             None,
             None,
         )
