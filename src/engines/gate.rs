@@ -228,9 +228,20 @@ pub fn evaluate(
         }
     }
 
-    let open_high_risks = open_high_risks(risks).len();
+    // An acceptance past its review date is open work again, so a high or critical one counts
+    // here exactly as an open high risk does.
+    let expired_open =
+        |risk: &GateRisk| policy.fail_on_expired_acceptance && acceptance_is_expired(risk, today);
+    let open_high_risks = risks
+        .iter()
+        .filter(|risk| {
+            (!RISK_CLOSED.contains(&risk.status.as_str()) || expired_open(risk))
+                && rank(&risk.level).is_some_and(|level| level >= rank("high").unwrap_or(0))
+        })
+        .count();
+    let expired_acceptances = risks.iter().filter(|risk| expired_open(risk)).count();
     let open_high_findings = open_high_findings(findings).len();
-    let posture = posture_label(open_high_risks, open_high_findings);
+    let posture = posture_with_expired(open_high_risks, open_high_findings, expired_acceptances);
     GateDecision {
         allowed: blockers.is_empty(),
         posture,
@@ -285,6 +296,24 @@ pub fn policy_summary(policy: &GatePolicy) -> String {
         parts.push("no expired acceptance".into());
     }
     format!("Blocks {}.", parts.join(", "))
+}
+
+/// The posture sentence, counting expired acceptances as the open work the gate blocks on.
+/// A high or critical expired acceptance is already inside `open_high_risks`; a lower one still
+/// blocks release, so the posture must not call the model acceptable either.
+pub fn posture_with_expired(
+    open_high_risks: usize,
+    open_high_findings: usize,
+    expired_acceptances: usize,
+) -> String {
+    if expired_acceptances == 0 || open_high_risks > 0 {
+        return posture_label(open_high_risks, open_high_findings);
+    }
+    if open_high_findings > 0 {
+        "Elevated — expired acceptances and high findings remain open".into()
+    } else {
+        "Elevated — expired acceptances remain open".into()
+    }
 }
 
 /// Open risks whose band is `high` or above, ranked so a caller can report the worst first.

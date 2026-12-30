@@ -228,7 +228,7 @@ fn requirement_lines(requirements: &[SecurityRequirement]) -> Vec<String> {
 /// resolved against the built-in DREAD ladder, which is what an offline file can be scored
 /// against: a file carries no risk model, so a caller with an active model passes its own
 /// decision instead.
-fn gate_risks(risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
+fn gate_risks(model: &CanonicalModel, risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
     let def = crate::engines::risk::RiskModelDef::default();
     risks
         .iter()
@@ -238,7 +238,8 @@ fn gate_risks(risks: &[Risk]) -> Vec<crate::engines::gate::GateRisk> {
             status: risk.status.clone(),
             final_score: risk.final_score,
             level: crate::engines::risk::risk_level(&def, risk.final_score),
-            accept_expires_at: None,
+            // A file carries its treatments, so an expired acceptance is visible offline too.
+            accept_expires_at: model.latest_accept_expires_at(&risk.id),
         })
         .collect()
 }
@@ -277,10 +278,10 @@ pub fn render_executive(
         Some(decision) => decision.clone(),
         None => crate::engines::gate::evaluate(
             &crate::engines::gate::GatePolicy::default(),
-            &gate_risks(risks),
+            &gate_risks(model, risks),
             &gate_findings(findings),
             &[],
-            "",
+            &crate::ids::now()[..10],
         ),
     };
     let open_high = decision.open_high_risks;
