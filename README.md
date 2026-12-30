@@ -8,7 +8,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.8**.
+Current version: **2.0.10**.
 
 ## What you can do
 
@@ -22,7 +22,7 @@ Current version: **2.0.8**.
 - **Reports.** Technical and executive Markdown reports. Technical reports include the reasoned attack paths.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
-- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so), returns to the Findings Center Risks queue, and counts in organization work hints.
+- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so), returns to the Findings Center Risks queue, and counts in organization work hints. The review date comes from the latest acceptance decision, so accepting the risk again without a review date clears an earlier expiry. Model exports, imports, and snapshot restores keep each treatment's review date, and the executive report's posture and open high/critical count treat an expired acceptance as open work, matching the release gate.
 - **Unfinished work stays visible.** Findings and remediation marked `in_progress` stay in the Findings Center queues and org work counts, matching the release gate.
 - **Closed risks clear twin findings.** Accepting, rejecting, or marking a risk false positive resolves the accepted-candidate finding and its unfinished remediation, matching mitigate/verified. Re-opening the risk brings those twins back.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.

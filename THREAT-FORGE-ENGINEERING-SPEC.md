@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.8)
-Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, and closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.10)
+Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, and closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,7 +81,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.8**.
+Current version: **2.0.10**.
 
 ## What you can do
 
@@ -95,7 +95,7 @@ Current version: **2.0.8**.
 - **Reports.** Technical and executive Markdown reports. Technical reports include the reasoned attack paths.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
-- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so), returns to the Findings Center Risks queue, and counts in organization work hints.
+- **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so), returns to the Findings Center Risks queue, and counts in organization work hints. The review date comes from the latest acceptance decision, so accepting the risk again without a review date clears an earlier expiry. Model exports, imports, and snapshot restores keep each treatment's review date, and the executive report's posture and open high/critical count treat an expired acceptance as open work, matching the release gate.
 - **Unfinished work stays visible.** Findings and remediation marked `in_progress` stay in the Findings Center queues and org work counts, matching the release gate.
 - **Closed risks clear twin findings.** Accepting, rejecting, or marking a risk false positive resolves the accepted-candidate finding and its unfinished remediation, matching mitigate/verified. Re-opening the risk brings those twins back.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.
@@ -930,7 +930,7 @@ method's scale.
 ## Treatment
 Mitigate, Accept, Avoid, Transfer, Reject (`POST /risks/{id}/treat`). Lifecycle statuses are `open`, `in_review`, `treatment_planned`, `mitigated`, `verified`, `accepted`, `false_positive`, `rejected`, `deferred`. `PATCH /risks/{id}/status` advances the risk and appends a treatment-history row; `GET /risks/{id}/treatments` lists that history. Recording a strategy still sets the matching status (`mitigate`/`avoid`/`transfer` → `treatment_planned`, `accept` → `accepted`, `reject` → `rejected`). Closing a risk (`mitigated`, `verified`, `accepted`, `rejected`, or `false_positive`) resolves its accepted-candidate twin finding and unfinished remediation (`open` or `in_progress`); moving it back to open work reopens those twins. A `mitigate` risk in `treatment_planned` becomes `mitigated` once every control behind its threat is settled, where settled means `verified` or `not_applicable` (the same pair the release gate and controls inbox treat as closed). The check runs after a passing verification, after `mitigate` is recorded, after a control is patched to `not_applicable`, after a linked control is deleted, and after a control is linked to the threat, so the order of treatment and verification does not matter. A failed, implemented, or not-implemented control keeps the risk open, and a mitigation with no control behind it is never closed automatically. `avoid` and `transfer` are decisions that do not depend on controls; they stay `treatment_planned` until a person changes the lifecycle status. Canonical export includes that history under `security.treatments` and writes it back on import. Revision compare lists each treatment by its notes, or by strategy when notes are blank.
 
-**Acceptance is a risk decision**, so it needs `risk.override` rather than the plain `model.write` a treatment otherwise needs, and it requires `notes` as its justification. That holds on both paths that can record it (`treat` with `strategy=accept`, and `PATCH /risks/{id}/status` with `accepted`), so the status endpoint is not a soft way past the guard. An acceptance can carry `accept_expires_at` (its review date); omitted means it never expires. When that date is in the past, the risk returns to the Findings Center Risks queue, blocks the release gate (when the model policy says so), and counts in dashboard `open_risks` so the Projects work hint matches. Recording a treatment is audited as action `treat` on resource `risk`.
+**Acceptance is a risk decision**, so it needs `risk.override` rather than the plain `model.write` a treatment otherwise needs, and it requires `notes` as its justification. That holds on both paths that can record it (`treat` with `strategy=accept`, and `PATCH /risks/{id}/status` with `accepted`), so the status endpoint is not a soft way past the guard. An acceptance can carry `accept_expires_at` (its review date); omitted means it never expires. The review date in force is the one on the latest treatment recorded for the risk, so accepting an expired risk again without `accept_expires_at` clears the earlier date instead of keeping it. When that date is in the past, the risk returns to the Findings Center Risks queue, blocks the release gate (when the model policy says so), and counts in dashboard `open_risks` so the Projects work hint matches. Recording a treatment is audited as action `treat` on resource `risk`.
 
 ## Residual risk
 Residual risk stays a human judgement recorded on the risk: the override is the justification, and
@@ -1622,6 +1622,10 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.10** keeps acceptance review dates through model export, import, and snapshot restore: exported treatment records carry `accept_expires_at`, and import writes it back, so a copy or a restored snapshot of an expired acceptance stays in the Findings Center Risks queue and keeps blocking the release gate. The release gate posture and the executive report now count expired accepted high/critical risks as open, and an expired acceptance of any level no longer leaves the posture reading "Acceptable pending remaining treatments" while the gate blocks release.
+
+> **2.0.9** reads an acceptance review date from the latest treatment recorded for the risk. Accepting an expired risk again without a review date now clears the earlier expiry, so the risk leaves the Findings Center Risks queue, stops counting in dashboard `open_risks`, and no longer blocks the release gate, matching the treatment history that shows the renewal with no end date.
 
 > **2.0.8** aligns organization work counts with the Risks inbox and release gate: an accepted risk whose review date has passed counts in dashboard `open_risks`, so the Projects work hint cannot hide an expired acceptance.
 
