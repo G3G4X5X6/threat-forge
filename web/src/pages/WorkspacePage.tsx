@@ -36,6 +36,11 @@ import {
 import QueryError from "../components/QueryError";
 import Shell from "../components/Shell";
 import { useRecordSnapshot } from "../lib/record-snapshot";
+import {
+  expiredAcceptanceDate,
+  latestTreatmentId,
+  treatmentReviewDateSuffix,
+} from "../lib/acceptance-expiry";
 import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, RISK_SORT_KEYS, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass, riskAcceptReasonValid } from "../lib/copy";
 import type { RiskSortKey, SortDirection } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
@@ -1528,6 +1533,8 @@ function WorkInspector({
   const actor = String(selected.actor ?? "");
   const scenarioLabel = kind === "risk" ? scenarioTitleForRisk(selected, catalog.scenarios) : null;
   const evidence = evidenceLines(kind, selected, catalog);
+  const expiredOn =
+    kind === "risk" ? expiredAcceptanceDate(status, selected.accept_expires_at) : null;
   const chain = chainFor(kind, selected, catalog);
   const focusIds = affectedIdsForRecord(selected, catalog);
   return (
@@ -1538,7 +1545,11 @@ function WorkInspector({
       </h3>
       <div className="row">
         {severity ? <span className={`chip chip-${severity}`}>{scoreLabel || severity}</span> : null}
-        {status ? <span className="chip">{prettyStatus(status)}</span> : null}
+        {status ? (
+          <span className="chip">
+            {expiredOn ? `accepted (expired ${expiredOn})` : prettyStatus(status)}
+          </span>
+        ) : null}
         {stride ? <span className="chip">{prettyStatus(stride)}</span> : null}
       </div>
       {actor ? <p className="kicker">Actor {actor}</p> : null}
@@ -3199,7 +3210,14 @@ function Risks({ modelId }: { modelId: string }) {
                       r.level ? ` (${String(r.level)})` : ""
                     }`}
                   </td>
-                  <td>{prettyStatus(String(r.status))}</td>
+                  <td>
+                    {(() => {
+                      const expiredOn = expiredAcceptanceDate(r.status, r.accept_expires_at);
+                      return expiredOn
+                        ? `accepted (expired ${expiredOn})`
+                        : prettyStatus(String(r.status));
+                    })()}
+                  </td>
                   <td>
                     {(() => {
                       const row = coverageFor(String(r.id));
@@ -3364,9 +3382,11 @@ function Risks({ modelId }: { modelId: string }) {
                     <li key={String(row.id)}>
                       {prettyStatus(String(row.status))}
                       {row.strategy ? ` · ${String(row.strategy)}` : ""}
-                      {row.accept_expires_at
-                        ? ` · expires ${String(row.accept_expires_at)}`
-                        : ""}
+                      {treatmentReviewDateSuffix(
+                        row.accept_expires_at,
+                        String(row.id) === latestTreatmentId(treatments.data ?? []),
+                        selected.status,
+                      )}
                       {row.notes ? ` — ${String(row.notes)}` : ""}
                     </li>
                   ))}
