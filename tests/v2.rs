@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.38");
+    assert_eq!(body["version"], "2.0.39");
 }
 
 #[tokio::test]
@@ -2807,4 +2807,268 @@ async fn file_technical_report_cites_the_control_catalog_evidence_requirement() 
         stored.trim(),
         "file and stored technical reports list the same control lines"
     );
+}
+
+async fn login_as(app: &axum::Router, email: &str, password: &str) -> String {
+    let req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"email": email, "password": password}).to_string(),
+        ))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    json_body(res).await["token"].as_str().unwrap().to_string()
+}
+
+async fn model_state(app: &axum::Router, token: &str, model_id: &str) -> Value {
+    let (status, model) = call(
+        app,
+        token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{model}");
+    model
+}
+
+fn assert_unchanged(before: &Value, after: &Value, what: &str) {
+    for field in ["status", "approved_by", "approved_at", "name"] {
+        assert_eq!(before[field], after[field], "{what}: {field} changed");
+    }
+}
+
+#[tokio::test]
+async fn patch_model_cannot_change_lifecycle_status() {
+    let (app, _dir) = boot().await;
+    let owner = setup_and_login(&app).await;
+
+    // A member holds model.write but not model.approve.
+    let (status, invited) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/users",
+        Some(json!({
+            "email": "member@example.com",
+            "password": "password-password-2",
+            "display_name": "Member",
+            "role": "member"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{invited}");
+    let member = login_as(&app, "member@example.com", "password-password-2").await;
+
+    let (_, project) = call(
+        &app,
+        &owner,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "Lifecycle"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (status, model) = call(
+        &app,
+        &owner,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "Lifecycle model"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "{model}"
+    );
+    let model_id = model["id"].as_str().unwrap().to_string();
+    let patch_uri = format!("/api/v1/threat-models/{model_id}");
+    let transition_uri = format!("/api/v1/threat-models/{model_id}/transition");
+
+    let draft = model_state(&app, &owner, &model_id).await;
+    assert_eq!(draft["status"], "draft", "{draft}");
+
+    // The member can write the model, so a refusal below is about status, not access.
+    let (status, renamed) = call(
+        &app,
+        &member,
+        "PATCH",
+        &patch_uri,
+        Some(json!({"name": "Lifecycle model"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "member has model.write: {renamed}");
+
+    for next in [
+        "in_review",
+        "approved",
+        "published",
+        "archived",
+        "shipped-lol",
+        "draft ",
+        " draft",
+        "",
+    ] {
+        for (who, token) in [("member", &member), ("owner", &owner)] {
+            let (status, refused) = call(
+                &app,
+                token,
+                "PATCH",
+                &patch_uri,
+                Some(json!({"name": "Sneaky rename", "status": next})),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{who} PATCH status {next:?} must be refused: {refused}"
+            );
+            assert!(
+                refused.to_string().contains("/transition"),
+                "the refusal points at the transition endpoint: {refused}"
+            );
+            let after = model_state(&app, &owner, &model_id).await;
+            assert_unchanged(&draft, &after, &format!("{who} PATCH {next:?}"));
+        }
+    }
+
+    // Echoing the current status, or omitting it, keeps metadata edits working.
+    let (status, echoed) = call(
+        &app,
+        &member,
+        "PATCH",
+        &patch_uri,
+        Some(json!({"name": "Renamed", "status": "draft"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echoed}");
+    assert_eq!(echoed["name"], "Renamed", "{echoed}");
+    assert_eq!(echoed["status"], "draft", "{echoed}");
+    let (status, plain) = call(
+        &app,
+        &owner,
+        "PATCH",
+        &patch_uri,
+        Some(json!({"name": "Renamed again"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{plain}");
+    assert_eq!(plain["name"], "Renamed again", "{plain}");
+    assert_eq!(plain["status"], "draft", "{plain}");
+
+    // Move to in_review through the transition endpoint, then try to approve by PATCH.
+    let (status, submitted) = call(
+        &app,
+        &member,
+        "POST",
+        &transition_uri,
+        Some(json!({"status": "in_review"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{submitted}");
+    let in_review = model_state(&app, &owner, &model_id).await;
+    assert_eq!(in_review["status"], "in_review", "{in_review}");
+
+    let (status, refused) = call(
+        &app,
+        &member,
+        "POST",
+        &transition_uri,
+        Some(json!({"status": "approved"})),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "member cannot approve: {refused}"
+    );
+
+    for next in ["approved", "published", "draft", "shipped-lol"] {
+        let (status, refused) = call(
+            &app,
+            &member,
+            "PATCH",
+            &patch_uri,
+            Some(json!({"status": next})),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "member PATCH in_review -> {next} must be refused: {refused}"
+        );
+        let after = model_state(&app, &owner, &model_id).await;
+        assert_unchanged(
+            &in_review,
+            &after,
+            &format!("member PATCH in_review -> {next}"),
+        );
+        assert!(after["approved_by"].is_null(), "{after}");
+        assert!(after["approved_at"].is_null(), "{after}");
+    }
+
+    let (status, echoed) = call(
+        &app,
+        &member,
+        "PATCH",
+        &patch_uri,
+        Some(json!({"description": "still in review", "status": "in_review"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echoed}");
+    assert_eq!(echoed["status"], "in_review", "{echoed}");
+
+    // The owner approves through the transition endpoint; PATCH still cannot publish.
+    let (status, approved) = call(
+        &app,
+        &owner,
+        "POST",
+        &transition_uri,
+        Some(json!({"status": "approved"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{approved}");
+    assert_eq!(approved["status"], "approved", "{approved}");
+    assert!(approved["approved_by"].is_string(), "{approved}");
+
+    for (who, token) in [("member", &member), ("owner", &owner)] {
+        for next in ["published", "in_review", "archived"] {
+            let (status, refused) = call(
+                &app,
+                token,
+                "PATCH",
+                &patch_uri,
+                Some(json!({"status": next})),
+            )
+            .await;
+            assert_eq!(
+                status,
+                StatusCode::BAD_REQUEST,
+                "{who} PATCH approved -> {next} must be refused: {refused}"
+            );
+            let after = model_state(&app, &owner, &model_id).await;
+            assert_unchanged(
+                &approved,
+                &after,
+                &format!("{who} PATCH approved -> {next}"),
+            );
+        }
+    }
+
+    let (status, echoed) = call(
+        &app,
+        &owner,
+        "PATCH",
+        &patch_uri,
+        Some(json!({"status": "approved", "environment": "production"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{echoed}");
+    assert_eq!(echoed["status"], "approved", "{echoed}");
+    assert_eq!(echoed["approved_by"], approved["approved_by"], "{echoed}");
+    assert_eq!(echoed["environment"], "production", "{echoed}");
 }

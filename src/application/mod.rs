@@ -89,6 +89,8 @@ pub struct PatchModel {
     pub name: Option<String>,
     pub description: Option<String>,
     pub environment: Option<String>,
+    /// Echo of the current lifecycle status only. A different value is refused with 400;
+    /// lifecycle status changes only through `POST /api/v1/threat-models/{id}/transition`.
     pub status: Option<String>,
     pub tags: Option<Vec<String>>,
     #[serde(default)]
@@ -2104,7 +2106,18 @@ pub async fn patch_model(
     };
     let description = req.description.or(current.description);
     let environment = req.environment.or(current.environment);
-    let status = req.status.unwrap_or(current.status);
+    // Lifecycle status moves only through `transition_model`, which checks the allowed
+    // transitions, `model.approve` for approval, and validation plus the release gate for
+    // publishing. A PATCH may echo the current status back, but must not change it.
+    if let Some(next) = req.status.as_deref() {
+        if next != current.status {
+            return Err(AppError::Validation(format!(
+                "lifecycle status cannot be changed with PATCH ({} to {next}); use POST /api/v1/threat-models/{{id}}/transition",
+                current.status
+            )));
+        }
+    }
+    let status = current.status;
     let tags = if let Some(tags) = req.tags {
         serde_json::to_string(&tags)?
     } else {
