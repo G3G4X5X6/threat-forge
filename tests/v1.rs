@@ -15129,3 +15129,264 @@ async fn suppression_expiry_is_validated_and_bulk_expiry_is_honored() {
     assert_eq!(again["status"], "suppressed", "{again}");
     assert!(candidate_in_inbox(&app, &token, &first).await.is_none());
 }
+
+async fn gate_blocker_codes(
+    app: &TestApp,
+    token: &str,
+    model_id: &str,
+) -> (bool, Vec<String>, String) {
+    let (status, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    let codes = gate["blockers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            format!(
+                "{}:{}",
+                b["code"].as_str().unwrap(),
+                b["subject_id"].as_str().unwrap()
+            )
+        })
+        .collect();
+    (
+        gate["allowed"].as_bool().unwrap(),
+        codes,
+        gate["posture"].as_str().unwrap_or("").to_string(),
+    )
+}
+
+async fn review_candidate_as(app: &TestApp, token: &str, id: &str, action: &str, body: Value) {
+    let (status, response) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{id}/{action}"),
+            Some(body),
+            Some(token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{response}");
+}
+
+async fn executive_markdown(app: &TestApp, token: &str, model_id: &str) -> String {
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    report["body"].as_str().unwrap_or("").to_string()
+}
+
+/// A model whose Analyze run left high candidates waiting for review is not releasable: the
+/// Review tab, the Candidates queue, and dashboard open_candidates all count that work, so the
+/// release gate, the publish transition, and the executive posture must not call it acceptable.
+#[tokio::test]
+async fn pending_candidates_block_release_until_reviewed() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    let high: Vec<String> = pending
+        .iter()
+        .filter(|c| c["severity"] == "high" || c["severity"] == "critical")
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(high.len() >= 2, "{pending:?}");
+
+    let (allowed, codes, posture) = gate_blocker_codes(&app, &token, &model_id).await;
+    assert!(!allowed, "pending high candidates must block release");
+    for id in &high {
+        assert!(
+            codes.contains(&format!("pending_candidate:{id}")),
+            "gate must name pending candidate {id}: {codes:?}"
+        );
+    }
+    assert!(
+        codes.iter().all(|c| c.starts_with("pending_candidate:")),
+        "only pending candidates block here: {codes:?}"
+    );
+    assert_eq!(
+        codes.len(),
+        high.len(),
+        "candidates below the high bar do not block the default policy: {codes:?}"
+    );
+    assert_eq!(posture, "Elevated — threat candidates await review");
+
+    let body = executive_markdown(&app, &token, &model_id).await;
+    assert!(
+        body.contains("Elevated — threat candidates await review"),
+        "executive report must agree with the gate: {body}"
+    );
+    assert!(
+        !body.contains("Acceptable pending remaining treatments"),
+        "{body}"
+    );
+
+    // A copy made from the export carries the same unreviewed candidates.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    let copy_id = seed_project_model(&app, &token, "Pending candidate copy").await;
+    let (status, committed) = app.import_and_commit(&token, &copy_id, &yaml).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (allowed, codes, _) = gate_blocker_codes(&app, &token, &copy_id).await;
+    assert!(
+        !allowed
+            && codes
+                .iter()
+                .filter(|c| c.starts_with("pending_candidate:"))
+                .count()
+                == high.len(),
+        "copied model must keep pending candidates blocking release: {codes:?}"
+    );
+
+    for next in ["in_review", "approved"] {
+        let (status, model) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/transition"),
+                Some(json!({"status": next})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{model}");
+    }
+    let (status, blocked) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{blocked}");
+    assert!(
+        blocked["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("pending_candidate"),
+        "{blocked}"
+    );
+
+    // Reviewing every candidate settles the review queue, whatever the decision.
+    for (index, candidate) in pending.iter().enumerate() {
+        let id = candidate["id"].as_str().unwrap();
+        match index % 3 {
+            0 => {
+                review_candidate_as(
+                    &app,
+                    &token,
+                    id,
+                    "reject",
+                    json!({"reason": "not applicable"}),
+                )
+                .await
+            }
+            1 => {
+                review_candidate_as(
+                    &app,
+                    &token,
+                    id,
+                    "suppress",
+                    json!({"reason": "handled elsewhere"}),
+                )
+                .await
+            }
+            _ => {
+                review_candidate_as(
+                    &app,
+                    &token,
+                    id,
+                    "suppress",
+                    json!({"reason": "later", "expires_at": "2099-01-01"}),
+                )
+                .await
+            }
+        }
+    }
+    let (allowed, codes, posture) = gate_blocker_codes(&app, &token, &model_id).await;
+    assert!(
+        allowed,
+        "reviewed candidates must leave the gate: {codes:?}"
+    );
+    assert_eq!(posture, "Acceptable pending remaining treatments");
+    let (status, published) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/transition"),
+            Some(json!({"status": "published"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{published}");
+}
+
+/// A suppression that has expired puts its high candidate back in review, so it blocks release
+/// again until someone decides; a suppression still in force does not.
+#[tokio::test]
+async fn expired_suppression_blocks_release_again() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    let high: Vec<String> = pending
+        .iter()
+        .filter(|c| c["severity"] == "high")
+        .map(|c| c["id"].as_str().unwrap().to_string())
+        .collect();
+    assert!(high.len() >= 2);
+    for candidate in &pending {
+        let id = candidate["id"].as_str().unwrap();
+        let body = if id == high[0] {
+            json!({"reason": "temporary", "expires_at": "2020-01-01"})
+        } else if id == high[1] {
+            json!({"reason": "temporary", "expires_at": "2099-01-01T00:00:00Z"})
+        } else {
+            json!({"reason": "handled elsewhere"})
+        };
+        review_candidate_as(&app, &token, id, "suppress", body).await;
+    }
+    let (allowed, codes, posture) = gate_blocker_codes(&app, &token, &model_id).await;
+    assert!(!allowed, "an expired suppression is pending review again");
+    assert_eq!(
+        codes,
+        vec![format!("pending_candidate:{}", high[0])],
+        "only the expired suppression blocks: {codes:?}"
+    );
+    assert_eq!(posture, "Elevated — threat candidates await review");
+    let body = executive_markdown(&app, &token, &model_id).await;
+    assert!(
+        body.contains("Elevated — threat candidates await review"),
+        "{body}"
+    );
+
+    // Deciding again without an expiry settles it.
+    review_candidate_as(
+        &app,
+        &token,
+        &high[0],
+        "suppress",
+        json!({"reason": "still handled elsewhere"}),
+    )
+    .await;
+    let (allowed, codes, posture) = gate_blocker_codes(&app, &token, &model_id).await;
+    assert!(allowed, "{codes:?}");
+    assert_eq!(posture, "Acceptable pending remaining treatments");
+}
