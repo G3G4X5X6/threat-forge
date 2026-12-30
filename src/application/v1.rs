@@ -2620,6 +2620,41 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
         });
     }
 
+    let mut requirement_sql = String::from(
+        "SELECT id, code, title, model_id, status FROM security_requirements
+         WHERE organization_id=? AND (lower(code) LIKE ? OR lower(title) LIKE ? OR lower(statement) LIKE ?)",
+    );
+    if scope_models {
+        requirement_sql.push_str(" AND ");
+        requirement_sql.push_str(&model_visibility_sql("model_id"));
+    }
+    requirement_sql.push_str(" ORDER BY code LIMIT 8");
+    let requirement_sql = crate::db::translate(&requirement_sql).into_owned();
+    let mut requirement_query =
+        sqlx::query_as::<_, (String, String, String, String, String)>(&requirement_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern)
+            .bind(&pattern)
+            .bind(&pattern);
+    if scope_models {
+        requirement_query = requirement_query
+            .bind(&ctx.organization_id)
+            .bind(&ctx.user_id)
+            .bind(&ctx.user_id);
+    }
+    let requirements = requirement_query.fetch_all(pool).await?;
+    for (id, code, title, model_id, status) in requirements {
+        hits.push(SearchHit {
+            kind: "requirement".into(),
+            id: id.clone(),
+            title: format!("{code} {title}"),
+            subtitle: Some(status),
+            model_id: Some(model_id.clone()),
+            project_id: None,
+            href: format!("/models/{model_id}?tab=requirements&selected={id}"),
+        });
+    }
+
     Ok(SearchResponse {
         query: q.to_string(),
         hits,
