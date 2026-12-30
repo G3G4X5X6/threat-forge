@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.33");
+    assert_eq!(body["version"], "2.0.34");
 }
 
 #[tokio::test]
@@ -2390,4 +2390,184 @@ fn file_gate_keeps_the_files_controls_verified_requirement_unless_the_flag_overr
     let (code, out) = run(&optional, &["--require-controls-verified"]);
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("unverified_control ci-1"), "{out}");
+}
+
+async fn text_response(app: &axum::Router, token: &str, uri: &str) -> String {
+    let res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(uri)
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK, "{uri}");
+    String::from_utf8(
+        axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+    .unwrap()
+}
+
+fn controls_section(report: &str) -> &str {
+    report
+        .split("## Controls and Verification")
+        .nth(1)
+        .unwrap_or("")
+        .split("\n## ")
+        .next()
+        .unwrap_or("")
+}
+
+async fn stored_technical_controls(app: &axum::Router, token: &str, model_id: &str) -> String {
+    let (status, report) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/reports"),
+        Some(json!({"kind": "technical", "format": "markdown"})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "report {status} {report}"
+    );
+    controls_section(report["body"].as_str().unwrap_or("")).to_string()
+}
+
+async fn import_into(app: &axum::Router, token: &str, model_id: &str, content: &str) {
+    let (status, draft) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/import"),
+        Some(json!({"content": content})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "draft {draft}");
+    let (status, body) = call(
+        app,
+        token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/import-draft/commit"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "commit {body}");
+}
+
+/// Import stamps every verification with one time unless the order is kept, and the stored
+/// technical report reads verifications newest first. After an import, a control that failed
+/// its first check and passed the retest must still show the retest, as it did before export.
+#[tokio::test]
+async fn imported_technical_report_shows_the_latest_control_verification() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let (_, project) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "P"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (model_id, _risk, _threat, controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "import verifications").await;
+    let control = controls[0].clone();
+    let (status, body) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/controls/{control}/verify"),
+        Some(json!({"result": "fail", "notes": "first check failed"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "fail verify {body}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    verify_pass(&app, &token, &model_id, &control).await;
+
+    let before = stored_technical_controls(&app, &token, &model_id).await;
+    assert!(
+        before.contains("verification pass: Verified in staging"),
+        "{before}"
+    );
+    let export = text_response(
+        &app,
+        &token,
+        &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+    )
+    .await;
+
+    let (_, target) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "imported"})),
+    )
+    .await;
+    let target_id = target["id"].as_str().unwrap().to_string();
+    // Import once, then re-import the re-export, which is the round trip a team repeats.
+    let mut content = export;
+    for round in 0..2 {
+        import_into(&app, &token, &target_id, &content).await;
+        let after = stored_technical_controls(&app, &token, &target_id).await;
+        assert!(
+            after.contains("verification pass: Verified in staging"),
+            "round {round}: imported stored report must show the latest verification: {after}"
+        );
+        assert!(
+            !after.contains("first check failed"),
+            "round {round}: imported stored report shows the earlier verification: {after}"
+        );
+        content = text_response(
+            &app,
+            &token,
+            &format!("/api/v1/threat-models/{target_id}/export?format=yaml"),
+        )
+        .await;
+        let file = threat_forge::application::file_report(&content, "technical").unwrap();
+        let file = controls_section(&file);
+        assert!(
+            file.contains("verification pass: Verified in staging"),
+            "round {round}: file report of the re-export: {file}"
+        );
+
+        let (_, listed) = call(
+            &app,
+            &token,
+            "GET",
+            &format!("/api/v1/threat-models/{target_id}/controls"),
+            None,
+        )
+        .await;
+        let mut history = Vec::new();
+        for row in listed.as_array().unwrap() {
+            let (_, rows) = call(
+                &app,
+                &token,
+                "GET",
+                &format!(
+                    "/api/v1/controls/{}/verifications",
+                    row["id"].as_str().unwrap()
+                ),
+                None,
+            )
+            .await;
+            for item in rows.as_array().into_iter().flatten() {
+                history.push(item["result"].as_str().unwrap_or("").to_string());
+            }
+        }
+        assert_eq!(
+            history,
+            vec!["fail", "pass"],
+            "round {round}: history order"
+        );
+    }
 }

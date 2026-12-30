@@ -10615,6 +10615,31 @@ async fn reuse_or_fresh_id(pool: &DbPool, table: &str, id: &str) -> AppResult<St
     })
 }
 
+/// Time written for the verification at `index` of `count` imported verifications, which the
+/// file lists oldest first. See the import loop for why the times step by 1 ms.
+fn imported_verification_time(
+    import_ts: &str,
+    import_time: Option<chrono::DateTime<chrono::FixedOffset>>,
+    index: usize,
+    count: usize,
+) -> String {
+    let Some(import_time) = import_time else {
+        return import_ts.to_string();
+    };
+    let behind = count.saturating_sub(1).saturating_sub(index);
+    let Ok(behind) = i64::try_from(behind) else {
+        return import_ts.to_string();
+    };
+    match chrono::Duration::try_milliseconds(behind)
+        .and_then(|offset| import_time.checked_sub_signed(offset))
+    {
+        Some(time) => time
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+        None => import_ts.to_string(),
+    }
+}
+
 async fn clear_security_for_import(
     pool: &DbPool,
     organization_id: &str,
@@ -11277,7 +11302,14 @@ async fn apply_imported_security(
         .execute(pool)
         .await?;
     }
-    for row in security.verifications.as_deref().unwrap_or(&[]) {
+    // An export lists verifications oldest first but does not carry their times, and the
+    // stored technical report and the verification history order them by created_at. Stamping
+    // every imported verification with the import time leaves that order undecided, and the
+    // newest-first report could then print an earlier result. Keep the file order instead:
+    // the last verification gets the import time and each earlier one is 1 ms before the next.
+    let verification_rows = security.verifications.as_deref().unwrap_or(&[]);
+    let import_time = chrono::DateTime::parse_from_rfc3339(&ts).ok();
+    for (index, row) in verification_rows.iter().enumerate() {
         let Some(implementation_id) = control_ids.get(&row.implementation_id) else {
             return Err(AppError::Validation(
                 "imported verification control is not in the file".into(),
@@ -11300,7 +11332,12 @@ async fn apply_imported_security(
         .bind(&result)
         .bind(&row.notes)
         .bind(&ctx.user_id)
-        .bind(&ts)
+        .bind(imported_verification_time(
+            &ts,
+            import_time,
+            index,
+            verification_rows.len(),
+        ))
         .execute(pool)
         .await?;
     }
