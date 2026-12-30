@@ -4086,7 +4086,7 @@ async fn active_exception_rule_ids(
 
 /// Rule exception expiry accepts a `YYYY-MM-DD` date (valid through that UTC day, like a
 /// suppression expiry) or an RFC3339 timestamp. A date is stored as written.
-fn normalize_exception_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
+pub(crate) fn normalize_exception_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
     let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
@@ -4240,7 +4240,7 @@ pub async fn create_rule_exception(
 
 /// Twin of the active-exception SQL: blank or missing expiry never expires; a timestamp is
 /// active while it is still strictly after now.
-fn exception_is_active(expires_at: Option<&str>, now: &str) -> bool {
+pub(crate) fn exception_is_active(expires_at: Option<&str>, now: &str) -> bool {
     match expires_at.map(str::trim).filter(|value| !value.is_empty()) {
         None => true,
         // A date-only expiry holds through that UTC day.
@@ -10237,6 +10237,7 @@ pub async fn import_model(
             "import failed validation: {issues:?}"
         )));
     }
+    normalize_imported_exception_expiry(parsed.security.as_mut())?;
     let live = get_model(pool, ctx, model_id).await?;
     let rewrite_locked = apply_identity && live.architecture_locked.as_bool();
     if rewrite_locked {
@@ -10304,7 +10305,8 @@ pub async fn create_import_draft(
     if model.architecture_locked.as_bool() {
         return Err(AppError::Locked);
     }
-    let (parsed, format) = parse_import_text(text)?;
+    let (mut parsed, format) = parse_import_text(text)?;
+    normalize_imported_exception_expiry(parsed.security.as_mut())?;
     let issues = engines::validate(&parsed);
     let current = canonical_for_model(pool, ctx, model_id).await?;
     let diff = current.diff_architecture(&parsed);
@@ -10576,6 +10578,27 @@ fn map_imported_relation(
         )));
     };
     Ok((Some(related_type.to_string()), Some(mapped)))
+}
+
+/// Imported rule exceptions go through the same expiry check as the API create and update, so an
+/// import, a committed draft, a restored snapshot, or an applied template cannot store an
+/// expiry the API would reject, and an RFC3339 expiry with an offset is stored in UTC like
+/// one recorded through the API. Runs before any write so a rejected file changes nothing.
+fn normalize_imported_exception_expiry(
+    security: Option<&mut crate::canonical::SecurityExport>,
+) -> AppResult<()> {
+    let Some(security) = security else {
+        return Ok(());
+    };
+    for row in security.rule_exceptions.as_deref_mut().unwrap_or(&mut []) {
+        row.expires_at = normalize_exception_expiry(row.expires_at.as_deref()).map_err(|_| {
+            AppError::Validation(format!(
+                "imported rule exception {} expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp",
+                row.rule_id
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 async fn apply_imported_security(
@@ -11365,6 +11388,7 @@ pub async fn commit_import_draft(
     get_model_for(&state.pool, ctx, model_id, Permission::ModelWrite).await?;
     let mut parsed = load_import_payload(&state.pool, ctx, model_id).await?;
     let issues = engines::validate(&parsed);
+    normalize_imported_exception_expiry(parsed.security.as_mut())?;
     if engines::validation::has_errors(&issues) {
         return Err(AppError::Validation(
             "import draft has validation errors".into(),

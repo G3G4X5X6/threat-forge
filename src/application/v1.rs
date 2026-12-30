@@ -2657,7 +2657,7 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
     }
 
     let mut exception_sql = String::from(
-        "SELECT id, rule_id, model_id, reason FROM rule_exceptions
+        "SELECT id, rule_id, model_id, reason, expires_at FROM rule_exceptions
          WHERE organization_id=? AND (lower(rule_id) LIKE ? OR lower(reason) LIKE ?)",
     );
     if scope_models {
@@ -2666,10 +2666,11 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
     }
     exception_sql.push_str(" ORDER BY created_at DESC LIMIT 8");
     let exception_sql = crate::db::translate(&exception_sql).into_owned();
-    let mut exception_query = sqlx::query_as::<_, (String, String, String, String)>(&exception_sql)
-        .bind(&ctx.organization_id)
-        .bind(&pattern)
-        .bind(&pattern);
+    let mut exception_query =
+        sqlx::query_as::<_, (String, String, String, String, Option<String>)>(&exception_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern)
+            .bind(&pattern);
     if scope_models {
         exception_query = exception_query
             .bind(&ctx.organization_id)
@@ -2677,12 +2678,28 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
             .bind(&ctx.user_id);
     }
     let exceptions = exception_query.fetch_all(pool).await?;
-    for (id, rule_id, model_id, reason) in exceptions {
+    let exception_now = now();
+    for (id, rule_id, model_id, reason, expires_at) in exceptions {
+        // Say the same thing the Review tab says: an expired exception is still findable, but
+        // it is marked as no longer skipping the rule.
+        let subtitle = match expires_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            None => reason,
+            Some(expires) if super::exception_is_active(Some(expires), &exception_now) => {
+                format!("{reason} — expires {expires}")
+            }
+            Some(expires) => {
+                format!("{reason} — expired {expires} (no longer skips the rule)")
+            }
+        };
         hits.push(SearchHit {
             kind: "exception".into(),
             id: id.clone(),
             title: rule_id,
-            subtitle: Some(reason),
+            subtitle: Some(subtitle),
             model_id: Some(model_id.clone()),
             project_id: None,
             href: format!("/models/{model_id}?tab=candidates&selected={id}"),
