@@ -5861,7 +5861,32 @@ pub async fn list_risks(
     .fetch_all(pool)
     .await?;
     let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-    Ok(risk_views(risks, &def))
+    // The review date in force is the one on the latest treatment, the same row the release gate
+    // reads, so the model Risks tab can mark an expired acceptance the way the Risks queue does.
+    let review_dates: Vec<(String, Option<String>)> = sqlx::query_as(
+        crate::db::translate(
+            "SELECT r.id,
+                (SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1)
+         FROM risks r
+         WHERE r.model_id = ? AND r.organization_id = ?",
+        )
+        .as_ref(),
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+    let review_dates: std::collections::HashMap<String, Option<String>> =
+        review_dates.into_iter().collect();
+    Ok(risk_views(risks, &def)
+        .into_iter()
+        .map(|mut view| {
+            view.accept_expires_at = review_dates.get(&view.risk.id).cloned().flatten();
+            view
+        })
+        .collect())
 }
 
 /// Attaches each risk's band from the active model. The level is never stored, so changing the
@@ -5946,7 +5971,19 @@ fn score_risk_breakdown(
 async fn risk_view(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<RiskView> {
     let risk = get_risk(pool, ctx, id).await?;
     let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
-    Ok(risk_view_of(risk, &def))
+    let mut view = risk_view_of(risk, &def);
+    view.accept_expires_at = crate::sql_scalar!(
+        Option<String>,
+        "SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
+         WHERE t.organization_id = ? AND t.risk_id = ?
+         ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
+    )
+    .bind(&ctx.organization_id)
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    Ok(view)
 }
 
 /// The release policy in force for a model: the one stored on it, or the platform defaults when it
