@@ -120,8 +120,9 @@ describe("Workspace evidence selection", () => {
     expect(workspace).toContain('option value="finding">Finding</option>');
     expect(workspace).toContain('option value="candidate">Candidate</option>');
     expect(workspace).toContain('option value="remediation">Remediation</option>');
+    expect(workspace).toContain('option value="requirement">Requirement</option>');
     expect(workspace).toContain(
-      "Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, or remediation.",
+      "Cite notes, URLs, or uploaded files against threats, scenarios, risks, controls, findings, candidates, remediation, or requirements.",
     );
   });
 });
