@@ -10366,14 +10366,171 @@ async fn apply_imported_identity(
     Ok(())
 }
 
-fn lifecycle_status(raw: &str) -> AppResult<&str> {
-    match raw {
-        "draft" | "in_review" | "approved" | "published" | "archived" => Ok(raw),
+fn lifecycle_status(raw: &str) -> AppResult<&'static str> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "draft" => Ok("draft"),
+        "in_review" => Ok("in_review"),
+        "approved" => Ok("approved"),
+        "published" => Ok("published"),
+        "archived" => Ok("archived"),
         _ => Err(AppError::Validation(
             "imported model status must be draft, in_review, approved, published, or archived"
                 .into(),
         )),
     }
+}
+
+/// Evaluates the release gate against the canonical content a snapshot restore is about to
+/// write, before any database mutation runs. Uses the snapshot's `gate_policy` when present
+/// (with explicit `null` restoring platform defaults) or the model's stored effective policy
+/// when omitted, and scores risks against the organization's current default risk model —
+/// matching what `transition_model` enforces on publish.
+async fn validate_published_restore_gate(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    parsed: &CanonicalModel,
+) -> AppResult<()> {
+    let policy = match parsed.gate_policy.as_ref() {
+        Some(Some(policy)) => {
+            policy.validate().map_err(AppError::Validation)?;
+            policy.clone()
+        }
+        Some(None) => gate_engine::GatePolicy::default(),
+        None => model_gate_policy(pool, ctx, model_id).await?,
+    };
+    let decision = match parsed.security.as_ref() {
+        Some(security) => {
+            let def = v1::default_risk_def(pool, &ctx.organization_id).await?;
+            let mut risks = Vec::with_capacity(security.risks.len());
+            for risk in &security.risks {
+                let status = normalized_imported_risk_status(&risk.status)?;
+                let import_def = match risk
+                    .calculated_breakdown
+                    .as_ref()
+                    .map(|breakdown| breakdown.method())
+                {
+                    Some(method) if method == def.method => def.clone(),
+                    Some(method) => risk_engine::RiskModelDef::for_method(method),
+                    None => def.clone(),
+                };
+                let Some(calculated_breakdown) = risk.calculated_breakdown.as_ref() else {
+                    return Err(AppError::Validation(format!(
+                        "imported risk {}: calculated_breakdown is required",
+                        risk.id
+                    )));
+                };
+                let calculated =
+                    risk_engine::score(&import_def, calculated_breakdown).map_err(|error| {
+                        AppError::Validation(format!("imported risk {}: {error}", risk.id))
+                    })?;
+                let override_scored = match &risk.override_breakdown {
+                    Some(breakdown) => {
+                        Some(risk_engine::score(&import_def, breakdown).map_err(|error| {
+                            AppError::Validation(format!(
+                                "imported risk {} override: {error}",
+                                risk.id
+                            ))
+                        })?)
+                    }
+                    None => None,
+                };
+                let final_score = override_scored
+                    .as_ref()
+                    .map_or(calculated.score, |scored| scored.score);
+                risks.push(gate_engine::GateRisk {
+                    id: risk.id.clone(),
+                    title: risk.title.clone(),
+                    status,
+                    final_score,
+                    level: risk_engine::risk_level(&def, final_score),
+                    accept_expires_at: parsed.latest_accept_expires_at(&risk.id),
+                });
+            }
+            let findings: Vec<gate_engine::GateFinding> = match security.findings.as_ref() {
+                Some(rows) => rows
+                    .iter()
+                    .map(|finding| gate_engine::GateFinding {
+                        id: finding.id.clone(),
+                        title: finding.title.clone(),
+                        status: finding.status.clone(),
+                        severity: finding.severity.clone(),
+                    })
+                    .collect(),
+                None => crate::sql_as!(
+                    Finding,
+                    "SELECT * FROM findings WHERE model_id=? AND organization_id=? ORDER BY created_at",
+                )
+                .bind(model_id)
+                .bind(&ctx.organization_id)
+                .fetch_all(pool)
+                .await?
+                .into_iter()
+                .map(|finding| gate_engine::GateFinding {
+                    id: finding.id,
+                    title: finding.title,
+                    status: finding.status,
+                    severity: finding.severity,
+                })
+                .collect(),
+            };
+            let controls: Vec<gate_engine::GateControl> = security
+                .controls
+                .iter()
+                .map(|control| gate_engine::GateControl {
+                    id: control.id.clone(),
+                    control_id: control.control_id.clone(),
+                    status: control.status.clone(),
+                })
+                .collect();
+            let candidates: Vec<gate_engine::GateCandidate> = match security.candidates.as_ref() {
+                Some(rows) => rows
+                    .iter()
+                    .map(|candidate| gate_engine::GateCandidate {
+                        id: candidate.id.clone(),
+                        title: candidate.title.clone(),
+                        status: candidate.status.clone(),
+                        severity: candidate.severity.clone(),
+                        suppression_expires_at: candidate.suppression_expires_at.clone(),
+                    })
+                    .collect(),
+                None => list_candidates(pool, ctx, model_id)
+                    .await?
+                    .into_iter()
+                    .map(|candidate| gate_engine::GateCandidate {
+                        id: candidate.id,
+                        title: candidate.title,
+                        status: candidate.status,
+                        severity: candidate.severity,
+                        suppression_expires_at: candidate.suppression_expires_at,
+                    })
+                    .collect(),
+            };
+            let gate_now = now();
+            gate_engine::evaluate_with_candidates(
+                &policy,
+                &risks,
+                &findings,
+                &controls,
+                &candidates,
+                &gate_now[..10],
+                &gate_now,
+            )
+        }
+        None => gate_decision(pool, ctx, model_id, &policy).await?,
+    };
+    if !decision.allowed {
+        let reasons: Vec<String> = decision
+            .blockers
+            .iter()
+            .map(|blocker| format!("{} ({})", blocker.code, blocker.subject_id))
+            .collect();
+        return Err(AppError::Validation(format!(
+            "cannot publish while the release gate blocks it: {}",
+            reasons.join(", ")
+        )));
+    }
+    Ok(())
 }
 
 async fn apply_imported_status(
@@ -10416,18 +10573,44 @@ pub async fn import_model(
     apply_identity: bool,
 ) -> AppResult<Architecture> {
     let (mut parsed, _) = parse_import_text(text)?;
+    let live = get_model(pool, ctx, model_id).await?;
+    let target_status = if apply_identity {
+        parsed.status.as_deref().map(lifecycle_status).transpose()?
+    } else {
+        None
+    };
+    if let Some(next) = target_status {
+        if (next == "approved" || next == "published") && next != live.status {
+            let _ = get_model_for(pool, ctx, model_id, Permission::ModelApprove).await?;
+        }
+    }
     let issues = engines::validate(&parsed);
     if engines::validation::has_errors(&issues) {
+        if target_status == Some("published") {
+            let mut codes: Vec<String> = issues
+                .iter()
+                .filter(|issue| issue.level == "error")
+                .map(|issue| issue.code.clone())
+                .collect();
+            codes.sort();
+            codes.dedup();
+            return Err(AppError::Validation(format!(
+                "cannot publish while validation errors remain: {}",
+                codes.join(", ")
+            )));
+        }
         return Err(AppError::Validation(format!(
             "import failed validation: {issues:?}"
         )));
     }
     normalize_imported_expiry(parsed.security.as_mut())?;
-    let live = get_model(pool, ctx, model_id).await?;
     validate_imported_security_for_model(pool, ctx, model_id, parsed.security.as_ref()).await?;
     let rewrite_locked = apply_identity && live.architecture_locked.as_bool();
     if rewrite_locked {
         let _ = get_model_for(pool, ctx, model_id, Permission::ModelLock).await?;
+    }
+    if target_status == Some("published") {
+        validate_published_restore_gate(pool, ctx, model_id, &parsed).await?;
     }
     let (_, remap) = put_architecture_remapped(
         pool,
