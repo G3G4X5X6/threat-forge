@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the built GitHub Pages documentation site against current repo facts.
 
-The site is built by MkDocs with the Material theme into _site/. It must be a
+The site is built by MkDocs with the Material theme. The published files are committed under site/. It must be a
 multi-page documentation site, keep the research notice, show only the current
 product version from Cargo.toml, link to the repository, and keep the README
 constraints on collaboration and connectors. It must not invent a license or
@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
-SITE = ROOT / "_site"
+SITE = ROOT / "site"
 INDEX = SITE / "index.html"
 NOT_FOUND = SITE / "404.html"
 SEARCH = SITE / "search" / "search_index.json"
