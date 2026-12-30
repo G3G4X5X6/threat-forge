@@ -12413,10 +12413,18 @@ impl FileReportRows {
                     notes: row.notes.clone(),
                 })
                 .collect(),
+            // The stored technical report lists only active rule exceptions, because an expired
+            // one no longer skips its rule. Apply the same rule here so a report rendered from
+            // a file agrees with the report rendered from the stored model.
             exceptions: security
                 .and_then(|block| block.rule_exceptions.as_deref())
                 .unwrap_or(&[])
                 .iter()
+                .filter(|row| {
+                    let checked = normalize_exception_expiry(row.expires_at.as_deref())
+                        .unwrap_or_else(|_| row.expires_at.clone());
+                    exception_is_active(checked.as_deref(), &now())
+                })
                 .map(|row| report_engine::ReportException {
                     rule_id: row.rule_id.clone(),
                     reason: row.reason.clone(),
@@ -12632,5 +12640,62 @@ security:
             technical.contains("Gateway exposure score=16 status=open"),
             "{technical}"
         );
+    }
+
+    #[test]
+    fn file_report_lists_only_active_rule_exceptions() {
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-file-exceptions
+name: File report exceptions
+elements: []
+flows: []
+boundaries: []
+security:
+  rule_exceptions:
+    - id: ex-active
+      rule_id: RULE-ACTIVE
+      reason: active exception reason
+      expires_at: "2099-01-01"
+    - id: ex-expired
+      rule_id: RULE-EXPIRED
+      reason: expired exception reason
+      expires_at: "2020-01-01"
+    - id: ex-expired-stamp
+      rule_id: RULE-EXPIRED-STAMP
+      reason: expired timestamp reason
+      expires_at: "2020-01-01T00:00:00+08:00"
+    - id: ex-active-stamp
+      rule_id: RULE-ACTIVE-STAMP
+      reason: active timestamp reason
+      expires_at: "2099-01-01T00:00:00Z"
+    - id: ex-never
+      rule_id: RULE-NEVER
+      reason: never expires reason
+"#;
+        let technical = file_report(yaml, "technical").expect("technical");
+        let section = technical
+            .split("## Rule exceptions")
+            .nth(1)
+            .expect("rule exceptions section")
+            .split(
+                "
+## ",
+            )
+            .next()
+            .unwrap_or("");
+        assert!(
+            section.contains("RULE-ACTIVE — active exception reason (expires 2099-01-01)"),
+            "{technical}"
+        );
+        assert!(
+            section.contains("RULE-ACTIVE-STAMP — active timestamp reason"),
+            "{technical}"
+        );
+        assert!(
+            section.contains("RULE-NEVER — never expires reason"),
+            "{technical}"
+        );
+        assert!(!section.contains("RULE-EXPIRED"), "{technical}");
     }
 }
