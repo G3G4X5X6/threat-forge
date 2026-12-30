@@ -2788,6 +2788,16 @@ function Risks({ modelId }: { modelId: string }) {
   const coverageFor = (riskId: string) =>
     (coverage.data?.risks ?? []).find((row) => row.risk_id === riskId);
   const catalog = useWorkCatalog(modelId);
+  // The blocking view judges by the model's own release policy, the bar the gate endpoint and
+  // the publish transition use, so it lists what this model's gate would refuse over.
+  const storedGatePolicy = useQuery({
+    queryKey: ["gate-policy", modelId],
+    queryFn: () => client.gatePolicy(modelId),
+  });
+  const releasePolicy = useMemo(
+    () => parseGatePolicy(storedGatePolicy.data?.policy),
+    [storedGatePolicy.data],
+  );
   const [blockingOnly, setBlockingOnly] = useState(false);
   const [methodFilter, setMethodFilter] = useState("all");
   const [sortKey, setSortKey] = useState<RiskSortKey>("score");
@@ -2797,15 +2807,17 @@ function Risks({ modelId }: { modelId: string }) {
   // `allRows` is what the inspector walks, so a row stays selectable after a filter changes.
   const allRows = useMemo(() => q.data ?? [], [q.data]);
   const visibleRows = useMemo(
-    () => filterRisks(allRows, methodFilter, blockingOnly),
-    [allRows, methodFilter, blockingOnly],
+    () => filterRisks(allRows, methodFilter, blockingOnly, releasePolicy),
+    [allRows, methodFilter, blockingOnly, releasePolicy],
   );
   const rows = useMemo(
     () => sortRisks(visibleRows, sortKey, sortDirection),
     [visibleRows, sortKey, sortDirection],
   );
   const methodsPresent = useMemo(() => riskMethodsPresent(allRows), [allRows]);
-  const blockingCount = useMemo(() => allRows.filter(riskBlocksRelease).length, [allRows]);
+  const blockingCount = useMemo(() => allRows.filter((row) => riskBlocksRelease(row, releasePolicy)).length,
+    [allRows, releasePolicy],
+  );
   // Choosing a new key takes that key's own most useful direction, so a reader who asks for
   // "level" gets worst-first rather than A-Z of the band names. Asking for the column already in
   // order reverses it, which is what a second click on a header is expected to do.
