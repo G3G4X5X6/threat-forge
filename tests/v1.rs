@@ -16884,3 +16884,142 @@ async fn gate_policy_travels_through_export_import_and_snapshot_restore() {
         .await;
     assert_eq!(policy["policy"]["fail_on_level"], "medium", "{policy}");
 }
+
+#[tokio::test]
+async fn risk_model_ladder_travels_with_the_export_so_the_file_gate_agrees() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // The organization reads scores on the Likelihood x Impact ladder, where 12 is high.
+    let (status, matrix) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Org matrix", "definition": {"method": "matrix"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{matrix}");
+
+    let model_id = seed_project_model(&app, &token, "Matrix ladder carry").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({
+                "title": "Matrix high risk",
+                "breakdown": {"method": "matrix", "likelihood": 4, "impact": 3}
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    assert_eq!(risk["final_score"], 12, "{risk}");
+    assert_eq!(risk["level"], "high", "{risk}");
+
+    let (status, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{gate}");
+    assert_eq!(gate["allowed"], false, "{gate}");
+
+    // The stored executive report labels the risk with the band the gate judged it by.
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    assert!(body.contains("Matrix high risk (score 12, high)"), "{body}");
+
+    // Export carries the active risk model, so the file gate and the file report agree.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("risk_model:"), "{yaml}");
+    assert!(yaml.contains("method: matrix"), "{yaml}");
+
+    let decision =
+        application::file_gate(&yaml, &application::file_gate_policy(&yaml).unwrap()).unwrap();
+    assert!(!decision.allowed, "{decision:?}");
+    assert!(
+        decision
+            .blockers
+            .iter()
+            .any(|blocker| blocker.code == "open_high_risk"),
+        "{decision:?}"
+    );
+    let file_report = application::file_report(&yaml, "executive").unwrap();
+    assert!(
+        file_report.contains("Elevated — high risks remain open"),
+        "{file_report}"
+    );
+    assert!(
+        file_report.contains("Matrix high risk (score 12, high)"),
+        "{file_report}"
+    );
+
+    // A file written before the risk model travelled is still read on the DREAD ladder.
+    let older = yaml.split("risk_model:").next().unwrap().to_string();
+    let older_decision =
+        application::file_gate(&older, &application::file_gate_policy(&older).unwrap()).unwrap();
+    assert!(older_decision.allowed, "{older_decision:?}");
+
+    // Importing the export into another model does not change the organization's risk model.
+    let target = seed_project_model(&app, &token, "Matrix ladder copy").await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import"),
+            Some(json!({"content": yaml})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, copied_gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{target}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{copied_gate}");
+    assert_eq!(copied_gate["allowed"], false, "{copied_gate}");
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let defaults: Vec<&str> = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["is_default"] == true)
+        .filter_map(|row| row["name"].as_str())
+        .collect();
+    assert!(defaults.contains(&"Org matrix"), "{models}");
+}
