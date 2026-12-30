@@ -14833,3 +14833,299 @@ async fn treatment_coverage_counts_controls_linked_through_the_join_table() {
         assert_eq!(row["mitigating_controls"], 1, "{body}");
     }
 }
+
+async fn suppression_fixture(app: &TestApp, token: &str) -> (String, Vec<Value>) {
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Suppression expiry"})),
+            Some(token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Suppression model", "environment": "production", "profile": "web-api"})),
+            Some(token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap().to_string();
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(token, &model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(token),
+        )
+        .await;
+    let pending = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["status"] == "candidate")
+        .cloned()
+        .collect();
+    (model_id, pending)
+}
+
+async fn candidate_row(app: &TestApp, token: &str, model_id: &str, id: &str) -> Value {
+    let (_, candidates) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/candidates"),
+            None,
+            Some(token),
+        )
+        .await;
+    candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .cloned()
+        .expect("candidate row")
+}
+
+async fn candidate_in_inbox(app: &TestApp, token: &str, id: &str) -> Option<Value> {
+    let (_, inbox) = app
+        .json("GET", "/api/v1/candidates", None, Some(token))
+        .await;
+    inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .cloned()
+}
+
+#[tokio::test]
+async fn expired_suppression_returns_to_candidate_review() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    assert!(pending.len() >= 3, "{}", pending.len());
+    let total = pending.len() as i64;
+    let expired_id = pending[0]["id"].as_str().unwrap().to_string();
+    let current_id = pending[1]["id"].as_str().unwrap().to_string();
+    let forever_id = pending[2]["id"].as_str().unwrap().to_string();
+    let expired_title = pending[0]["title"].as_str().unwrap().to_string();
+
+    for (id, expiry) in [
+        (&expired_id, Some("2020-01-01T00:00:00Z")),
+        (&current_id, Some("2099-01-01")),
+        (&forever_id, None),
+    ] {
+        let mut body = json!({"reason": "temporary exception"});
+        if let Some(expiry) = expiry {
+            body["expires_at"] = json!(expiry);
+        }
+        let (status, suppressed) = app
+            .json(
+                "POST",
+                &format!("/api/v1/candidates/{id}/suppress"),
+                Some(body),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{suppressed}");
+    }
+
+    // A suppression still inside its window, and one without an expiry, stay reviewed.
+    assert_eq!(
+        candidate_row(&app, &token, &model_id, &current_id).await["status"],
+        "suppressed"
+    );
+    assert_eq!(
+        candidate_row(&app, &token, &model_id, &forever_id).await["status"],
+        "suppressed"
+    );
+    assert!(candidate_in_inbox(&app, &token, &current_id)
+        .await
+        .is_none());
+    assert!(candidate_in_inbox(&app, &token, &forever_id)
+        .await
+        .is_none());
+
+    // The suppression whose expiry has passed is pending review again everywhere.
+    let row = candidate_row(&app, &token, &model_id, &expired_id).await;
+    assert_eq!(row["status"], "candidate", "{row}");
+    assert_eq!(
+        row["suppression_expires_at"], "2020-01-01T00:00:00.000Z",
+        "{row}"
+    );
+    let inbox_row = candidate_in_inbox(&app, &token, &expired_id)
+        .await
+        .expect("expired suppression must return to the Candidates queue");
+    assert_eq!(inbox_row["status"], "candidate", "{inbox_row}");
+    let (_, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(
+        dash["open_candidates"],
+        total - 2,
+        "dashboard open_candidates must count the expired suppression: {dash}"
+    );
+
+    let (_, found) = app
+        .json(
+            "GET",
+            &format!("/api/v1/search?q={}", expired_title.replace(' ', "%20")),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        found["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["kind"] == "candidate" && hit["id"] == expired_id.as_str()),
+        "search must find the expired suppression as a pending candidate: {found}"
+    );
+
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "technical", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("");
+    let section = body.split("## Candidates").nth(1).unwrap_or("");
+    let section = section.split("\n## ").next().unwrap_or("");
+    assert!(
+        section.contains(&expired_title),
+        "technical report must list the expired suppression as awaiting review: {body}"
+    );
+
+    // A copy made from the export keeps the expired suppression pending review too.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains("suppression_expires_at"),
+        "export must carry the suppression expiry: {yaml}"
+    );
+    let copy_id = seed_project_model(&app, &token, "Suppression copy").await;
+    let (status, committed) = app.import_and_commit(&token, &copy_id, &yaml).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, copied) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{copy_id}/candidates"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let copied_rows = copied.as_array().unwrap();
+    let copied_expired = copied_rows
+        .iter()
+        .find(|c| c["title"] == expired_title.as_str())
+        .expect("copied candidate");
+    assert_eq!(
+        copied_expired["status"], "candidate",
+        "copied expired suppression must be pending review: {copied}"
+    );
+    let copied_current = copied_rows
+        .iter()
+        .find(|c| c["id"] == current_id.as_str() || c["suppression_expires_at"] == "2099-01-01")
+        .expect("copied current suppression");
+    assert_eq!(
+        copied_current["status"], "suppressed",
+        "copied unexpired suppression must stay suppressed: {copied}"
+    );
+
+    // It can be reviewed again: accepting it materializes the threat chain.
+    let (status, accepted) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{expired_id}/accept"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{accepted}");
+    assert_eq!(accepted["status"], "accepted", "{accepted}");
+}
+
+#[tokio::test]
+async fn suppression_expiry_is_validated_and_bulk_expiry_is_honored() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (model_id, pending) = suppression_fixture(&app, &token).await;
+    let first = pending[0]["id"].as_str().unwrap().to_string();
+    let second = pending[1]["id"].as_str().unwrap().to_string();
+
+    let (status, bad) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{first}/suppress"),
+            Some(json!({"reason": "bad date", "expires_at": "next quarter"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+
+    let (status, bulk) = app
+        .json(
+            "POST",
+            "/api/v1/candidates/bulk",
+            Some(json!({
+                "action": "suppress",
+                "ids": [first, second],
+                "reason": "bulk temporary exception",
+                "expires_at": "2020-06-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{bulk}");
+    for id in [&first, &second] {
+        let row = candidate_row(&app, &token, &model_id, id).await;
+        assert_eq!(row["status"], "candidate", "{row}");
+        assert!(
+            candidate_in_inbox(&app, &token, id).await.is_some(),
+            "bulk suppression past its date must be back in the Candidates queue"
+        );
+    }
+
+    // Re-suppressing with a future expiry takes it out of review again.
+    let (status, again) = app
+        .json(
+            "POST",
+            &format!("/api/v1/candidates/{first}/suppress"),
+            Some(
+                json!({"reason": "still out of scope", "expires_at": "2099-01-01T00:00:00+08:00"}),
+            ),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["status"], "suppressed", "{again}");
+    assert!(candidate_in_inbox(&app, &token, &first).await.is_none());
+}

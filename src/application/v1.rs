@@ -196,16 +196,37 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
             .fetch_one(pool)
             .await?
     };
-    let open_candidates = count_scoped(
-        pool,
-        ctx,
-        "SELECT COUNT(*) FROM threat_candidates WHERE organization_id=? AND status='candidate'",
-        "model_id",
-    )
-    .await?;
+    // A suppression past its expiry is pending review again, so it counts like any other
+    // candidate still waiting for a decision.
+    let pending = super::pending_candidate_sql("");
+    let now = crate::ids::now();
+    let today = now[..10].to_string();
+    let open_candidates: i64 = if ctx.has(Permission::ModelRead) {
+        let sql =
+            format!("SELECT COUNT(*) FROM threat_candidates WHERE organization_id=? AND {pending}");
+        crate::sql_scalar!(&sql)
+            .bind(org)
+            .bind(&today)
+            .bind(&now)
+            .fetch_one(pool)
+            .await?
+    } else {
+        let sql = format!(
+            "SELECT COUNT(*) FROM threat_candidates WHERE organization_id=? AND {pending} AND {}",
+            model_visibility_sql("model_id")
+        );
+        crate::sql_scalar!(&sql)
+            .bind(org)
+            .bind(&today)
+            .bind(&now)
+            .bind(org)
+            .bind(user)
+            .bind(user)
+            .fetch_one(pool)
+            .await?
+    };
     // Match the Risks inbox and release gate: an accepted risk whose latest review date
     // has passed is open work again, so Projects work hints cannot under-count the queue.
-    let today = crate::ids::now()[..10].to_string();
     let open_risks: i64 = if ctx.has(Permission::ModelRead) {
         crate::sql_scalar!(
             "SELECT COUNT(*) FROM risks r WHERE r.organization_id=? AND (
@@ -359,14 +380,16 @@ pub async fn list_candidates_inbox(
 ) -> AppResult<Vec<crate::domain::CandidateInboxItem>> {
     let assignee = assignee.map(str::trim).filter(|value| !value.is_empty());
     let mut sql = String::from(
-        "SELECT c.id, c.organization_id, c.model_id, c.title, c.severity, c.rule_id, c.status, c.assignee,
+        "SELECT c.id, c.organization_id, c.model_id, c.title, c.severity, c.rule_id,
+                CASE WHEN c.status = 'suppressed' THEN 'candidate' ELSE c.status END AS status, c.assignee,
                 tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
                 c.updated_at
          FROM threat_candidates c
          JOIN threat_models tm ON tm.id = c.model_id AND tm.organization_id = c.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = c.organization_id
-         WHERE c.organization_id = ? AND c.status = 'candidate'",
+         WHERE c.organization_id = ? AND ",
     );
+    sql.push_str(&super::pending_candidate_sql("c"));
     let scoped = !ctx.has(Permission::ModelRead);
     if scoped {
         sql.push_str(" AND ");
@@ -377,8 +400,12 @@ pub async fn list_candidates_inbox(
     }
     sql.push_str(" ORDER BY c.updated_at DESC");
     let sql = crate::db::translate(&sql).into_owned();
-    let mut query =
-        sqlx::query_as::<_, crate::domain::CandidateInboxItem>(&sql).bind(&ctx.organization_id);
+    let now = crate::ids::now();
+    let today = now[..10].to_string();
+    let mut query = sqlx::query_as::<_, crate::domain::CandidateInboxItem>(&sql)
+        .bind(&ctx.organization_id)
+        .bind(&today)
+        .bind(&now);
     if scoped {
         query = query
             .bind(&ctx.organization_id)
@@ -1539,15 +1566,20 @@ pub async fn attack_coverage(
 ) -> AppResult<crate::domain::AttackCoverage> {
     let model = get_model(pool, ctx, model_id).await?;
     let (meta, catalog) = load_attack_catalog_from_db(pool).await?;
+    let now = crate::ids::now();
+    let today = now[..10].to_string();
     let candidates: Vec<(String, String)> = sqlx::query_as(
-        crate::db::translate(
+        crate::db::translate(&format!(
             "SELECT id, taxonomy_json FROM threat_candidates
-         WHERE model_id=? AND organization_id=? AND status='candidate'",
-        )
+         WHERE model_id=? AND organization_id=? AND {}",
+            super::pending_candidate_sql("")
+        ))
         .as_ref(),
     )
     .bind(&model.id)
     .bind(&ctx.organization_id)
+    .bind(&today)
+    .bind(&now)
     .fetch_all(pool)
     .await?;
     let threats: Vec<(String, String)> = sqlx::query_as(
@@ -2281,10 +2313,11 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
         });
     }
 
-    let mut candidate_sql = String::from(
+    let mut candidate_sql = format!(
         "SELECT id, title, model_id, rule_id FROM threat_candidates
-         WHERE organization_id=? AND status='candidate'
+         WHERE organization_id=? AND {}
            AND (lower(title) LIKE ? OR lower(rule_id) LIKE ?)",
+        super::pending_candidate_sql("")
     );
     if scope_models {
         candidate_sql.push_str(" AND ");
@@ -2292,8 +2325,12 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
     }
     candidate_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
     let candidate_sql = crate::db::translate(&candidate_sql).into_owned();
+    let search_now = crate::ids::now();
+    let search_today = search_now[..10].to_string();
     let mut candidate_query = sqlx::query_as::<_, (String, String, String, String)>(&candidate_sql)
         .bind(&ctx.organization_id)
+        .bind(&search_today)
+        .bind(&search_now)
         .bind(&pattern)
         .bind(&pattern);
     if scope_models {

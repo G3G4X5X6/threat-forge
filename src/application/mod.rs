@@ -3959,6 +3959,84 @@ pub async fn run_analysis_job(
     Ok(hits)
 }
 
+/// SQL predicate for a candidate that is waiting for review, on alias `alias`.
+///
+/// A suppression carries an optional `suppression_expires_at`, the same shelf life a rule
+/// exception has. Once that moment has passed the suppression no longer holds, so the candidate
+/// is pending review again even though its stored status still reads `suppressed`. A date-only
+/// expiry (`YYYY-MM-DD`) lasts through that day, matching acceptance review dates; a timestamp
+/// expires once it is at or before now. Binds: today (`YYYY-MM-DD`), then now (RFC3339 UTC).
+pub(crate) fn pending_candidate_sql(alias: &str) -> String {
+    let prefix = if alias.is_empty() {
+        String::new()
+    } else {
+        format!("{alias}.")
+    };
+    format!(
+        "({prefix}status = 'candidate' OR ({prefix}status = 'suppressed'            AND NULLIF(TRIM({prefix}suppression_expires_at), '') IS NOT NULL            AND ((LENGTH(TRIM({prefix}suppression_expires_at)) = 10                  AND SUBSTR(TRIM({prefix}suppression_expires_at), 1, 10) < ?)                 OR (LENGTH(TRIM({prefix}suppression_expires_at)) <> 10                  AND TRIM({prefix}suppression_expires_at) <= ?))))"
+    )
+}
+
+fn candidate_awaits_review(candidate: &crate::domain::ThreatCandidate) -> bool {
+    if candidate.status == "candidate" {
+        return true;
+    }
+    if candidate.status != "suppressed" {
+        return false;
+    }
+    let now = now();
+    let today = now[..10].to_string();
+    suppression_has_expired(candidate.suppression_expires_at.as_deref(), &today, &now)
+}
+
+/// Rust twin of [`pending_candidate_sql`] for rows already loaded.
+pub(crate) fn suppression_has_expired(expires_at: Option<&str>, today: &str, now: &str) -> bool {
+    let Some(raw) = expires_at.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    if raw.len() == 10 {
+        return raw < today;
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        let normalized = parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        return normalized.as_str() <= now;
+    }
+    raw <= now
+}
+
+/// A candidate whose suppression has run out is shown as pending review again, so the Review
+/// tab, reports, and the Findings Center agree. The stored suppression reason and expiry stay
+/// on the row as the record of the earlier decision.
+pub(crate) fn reopen_expired_suppression(candidate: &mut crate::domain::ThreatCandidate) {
+    if candidate.status == "suppressed" {
+        let now = now();
+        let today = now[..10].to_string();
+        if suppression_has_expired(candidate.suppression_expires_at.as_deref(), &today, &now) {
+            candidate.status = "candidate".into();
+        }
+    }
+}
+
+/// Suppression expiry accepts a `YYYY-MM-DD` date or an RFC3339 timestamp, stored normalized.
+fn normalize_suppression_expiry(raw: Option<&str>) -> AppResult<Option<String>> {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if raw.len() == 10 && chrono::NaiveDate::parse_from_str(raw, "%Y-%m-%d").is_ok() {
+        return Ok(Some(raw.to_string()));
+    }
+    let parsed = chrono::DateTime::parse_from_rfc3339(raw).map_err(|_| {
+        AppError::Validation("expires_at must be a YYYY-MM-DD date or an RFC3339 timestamp".into())
+    })?;
+    Ok(Some(
+        parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    ))
+}
+
 async fn active_exception_rule_ids(
     pool: &DbPool,
     organization_id: &str,
@@ -4262,17 +4340,22 @@ pub async fn list_candidates(
     model_id: &str,
 ) -> AppResult<Vec<ThreatCandidate>> {
     let _ = get_model(pool, ctx, model_id).await?;
-    Ok(crate::sql_as!(ThreatCandidate,
+    let rows: Vec<ThreatCandidate> = crate::sql_as!(ThreatCandidate,
         "SELECT * FROM threat_candidates WHERE model_id=? AND organization_id=? ORDER BY created_at DESC",
     )
     .bind(model_id)
     .bind(&ctx.organization_id)
     .fetch_all(pool)
-    .await?)
+    .await?;
+    let mut rows = rows;
+    for row in &mut rows {
+        reopen_expired_suppression(row);
+    }
+    Ok(rows)
 }
 
 async fn get_candidate(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<ThreatCandidate> {
-    crate::sql_as!(
+    let mut candidate = crate::sql_as!(
         ThreatCandidate,
         "SELECT * FROM threat_candidates WHERE id=? AND organization_id=?",
     )
@@ -4280,7 +4363,9 @@ async fn get_candidate(pool: &DbPool, ctx: &TenantCtx, id: &str) -> AppResult<Th
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
     .await?
-    .ok_or_else(|| AppError::NotFound("candidate".into()))
+    .ok_or_else(|| AppError::NotFound("candidate".into()))?;
+    reopen_expired_suppression(&mut candidate);
+    Ok(candidate)
 }
 
 pub async fn review_candidate(
@@ -4292,7 +4377,7 @@ pub async fn review_candidate(
 ) -> AppResult<ThreatCandidate> {
     let candidate = get_candidate(pool, ctx, id).await?;
     let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
-    if candidate.status != "candidate" {
+    if !candidate_awaits_review(&candidate) {
         return Err(AppError::Conflict("candidate already reviewed".into()));
     }
     let ts = now();
@@ -4347,7 +4432,7 @@ pub async fn review_candidate(
                 "UPDATE threat_candidates SET status='suppressed', suppression_reason=?, suppression_expires_at=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
             )
             .bind(&body.reason)
-            .bind(&body.expires_at)
+            .bind(normalize_suppression_expiry(body.expires_at.as_deref())?)
             .bind(&ctx.user_id)
             .bind(&ts)
             .bind(&ts)
@@ -4383,7 +4468,7 @@ pub async fn patch_candidate(
 ) -> AppResult<ThreatCandidate> {
     let candidate = get_candidate(pool, ctx, id).await?;
     let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
-    if candidate.status != "candidate" {
+    if !candidate_awaits_review(&candidate) {
         return Err(AppError::Conflict("candidate already reviewed".into()));
     }
     let mut severity = candidate.severity.clone();
@@ -4467,11 +4552,16 @@ pub async fn review_candidates_bulk(
         reason: body.reason.clone(),
         expires_at: body.expires_at.clone(),
     };
+    let suppression_expiry = if action == "suppress" {
+        normalize_suppression_expiry(body.expires_at.as_deref())?
+    } else {
+        None
+    };
     let mut candidates = Vec::with_capacity(ids.len());
     for id in &ids {
         let candidate = get_candidate(pool, ctx, id).await?;
         let _ = get_model_for(pool, ctx, &candidate.model_id, Permission::ThreatReview).await?;
-        if candidate.status != "candidate" {
+        if !candidate_awaits_review(&candidate) {
             return Err(AppError::Conflict("candidate already reviewed".into()));
         }
         if action == "reject" && preview.reason.as_deref().unwrap_or("").trim().is_empty() {
@@ -4556,7 +4646,7 @@ pub async fn review_candidates_bulk(
                     "UPDATE threat_candidates SET status='suppressed', suppression_reason=?, suppression_expires_at=?, reviewed_by=?, reviewed_at=?, updated_at=? WHERE id=? AND organization_id=?",
                 )
                 .bind(&preview.reason)
-                .bind(&preview.expires_at)
+                .bind(&suppression_expiry)
                 .bind(&ctx.user_id)
                 .bind(&ts)
                 .bind(&ts)
@@ -11929,7 +12019,19 @@ impl FileReportRows {
                     library_id: row.library_id.clone(),
                     fingerprint: row.fingerprint.clone(),
                     title: row.title.clone(),
-                    status: row.status.clone(),
+                    // An expired suppression is pending review again, as it is in the workspace.
+                    status: if row.status == "suppressed" && {
+                        let now = now();
+                        suppression_has_expired(
+                            row.suppression_expires_at.as_deref(),
+                            &now[..10],
+                            &now,
+                        )
+                    } {
+                        "candidate".to_string()
+                    } else {
+                        row.status.clone()
+                    },
                     severity: row.severity.clone(),
                     confidence: row.confidence,
                     generated_by: row.generated_by.clone(),

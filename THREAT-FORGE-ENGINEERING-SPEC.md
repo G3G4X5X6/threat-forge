@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.10)
-Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, and closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.11)
+Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation, and candidate suppressions past their `suppression_expires_at` returning to pending review in the Review tab, Candidates queue, dashboard counts, search, and reports. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,13 +81,13 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.10**.
+Current version: **2.0.11**.
 
 ## What you can do
 
 - **Architecture canvas.** Draw the system under review. The canonical model is the source of truth; the canvas is a view of that model.
 - **YAML rules.** Analyze the model with rule packs written in the built-in expression DSL, including `rule test` and `rule simulate`.
-- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own.
+- **Human review of threat candidates.** Candidates are accepted, rejected, or suppressed by a reviewer. Rules do not create threats on their own. A suppression can carry an expiry; once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports.
 - **Deterministic attack paths.** Attack-path reasoning over the architecture graph: entry-to-asset paths, with ATT&CK techniques inferred on each hop. Paths are suggestions for review. No path creates a threat without human acceptance.
 - **ATT&CK Attack View.** Coverage matrix, Navigator export, and path-linked highlighting. Selecting a path highlights its techniques and architecture elements.
 - **Code-to-threat-model drafts.** OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft. The draft still goes through import review before it is committed.
@@ -1622,6 +1622,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.11** treats a candidate suppression as a decision with a shelf life, the way rule exceptions and risk acceptances already are: once `suppression_expires_at` has passed, the candidate is pending review again. It returns to the Findings Center Candidates queue, counts in dashboard `open_candidates`, shows as `candidate` on the model Review tab, appears in candidate search and in the technical report's candidate list, and can be accepted, rejected, or suppressed again. A suppression with no expiry, or one whose expiry is still ahead, stays suppressed. Suppression expiry accepts a `YYYY-MM-DD` date (valid through that day) or an RFC3339 timestamp, and rejects anything else. Model exports keep the suppression expiry, so an imported copy behaves the same.
 
 > **2.0.10** keeps acceptance review dates through model export, import, and snapshot restore: exported treatment records carry `accept_expires_at`, and import writes it back, so a copy or a restored snapshot of an expired acceptance stays in the Findings Center Risks queue and keeps blocking the release gate. The release gate posture and the executive report now count expired accepted high/critical risks as open, and an expired acceptance of any level no longer leaves the posture reading "Acceptable pending remaining treatments" while the gate blocks release.
 
