@@ -460,7 +460,10 @@ pub async fn list_risks_inbox(
     let mut sql = String::from(
         "SELECT r.id, r.organization_id, r.model_id, r.threat_id, r.scenario_id, r.title, r.status,
                 r.scoring_method, r.final_score, r.updated_at,
-                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name
+                tm.name AS model_name, tm.project_id AS project_id, p.name AS project_name,
+                (SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS accept_expires_at
          FROM risks r
          JOIN threat_models tm ON tm.id = r.model_id AND tm.organization_id = r.organization_id
          JOIN projects p ON p.id = tm.project_id AND p.organization_id = r.organization_id
@@ -2353,8 +2356,12 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
     }
 
     let mut risk_sql = String::from(
-        "SELECT id, title, model_id, status FROM risks
-         WHERE organization_id=? AND lower(title) LIKE ?",
+        "SELECT r.id, r.title, r.model_id, r.status,
+                (SELECT NULLIF(TRIM(t.accept_expires_at), '') FROM risk_treatments t
+                  WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                  ORDER BY t.created_at DESC, t.id DESC LIMIT 1) AS accept_expires_at
+         FROM risks r
+         WHERE r.organization_id=? AND lower(r.title) LIKE ?",
     );
     if scope_models {
         risk_sql.push_str(" AND ");
@@ -2362,9 +2369,10 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
     }
     risk_sql.push_str(" ORDER BY updated_at DESC LIMIT 8");
     let risk_sql = crate::db::translate(&risk_sql).into_owned();
-    let mut risk_query = sqlx::query_as::<_, (String, String, String, String)>(&risk_sql)
-        .bind(&ctx.organization_id)
-        .bind(&pattern);
+    let mut risk_query =
+        sqlx::query_as::<_, (String, String, String, String, Option<String>)>(&risk_sql)
+            .bind(&ctx.organization_id)
+            .bind(&pattern);
     if scope_models {
         risk_query = risk_query
             .bind(&ctx.organization_id)
@@ -2372,12 +2380,25 @@ pub async fn search(pool: &DbPool, ctx: &TenantCtx, query: &str) -> AppResult<Se
             .bind(&ctx.user_id);
     }
     let risks = risk_query.fetch_all(pool).await?;
-    for (id, title, model_id, status) in risks {
+    let risk_today = now()[..10].to_string();
+    for (id, title, model_id, status, accept_expires_at) in risks {
+        // Say the same thing the technical report says: an accepted risk whose review date has
+        // passed is open work again, so the hit must not read as a settled acceptance.
+        let subtitle = match accept_expires_at
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            Some(expires) if status == "accepted" && expires < risk_today.as_str() => {
+                format!("accepted (expired {expires})")
+            }
+            _ => status,
+        };
         hits.push(SearchHit {
             kind: "risk".into(),
             id: id.clone(),
             title,
-            subtitle: Some(status),
+            subtitle: Some(subtitle),
             model_id: Some(model_id.clone()),
             project_id: None,
             href: format!("/models/{model_id}?tab=risks&selected={id}"),
