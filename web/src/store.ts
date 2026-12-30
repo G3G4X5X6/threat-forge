@@ -28,10 +28,13 @@ type ToastLevel = "info" | "ok" | "warn" | "error";
 
 type Toast = { id: string; message: string; level: ToastLevel };
 
+type EvidenceRelate = { type: string; id: string };
+
 type UiState = {
   tab: WorkspaceTab;
   commandOpen: boolean;
   selectedId: string | null;
+  evidenceRelate: EvidenceRelate | null;
   focusIds: string[];
   issues: Issue[];
   toasts: Toast[];
@@ -40,6 +43,7 @@ type UiState = {
   setTab: (tab: WorkspaceTab) => void;
   setCommandOpen: (open: boolean) => void;
   setSelectedId: (id: string | null) => void;
+  setEvidenceRelate: (relate: EvidenceRelate | null) => void;
   setFocusIds: (ids: string[]) => void;
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
@@ -52,6 +56,7 @@ export const useUi = create<UiState>((set) => ({
   tab: "canvas",
   commandOpen: false,
   selectedId: null,
+  evidenceRelate: null,
   focusIds: [],
   issues: [],
   toasts: [],
@@ -60,6 +65,7 @@ export const useUi = create<UiState>((set) => ({
   setTab: (tab) => set({ tab }),
   setCommandOpen: (commandOpen) => set({ commandOpen }),
   setSelectedId: (selectedId) => set({ selectedId }),
+  setEvidenceRelate: (evidenceRelate) => set({ evidenceRelate }),
   setFocusIds: (focusIds) => set({ focusIds }),
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
