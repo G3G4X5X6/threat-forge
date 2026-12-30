@@ -9,7 +9,7 @@ Commands:
 - `analyze`
 - `validate`
 - `report` (reads the same wrappers as import; prints Markdown from the file's security records, including findings and risks. Catalog evidence requirements are omitted because the CLI has no control catalog. File attachment bytes are not in the file.)
-- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the built-in DREAD ladder and `--fail-on-level` is the portable control — `--fail-on-score` is a numeric floor for callers that want one)
+- `gate` (answers whether a release is allowed for a canonical model file: the same default policy the report prints and the publish transition enforces. `--fail-on-level`, `--fail-on-score`, `--fail-on-severity`, `--require-controls-verified` and `--json` adjust or format the answer. A flag that is not passed leaves that field of the file's policy alone, and `--require-controls-verified=false` lifts a requirement the file's policy sets; every blocker is printed with its code and record id. A file carries no risk model, so scores are read against the built-in DREAD ladder and `--fail-on-level` is the portable control — `--fail-on-score` is a numeric floor for callers that want one)
 - `rule test`
 - `rule simulate`
 - `attack extract` (STIX 2.1 file → slim Enterprise JSON; no network)

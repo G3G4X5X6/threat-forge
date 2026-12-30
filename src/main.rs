@@ -79,8 +79,16 @@ enum Commands {
         /// Lowest finding severity that blocks.
         #[arg(long)]
         fail_on_severity: Option<String>,
-        #[arg(long)]
-        require_controls_verified: bool,
+        /// Require every control implementation to be verified or not applicable.
+        /// Without the flag, the policy the file carries decides; pass
+        /// `--require-controls-verified=false` to lift that requirement for this question.
+        #[arg(
+            long,
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "true"
+        )]
+        require_controls_verified: Option<bool>,
         #[arg(long)]
         json: bool,
     },
@@ -248,7 +256,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(severity) = fail_on_severity {
                 policy.fail_on_finding_severity = severity;
             }
-            policy.require_controls_verified = require_controls_verified;
+            // A flag that was not passed is not an override: the file's own policy stays in
+            // force, the way an absent API query parameter leaves the stored policy alone.
+            if let Some(required) = require_controls_verified {
+                policy.require_controls_verified = required;
+            }
             let decision = match application::file_gate(&text, &policy) {
                 Ok(decision) => decision,
                 Err(err) => {
