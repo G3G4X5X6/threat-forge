@@ -175,13 +175,24 @@ function CanvasInner({
   // first render (always an empty selection) must not wipe what was remembered.
   const setCanvasSelectionIds = useUi((s) => s.setCanvasSelectionIds);
   const selectionRemembered = useRef(false);
+  // The workspace keeps the canvas mounted when another model is opened, so drop the local
+  // selection then; otherwise it would be remembered again as a selection of the new model.
+  const selectionModelRef = useRef(modelId);
   useEffect(() => {
     if (!selectionRemembered.current) {
       selectionRemembered.current = true;
       return;
     }
-    setCanvasSelectionIds(idsOfSelection(selected));
-  }, [selected, setCanvasSelectionIds]);
+    if (selectionModelRef.current !== modelId) {
+      // Another model was opened while the canvas stayed mounted: drop the local selection and
+      // do not remember it as the new model's. The old model's remembered ids stay tagged with
+      // the old model, so the new model's threat forms read no canvas selection.
+      selectionModelRef.current = modelId;
+      setSelected(null);
+      return;
+    }
+    setCanvasSelectionIds(idsOfSelection(selected), modelId);
+  }, [selected, setCanvasSelectionIds, modelId]);
   const [overlayMode, setOverlayMode] = useState<OverlayMode>("threats");
   const [tool, setTool] = useState<CanvasTool>("select");
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
@@ -530,6 +541,9 @@ function CanvasInner({
       if (action === "ignore" || action === null) return;
       if (action === "escape") {
         setSelected(null);
+        // After the canvas tab was closed and reopened, the local selection starts empty while the
+        // store still remembers the earlier one, so clear the remembered selection explicitly.
+        setCanvasSelectionIds([], modelId);
         return;
       }
       if (action === "next-stride") {
@@ -572,7 +586,7 @@ function CanvasInner({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [arrangeGraph, copySelection, locked, pasteFragment, redoSheet, undoSheet, walkStride]);
+  }, [arrangeGraph, copySelection, locked, modelId, pasteFragment, redoSheet, setCanvasSelectionIds, undoSheet, walkStride]);
 
   useEffect(() => {
     setSheetCommands([
@@ -1131,6 +1145,9 @@ function CanvasInner({
                 onPaneClick={() => {
                   closePaneMenu();
                   setSelected(null);
+                  // Same as Escape: an empty local selection after a remount must still clear what
+                  // the store remembers for the threat forms.
+                  setCanvasSelectionIds([], modelId);
                   setFocusIds([]);
                   setConnectFrom(null);
                   setNodes((nds) => nds.map((n) => ({ ...n, selected: false })));

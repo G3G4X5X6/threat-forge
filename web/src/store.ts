@@ -33,6 +33,9 @@ type EvidenceRelate = { type: string; id: string };
 /** A threat carried from its detail view into the risk or scenario form. */
 export type ThreatHandoff = { target: "risk" | "scenario"; threatId: string; threatTitle: string };
 
+/** A threat carried from a risk's detail view into the Add control toolbar. */
+export type ControlHandoff = { threatId: string };
+
 type UiState = {
   tab: WorkspaceTab;
   commandOpen: boolean;
@@ -41,7 +44,10 @@ type UiState = {
   focusIds: string[];
   /** Ids selected on the architecture canvas, kept while other tabs are open. */
   canvasSelectionIds: string[];
+  /** The model the remembered canvas selection was made in; ids never apply to another model. */
+  canvasSelectionModelId: string | null;
   threatHandoff: ThreatHandoff | null;
+  controlHandoff: ControlHandoff | null;
   issues: Issue[];
   toasts: Toast[];
   extraCommands: PaletteCommand[];
@@ -51,8 +57,9 @@ type UiState = {
   setSelectedId: (id: string | null) => void;
   setEvidenceRelate: (relate: EvidenceRelate | null) => void;
   setFocusIds: (ids: string[]) => void;
-  setCanvasSelectionIds: (ids: string[]) => void;
+  setCanvasSelectionIds: (ids: string[], modelId: string) => void;
   setThreatHandoff: (handoff: ThreatHandoff | null) => void;
+  setControlHandoff: (handoff: ControlHandoff | null) => void;
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
   setSheetCommands: (commands: PaletteCommand[]) => void;
@@ -67,7 +74,9 @@ export const useUi = create<UiState>((set) => ({
   evidenceRelate: null,
   focusIds: [],
   canvasSelectionIds: [],
+  canvasSelectionModelId: null,
   threatHandoff: null,
+  controlHandoff: null,
   issues: [],
   toasts: [],
   extraCommands: [],
@@ -77,8 +86,10 @@ export const useUi = create<UiState>((set) => ({
   setSelectedId: (selectedId) => set({ selectedId }),
   setEvidenceRelate: (evidenceRelate) => set({ evidenceRelate }),
   setFocusIds: (focusIds) => set({ focusIds }),
-  setCanvasSelectionIds: (canvasSelectionIds) => set({ canvasSelectionIds }),
+  setCanvasSelectionIds: (canvasSelectionIds, canvasSelectionModelId) =>
+    set({ canvasSelectionIds, canvasSelectionModelId }),
   setThreatHandoff: (threatHandoff) => set({ threatHandoff }),
+  setControlHandoff: (controlHandoff) => set({ controlHandoff }),
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
   setSheetCommands: (sheetCommands) => set({ sheetCommands }),
