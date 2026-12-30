@@ -236,7 +236,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             json,
         } => {
             let text = std::fs::read_to_string(&model)?;
-            let mut policy = threat_forge::engines::gate::GatePolicy::default();
+            // A file exported from a stored model carries that model's release policy; start
+            // from it, the way the API starts a query override from the stored policy.
+            let mut policy = threat_forge::application::file_gate_policy(&text)?;
             if let Some(level) = fail_on_level {
                 policy.fail_on_level = level;
             }

@@ -68,6 +68,27 @@ pub struct CanonicalModel {
     /// change it, and restore does not fire the publish analysis trigger.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
+    /// Release gate policy. Present on export and revision snapshots: the stored policy
+    /// object when the model has one of its own, or null when the platform defaults are in
+    /// force, so restore can roll the bar back in either direction. Older files omit it and
+    /// leave the stored policy alone.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_gate_policy",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gate_policy: Option<Option<crate::engines::gate::GatePolicy>>,
+}
+
+/// Tells a missing gate_policy (outer None: leave the stored policy alone) apart from an
+/// explicit null gate_policy (inner None: the platform defaults).
+fn deserialize_present_gate_policy<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<crate::engines::gate::GatePolicy>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<crate::engines::gate::GatePolicy>::deserialize(deserializer).map(Some)
 }
 
 /// Compact domain-object fingerprint stored inside revision snapshots for Compare.
@@ -643,6 +664,7 @@ impl CanonicalModel {
             profile: None,
             architecture_locked: None,
             status: None,
+            gate_policy: None,
         }
     }
 }
@@ -1472,6 +1494,7 @@ mod tests {
             profile: None,
             architecture_locked: None,
             status: None,
+            gate_policy: None,
         }
     }
 
