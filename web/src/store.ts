@@ -30,12 +30,18 @@ type Toast = { id: string; message: string; level: ToastLevel };
 
 type EvidenceRelate = { type: string; id: string };
 
+/** A threat carried from its detail view into the risk or scenario form. */
+export type ThreatHandoff = { target: "risk" | "scenario"; threatId: string; threatTitle: string };
+
 type UiState = {
   tab: WorkspaceTab;
   commandOpen: boolean;
   selectedId: string | null;
   evidenceRelate: EvidenceRelate | null;
   focusIds: string[];
+  /** Ids selected on the architecture canvas, kept while other tabs are open. */
+  canvasSelectionIds: string[];
+  threatHandoff: ThreatHandoff | null;
   issues: Issue[];
   toasts: Toast[];
   extraCommands: PaletteCommand[];
@@ -45,6 +51,8 @@ type UiState = {
   setSelectedId: (id: string | null) => void;
   setEvidenceRelate: (relate: EvidenceRelate | null) => void;
   setFocusIds: (ids: string[]) => void;
+  setCanvasSelectionIds: (ids: string[]) => void;
+  setThreatHandoff: (handoff: ThreatHandoff | null) => void;
   setIssues: (issues: Issue[]) => void;
   setExtraCommands: (commands: PaletteCommand[]) => void;
   setSheetCommands: (commands: PaletteCommand[]) => void;
@@ -58,6 +66,8 @@ export const useUi = create<UiState>((set) => ({
   selectedId: null,
   evidenceRelate: null,
   focusIds: [],
+  canvasSelectionIds: [],
+  threatHandoff: null,
   issues: [],
   toasts: [],
   extraCommands: [],
@@ -67,6 +77,8 @@ export const useUi = create<UiState>((set) => ({
   setSelectedId: (selectedId) => set({ selectedId }),
   setEvidenceRelate: (evidenceRelate) => set({ evidenceRelate }),
   setFocusIds: (focusIds) => set({ focusIds }),
+  setCanvasSelectionIds: (canvasSelectionIds) => set({ canvasSelectionIds }),
+  setThreatHandoff: (threatHandoff) => set({ threatHandoff }),
   setIssues: (issues) => set({ issues }),
   setExtraCommands: (extraCommands) => set({ extraCommands }),
   setSheetCommands: (sheetCommands) => set({ sheetCommands }),

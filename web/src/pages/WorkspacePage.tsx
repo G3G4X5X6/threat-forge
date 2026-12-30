@@ -28,6 +28,12 @@ import {
   type RequirementEditDraft,
   type RequirementVerifyDraft,
 } from "../lib/security-requirements";
+import {
+  defaultElementSelection,
+  riskTitleForThreat,
+  sameElementIds,
+  threatElementIds,
+} from "../lib/threat-elements";
 import { client, CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import {
   gateScoreUnit,
@@ -1862,16 +1868,67 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
   );
 }
 
+/// Architecture elements picked by name for a threat, the same checkbox list the requirement
+/// editor uses, instead of typing raw element ids.
+function ThreatElementPicker({
+  label,
+  elements,
+  selected,
+  onChange,
+  hint,
+}: {
+  label: string;
+  elements: Array<{ id: string; name: string }>;
+  selected: string[];
+  onChange: (next: string[]) => void;
+  hint?: string;
+}) {
+  return (
+    <div className="stack-sm">
+      <span className="kicker">Architecture elements</span>
+      {hint ? <span className="muted">{hint}</span> : null}
+      {elements.length === 0 ? (
+        <p className="kicker">No architecture elements in this model yet.</p>
+      ) : (
+        <div className="row-sm" role="group" aria-label={label}>
+          {elements.map((el) => (
+            <label key={el.id} className="check">
+              <input
+                type="checkbox"
+                checked={selected.includes(el.id)}
+                onChange={() => onChange(toggleElementId(selected, el.id))}
+              />
+              {el.name}
+            </label>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" | "scenario"; empty: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
   const setSelectedId = useUi((s) => s.setSelectedId);
+  const setTab = useUi((s) => s.setTab);
+  const canvasSelectionIds = useUi((s) => s.canvasSelectionIds);
+  const threatHandoff = useUi((s) => s.threatHandoff);
+  const setThreatHandoff = useUi((s) => s.setThreatHandoff);
   const [filter, setFilter] = useState("");
   const selectedId = useUi((s) => s.selectedId);
   const queryKey = kind === "threat" ? "threats" : "scenarios";
   const loader = kind === "threat" ? client.threats : client.scenarios;
   const q = useQuery({ queryKey: [queryKey, modelId], queryFn: () => loader(modelId) });
   const catalog = useWorkCatalog(modelId);
+  const architecture = useQuery({
+    queryKey: ["architecture", modelId],
+    queryFn: () => client.architecture(modelId),
+  });
+  const elementOptions = useMemo(
+    () => (architecture.data?.elements ?? []).map((el) => ({ id: el.id, name: el.name })),
+    [architecture.data],
+  );
   const rows = useMemo(() => {
     const query = filter.trim().toLowerCase();
     return (q.data ?? []).filter((row) => JSON.stringify(row).toLowerCase().includes(query));
@@ -1891,6 +1948,12 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   const [newThreatStride, setNewThreatStride] = useState("");
   const [newScenarioTitle, setNewScenarioTitle] = useState("");
   const [newScenarioActor, setNewScenarioActor] = useState("");
+  // null means "not touched yet", so the picker follows the canvas selection until the analyst
+  // changes it; after a threat is recorded it goes back to following the canvas.
+  const [newThreatElements, setNewThreatElements] = useState<string[] | null>(null);
+  const newThreatPicked =
+    newThreatElements ?? defaultElementSelection(canvasSelectionIds, elementOptions);
+  const [threatElements, setThreatElements] = useState<string[]>([]);
   const taxonomyCatalog = useQuery({
     queryKey: ["taxonomy"],
     queryFn: () => client.taxonomy(),
@@ -1899,7 +1962,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   // Seeded from a projection rather than the row object so a list refetch cannot discard edits.
   const threatEdit = useRecordSnapshot(
     selected,
-    `${selected?.id ?? ""}|${selected?.status ?? ""}|${selected?.taxonomy_json ?? ""}|${JSON.stringify(selected?.taxonomy ?? null)}`,
+    `${selected?.id ?? ""}|${selected?.status ?? ""}|${selected?.taxonomy_json ?? ""}|${JSON.stringify(selected?.taxonomy ?? null)}|${selected?.affected_element_ids_json ?? ""}`,
   );
   useEffect(() => {
     if (kind !== "threat" || !threatEdit) return;
@@ -1908,7 +1971,14 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       setThreatStatus(next as (typeof THREAT_STATUSES)[number]);
     }
     setThreatTaxonomy(parseTaxonomy(threatEdit));
+    setThreatElements(threatElementIds(threatEdit.affected_element_ids_json));
   }, [kind, threatEdit]);
+  // "Add scenario" on a threat detail opens this form with that threat already chosen.
+  useEffect(() => {
+    if (kind !== "scenario" || !threatHandoff || threatHandoff.target !== "scenario") return;
+    setNewScenarioThreat(threatHandoff.threatId);
+    setThreatHandoff(null);
+  }, [kind, threatHandoff, setThreatHandoff]);
   const scenarioEdit = useRecordSnapshot(
     selected,
     `${selected?.id ?? ""}|${selected?.title ?? ""}|${selected?.description ?? ""}|${selected?.actor ?? ""}`,
@@ -1921,10 +1991,15 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
   }, [kind, scenarioEdit]);
   const patchThreat = useMutation({
     mutationFn: (id: string) =>
-      client.patchThreat(id, { status: threatStatus, taxonomy: threatTaxonomy }),
+      client.patchThreat(id, {
+        status: threatStatus,
+        taxonomy: threatTaxonomy,
+        affected_element_ids: threatElements,
+      }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Threat updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1967,13 +2042,16 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
         description: newThreatDescription.trim() || undefined,
         severity: newThreatSeverity,
         stride: newThreatStride.trim() || undefined,
+        affected_element_ids: newThreatPicked,
       }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setNewThreatTitle("");
       setNewThreatDescription("");
       setNewThreatStride("");
+      setNewThreatElements(null);
       setSelectedId(String(row.id));
       toast("Threat recorded");
     },
@@ -2046,6 +2124,13 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="optional"
               />
             </label>
+            <ThreatElementPicker
+              label="Architecture elements for the new threat"
+              elements={elementOptions}
+              selected={newThreatPicked}
+              onChange={setNewThreatElements}
+              hint="Starts from the elements selected on the canvas."
+            />
             <button className="btn" type="submit" disabled={addManualThreat.isPending}>
               Record threat
             </button>
@@ -2272,6 +2357,17 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                     })}
                 </div>
               </div>
+              <ThreatElementPicker
+                label="Architecture elements for this threat"
+                elements={elementOptions}
+                selected={threatElements}
+                onChange={setThreatElements}
+                hint={
+                  sameElementIds(threatElements, threatElementIds(selected.affected_element_ids_json))
+                    ? undefined
+                    : "Unsaved element changes; save the threat to keep them."
+                }
+              />
               <button
                 className="btn btn-primary"
                 type="button"
@@ -2280,6 +2376,38 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               >
                 Save threat
               </button>
+              <div className="row-sm">
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => {
+                    setThreatHandoff({
+                      target: "risk",
+                      threatId: String(selected.id),
+                      threatTitle: String(selected.title ?? ""),
+                    });
+                    setSelectedId(null);
+                    setTab("risks");
+                  }}
+                >
+                  Score risk for this threat
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => {
+                    setThreatHandoff({
+                      target: "scenario",
+                      threatId: String(selected.id),
+                      threatTitle: String(selected.title ?? ""),
+                    });
+                    setSelectedId(null);
+                    setTab("scenarios");
+                  }}
+                >
+                  Add scenario
+                </button>
+              </div>
             </div>
           ) : kind === "scenario" && selected ? (
             <form
@@ -2848,6 +2976,8 @@ function RecordTable({
 function Risks({ modelId }: { modelId: string }) {
   const qc = useQueryClient();
   const toast = useUi((s) => s.toast);
+  const threatHandoff = useUi((s) => s.threatHandoff);
+  const setThreatHandoff = useUi((s) => s.setThreatHandoff);
   const selectedId = useUi((s) => s.selectedId);
   const setSelectedId = useUi((s) => s.setSelectedId);
   const setTab = useUi((s) => s.setTab);
@@ -2940,6 +3070,15 @@ function Risks({ modelId }: { modelId: string }) {
   const [newBreakdown, setNewBreakdown] = useState<RiskBreakdown | null>(null);
   const [newScenario, setNewScenario] = useState("");
   const [newThreat, setNewThreat] = useState("");
+  // "Score risk for this threat" opens this form on that threat, and names the risk after the
+  // threat unless a title was already typed.
+  useEffect(() => {
+    if (!threatHandoff || threatHandoff.target !== "risk") return;
+    setNewThreat(threatHandoff.threatId);
+    setNewScenario("");
+    setNewTitle((prev) => riskTitleForThreat(prev, threatHandoff.threatTitle));
+    setThreatHandoff(null);
+  }, [threatHandoff, setThreatHandoff]);
   const riskEdit = useRecordSnapshot(selected, `${selected?.id ?? ""}|${selected?.status ?? ""}`);
   useEffect(() => {
     if (!riskEdit) return;
@@ -7112,7 +7251,9 @@ function Libraries({ modelId }: { modelId: string }) {
   const [libraryId, setLibraryId] = useState("project-threat");
   const [libraryName, setLibraryName] = useState("Project threat");
   const [severity, setSeverity] = useState("medium");
-  const [affectedIds, setAffectedIds] = useState("");
+  const canvasSelectionIds = useUi((s) => s.canvasSelectionIds);
+  // null follows the canvas selection until the analyst changes the picker.
+  const [libraryElements, setLibraryElements] = useState<string[] | null>(null);
   const createProjectItem = useMutation({
     mutationFn: () =>
       client.createLibrary({
@@ -7130,16 +7271,11 @@ function Libraries({ modelId }: { modelId: string }) {
     onError: (err: Error) => toast(err.message, "error"),
   });
   const addThreat = useMutation({
-    mutationFn: (id: string) => {
-      const elements = affectedIds
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      return client.createThreat(modelId, {
+    mutationFn: (id: string) =>
+      client.createThreat(modelId, {
         library_id: id,
-        affected_element_ids: elements.length > 0 ? elements : undefined,
-      });
-    },
+        affected_element_ids: libraryPicked.length > 0 ? libraryPicked : undefined,
+      }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
@@ -7169,6 +7305,8 @@ function Libraries({ modelId }: { modelId: string }) {
     onError: (err: Error) => toast(err.message, "error"),
   });
   const elementOptions = architecture.data?.elements ?? [];
+  const libraryPicked =
+    libraryElements ?? defaultElementSelection(canvasSelectionIds, elementOptions);
   return (
     <div className="page">
       <h2 className="display panel-title">
@@ -7219,24 +7357,13 @@ function Libraries({ modelId }: { modelId: string }) {
           Add project library item
         </button>
       </form>
-      <label className="field-tight field-wide">
-        <span className="kicker">Affected element ids when adding (comma-separated, optional)</span>
-        <input
-          className="search"
-          value={affectedIds}
-          onChange={(e) => setAffectedIds(e.target.value)}
-          aria-label="Affected element ids"
-          placeholder={elementOptions.map((el) => el.id).slice(0, 3).join(", ") || "element-id"}
-          list="library-affected-elements"
-        />
-        <datalist id="library-affected-elements">
-          {elementOptions.map((el) => (
-            <option key={el.id} value={el.id}>
-              {el.name}
-            </option>
-          ))}
-        </datalist>
-      </label>
+      <ThreatElementPicker
+        label="Architecture elements for library threats"
+        elements={elementOptions}
+        selected={libraryPicked}
+        onChange={setLibraryElements}
+        hint="Linked to each library threat added to the model. Starts from the elements selected on the canvas."
+      />
       <div className="table-wrap">
       <table className="table">
         <thead>

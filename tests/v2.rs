@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.43");
+    assert_eq!(body["version"], "2.0.44");
 }
 
 #[tokio::test]
@@ -4281,4 +4281,203 @@ async fn security_requirement_from_candidate_carries_catalog_objective_and_proce
         "Run staging DAST auth checks and confirm 401 on all protected routes."
     );
     assert!(verified["verified_at"].is_string(), "{verified}");
+}
+
+#[tokio::test]
+async fn patch_threat_updates_affected_elements_within_its_model() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let example = include_str!("../examples/example-threat-model.yaml");
+
+    let (st, project) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "Threat elements"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap().to_string();
+
+    let mut models = Vec::new();
+    for name in ["Elements A", "Elements B"] {
+        let (st, model) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": name, "profile": "web-api"})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{model}");
+        let model_id = model["id"].as_str().unwrap().to_string();
+        let (st, draft) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import"),
+            Some(json!({"format": "yaml", "content": example})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{draft}");
+        let (st, committed) = call(
+            &app,
+            &token,
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/import-draft/commit"),
+            Some(json!({})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{committed}");
+        models.push(model_id);
+    }
+    let model_a = models[0].clone();
+    let model_b = models[1].clone();
+
+    let element_ids = |architecture: &Value| -> Vec<String> {
+        architecture["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|el| el["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let (st, arch_a) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_a}/architecture"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{arch_a}");
+    let (st, arch_b) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_b}/architecture"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{arch_b}");
+    let ids_a = element_ids(&arch_a);
+    let ids_b = element_ids(&arch_b);
+    assert!(ids_a.len() >= 2, "{arch_a}");
+    let foreign = ids_b
+        .iter()
+        .find(|id| !ids_a.contains(id))
+        .cloned()
+        .expect("model B needs an element that model A does not have");
+
+    // A manual threat recorded without elements starts unlinked.
+    let (st, created) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_a}/threats"),
+        Some(json!({"title": "Operator replays a captured webhook"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let threat_id = created["id"].as_str().unwrap().to_string();
+    let threat_path = format!("/api/v1/threats/{threat_id}");
+    let linked = |threat: &Value| -> Vec<String> {
+        serde_json::from_str(threat["affected_element_ids_json"].as_str().unwrap()).unwrap()
+    };
+    assert!(linked(&created).is_empty(), "{created}");
+
+    // Linking elements persists them, dropping duplicates and blanks.
+    let (st, patched) = call(
+        &app,
+        &token,
+        "PATCH",
+        &threat_path,
+        Some(json!({"affected_element_ids": [ids_a[0], ids_a[1], ids_a[0], "  "]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{patched}");
+    assert_eq!(linked(&patched), vec![ids_a[0].clone(), ids_a[1].clone()]);
+    assert_eq!(patched["status"], "open", "{patched}");
+
+    // Unknown and cross-model element ids are refused without changing the stored links.
+    for bad in ["not-on-this-model".to_string(), foreign.clone()] {
+        let (st, refused) = call(
+            &app,
+            &token,
+            "PATCH",
+            &threat_path,
+            Some(json!({"status": "closed", "affected_element_ids": [ids_a[1], bad]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}: {refused}");
+        let (_, threats) = call(
+            &app,
+            &token,
+            "GET",
+            &format!("/api/v1/threat-models/{model_a}/threats"),
+            None,
+        )
+        .await;
+        let row = threats
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == threat_id.as_str())
+            .unwrap()
+            .clone();
+        assert_eq!(
+            linked(&row),
+            vec![ids_a[0].clone(), ids_a[1].clone()],
+            "{row}"
+        );
+        assert_eq!(
+            row["status"], "open",
+            "a refused patch must not change status: {row}"
+        );
+    }
+
+    // Omitting affected_element_ids leaves the links as they are.
+    let (st, status_only) = call(
+        &app,
+        &token,
+        "PATCH",
+        &threat_path,
+        Some(json!({"status": "in_progress"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{status_only}");
+    assert_eq!(status_only["status"], "in_progress", "{status_only}");
+    assert_eq!(
+        linked(&status_only),
+        vec![ids_a[0].clone(), ids_a[1].clone()]
+    );
+
+    // Replacing the links keeps only what was sent.
+    let (st, replaced) = call(
+        &app,
+        &token,
+        "PATCH",
+        &threat_path,
+        Some(json!({"affected_element_ids": [ids_a[1]]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{replaced}");
+    assert_eq!(linked(&replaced), vec![ids_a[1].clone()]);
+
+    // An empty list unlinks every element.
+    let (st, cleared) = call(
+        &app,
+        &token,
+        "PATCH",
+        &threat_path,
+        Some(json!({"affected_element_ids": []})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{cleared}");
+    assert!(linked(&cleared).is_empty(), "{cleared}");
+
+    // A patch that names nothing to change is still refused.
+    let (st, empty) = call(&app, &token, "PATCH", &threat_path, Some(json!({}))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{empty}");
 }
