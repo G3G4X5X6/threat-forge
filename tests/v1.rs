@@ -17078,8 +17078,8 @@ async fn technical_report_names_the_risk_model_that_applies() {
     let body = technical!(model_id);
     assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
 
-    // The organization later moves to CVSS. The analyzed model keeps the label its latest
-    // analysis run recorded; the never-analyzed model follows the new default.
+    // The organization later moves to CVSS. Since 2.0.30 both the analyzed model and the
+    // never-analyzed model name the current default, the model that applies to their risks.
     let (_, models) = app
         .json("GET", "/api/v1/risk-models", None, Some(&token))
         .await;
@@ -17101,7 +17101,10 @@ async fn technical_report_names_the_risk_model_that_applies() {
         .await;
     assert_eq!(status, StatusCode::OK, "{switched}");
     let body = technical!(model_id);
-    assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+    assert!(
+        body.contains("- Risk Model: CVSS v3.1 base@1.0.0"),
+        "{body}"
+    );
     let body = technical!(fresh);
     assert!(
         body.contains("- Risk Model: CVSS v3.1 base@1.0.0"),
@@ -17220,4 +17223,106 @@ async fn technical_report_names_the_risk_model_that_applies() {
     assert!(defaults.contains(&"Org matrix"), "{models}");
     let body = technical!(target);
     assert!(body.contains("- Risk Model: Org matrix@1.0.0"), "{body}");
+}
+
+#[tokio::test]
+async fn technical_report_names_the_current_default_risk_model_like_the_file_report() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    // The organization reads scores on a Likelihood x Impact matrix, and the model is analyzed
+    // while that matrix is the default, so the analysis run records the matrix label.
+    let (status, matrix) = app
+        .json(
+            "POST",
+            "/api/v1/risk-models",
+            Some(json!({"name": "Org matrix", "definition": {"method": "matrix"}, "is_default": true})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{matrix}");
+    let model_id = seed_project_model(&app, &token, "Default changed after analysis").await;
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["risk_model_version"], "Org matrix@1.0.0", "{run}");
+
+    // The organization later moves to CVSS. Risks are banded and the release gate decides on
+    // the CVSS ladder from now on.
+    let (_, models) = app
+        .json("GET", "/api/v1/risk-models", None, Some(&token))
+        .await;
+    let cvss_id = models
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "CVSS v3.1 base")
+        .and_then(|row| row["id"].as_str())
+        .unwrap()
+        .to_string();
+    let (status, switched) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risk-models/{cvss_id}/default"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{switched}");
+
+    // The stored technical report, in Markdown and HTML, names the model that applies now.
+    for (format, line) in [
+        ("markdown", "- Risk Model: CVSS v3.1 base@1.0.0"),
+        ("html", "Risk Model: CVSS v3.1 base@1.0.0"),
+    ] {
+        let (status, report) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/reports"),
+                Some(json!({"kind": "technical", "format": format})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{report}");
+        let body = report["body"].as_str().unwrap_or("");
+        assert!(body.contains(line), "{format}: {body}");
+        assert!(
+            !body.contains("Risk Model: Org matrix@1.0.0"),
+            "{format}: {body}"
+        );
+    }
+
+    // The file technical report of the same model names the same model.
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    let file_report = application::file_report(&yaml, "technical").unwrap();
+    assert!(
+        file_report.contains("- Risk Model: CVSS v3.1 base@1.0.0"),
+        "{file_report}"
+    );
+
+    // The analysis run keeps the label it recorded; only the report stops reading it.
+    let (_, runs) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/analysis-runs"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(runs[0]["risk_model_version"], "Org matrix@1.0.0", "{runs}");
 }
