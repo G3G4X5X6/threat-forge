@@ -45,6 +45,19 @@ pub struct GateFinding {
     pub severity: String,
 }
 
+/// One threat candidate, reduced to what the gate needs. A candidate still waiting for a
+/// reviewer is not a settled decision: the rule raised it, and nobody has accepted, rejected,
+/// or suppressed it yet.
+#[derive(Debug, Clone)]
+pub struct GateCandidate {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub severity: String,
+    /// Shelf life of a suppression. Once it has passed the candidate is pending review again.
+    pub suppression_expires_at: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct GateControl {
     pub id: String,
@@ -250,6 +263,92 @@ pub fn evaluate(
         policy: policy.clone(),
         blockers,
     }
+}
+
+/// The release decision including candidate review. A candidate at or above `fail_on_level`
+/// that is still waiting for review blocks release, the same bar an open risk of that band
+/// has to clear: publishing while a high candidate has had no human decision would ship a
+/// threat nobody judged. `now` is the RFC3339 UTC instant used for timestamp suppressions.
+pub fn evaluate_with_candidates(
+    policy: &GatePolicy,
+    risks: &[GateRisk],
+    findings: &[GateFinding],
+    controls: &[GateControl],
+    candidates: &[GateCandidate],
+    today: &str,
+    now: &str,
+) -> GateDecision {
+    let mut decision = evaluate(policy, risks, findings, controls, today);
+    let mut pending = 0usize;
+    for candidate in candidates {
+        if !candidate_awaits_review(candidate, today, now) {
+            continue;
+        }
+        let failing = rank(&candidate.severity)
+            .zip(rank(&policy.fail_on_level))
+            .is_some_and(|(actual, threshold)| actual >= threshold);
+        if !failing {
+            continue;
+        }
+        pending += 1;
+        let detail = if candidate.status == "suppressed" {
+            format!(
+                "candidate `{}` is {} and its suppression expired on {}, so it awaits review again",
+                candidate.title,
+                candidate.severity,
+                candidate.suppression_expires_at.as_deref().unwrap_or("")
+            )
+        } else {
+            format!(
+                "candidate `{}` is {} and still awaits review",
+                candidate.title, candidate.severity
+            )
+        };
+        decision.blockers.push(GateBlocker {
+            code: "pending_candidate".into(),
+            subject_id: candidate.id.clone(),
+            detail,
+        });
+    }
+    if pending > 0 {
+        decision.allowed = false;
+        // The posture must not call the model acceptable while review is unfinished.
+        if decision.posture.starts_with("Acceptable") {
+            decision.posture = "Elevated — threat candidates await review".into();
+        }
+    }
+    decision
+}
+
+/// A candidate awaits review while its status is `candidate`, or while it is `suppressed` and
+/// that suppression's expiry has passed. Mirrors the pending-candidate rule the Review tab,
+/// the Candidates queue, and dashboard `open_candidates` use.
+fn candidate_awaits_review(candidate: &GateCandidate, today: &str, now: &str) -> bool {
+    if candidate.status == "candidate" {
+        return true;
+    }
+    if candidate.status != "suppressed" {
+        return false;
+    }
+    suppression_has_expired(candidate.suppression_expires_at.as_deref(), today, now)
+}
+
+/// Same rule as the candidate review surfaces: a blank expiry never lapses, a `YYYY-MM-DD`
+/// expiry lasts through that day, and an RFC3339 timestamp lapses once it is at or before now.
+fn suppression_has_expired(expires_at: Option<&str>, today: &str, now: &str) -> bool {
+    let Some(raw) = expires_at.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    if raw.len() == 10 {
+        return raw < today;
+    }
+    if let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(raw) {
+        let normalized = parsed
+            .with_timezone(&chrono::Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        return normalized.as_str() <= now;
+    }
+    raw <= now
 }
 
 /// An acceptance is expired once its review date is before today. `YYYY-MM-DD` compares

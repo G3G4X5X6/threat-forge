@@ -45,7 +45,7 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.11)
+## v2 status (2.0.12)
 Delivered through 2.0.8: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox and organization work counts, with the review date read from the latest acceptance decision so a renewal without a date clears an earlier expiry, with that review date carried through model export, import, and snapshot restore, and expired acceptances counted in the executive report posture and open high/critical count so they agree with the release gate, unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts, closed risks (accept/reject/false positive/mitigate/verified) clearing their accepted-candidate twin findings and unfinished remediation, and candidate suppressions past their `suppression_expires_at` returning to pending review in the Review tab, Candidates queue, dashboard counts, search, and reports. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred

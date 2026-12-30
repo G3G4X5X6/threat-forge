@@ -135,6 +135,8 @@ export function gateBlockerTarget(code: unknown): {
       return { tab: "findings", label: "Findings", opensRecord: true };
     case "unverified_control":
       return { tab: "controls", label: "Controls", opensRecord: true };
+    case "pending_candidate":
+      return { tab: "candidates", label: "Review", opensRecord: true };
     default:
       // A code this build does not know is still worth showing: it is reported without a link
       // rather than silently dropped, so a newer server's blocker is never hidden.
