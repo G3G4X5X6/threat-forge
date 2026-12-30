@@ -1,0 +1,101 @@
+site_name: Threat Forge
+site_description: Documentation for Threat Forge, a security-engineer-first threat modeling IDE.
+site_url: https://g3g4x5x6.github.io/threat-forge/
+repo_url: https://github.com/G3G4X5X6/threat-forge
+repo_name: G3G4X5X6/threat-forge
+docs_dir: docs-site
+site_dir: _site
+use_directory_urls: true
+strict: true
+
+theme:
+  name: material
+  custom_dir: overrides
+  language: en
+  logo: assets/favicon.svg
+  favicon: assets/favicon.svg
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: blue grey
+      accent: teal
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: blue grey
+      accent: teal
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+  features:
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - navigation.path
+    - toc.follow
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.tabs.link
+
+plugins:
+  - search:
+      lang: en
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+
+extra_css:
+  - stylesheets/extra.css
+
+hooks:
+  - hooks/pages_site.py
+
+nav:
+  - Home: index.md
+  - Getting started:
+    - getting-started/index.md
+    - Quick start: getting-started/quick-start.md
+    - Core workflow: getting-started/workflow.md
+  - Guides:
+    - guides/index.md
+    - Architecture modeling: guides/architecture-modeling.md
+    - Rules and analysis: guides/rules-and-analysis.md
+    - Reviewing candidates: guides/review.md
+    - Risks and controls: guides/risks-and-controls.md
+    - Attack paths and ATT&CK: guides/attack-paths.md
+    - Import and export: guides/import-export.md
+    - Reports: guides/reports.md
+    - Findings and release gate: guides/findings-and-release-gate.md
+    - Collaboration and integrations: guides/collaboration-and-integrations.md
+  - Reference:
+    - reference/index.md
+    - CLI: reference/cli.md
+    - HTTP API: reference/api.md
+    - Deployment: reference/deployment.md
+    - Security: reference/security.md
+    - Permissions and audit: reference/permissions.md
+  - Concepts:
+    - concepts/index.md
+    - Product overview: concepts/overview.md
+    - Methodology: concepts/methodology.md
+    - Domain model: concepts/domain-model.md
+    - System architecture: concepts/system-architecture.md
+    - Engines: concepts/engines.md
