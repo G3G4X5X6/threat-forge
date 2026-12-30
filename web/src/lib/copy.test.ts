@@ -246,6 +246,29 @@ describe("workspace copy helpers", () => {
     expect(riskBlocksRelease({ status: "open" })).toBe(false);
   });
 
+  it("counts an accepted risk whose review date has passed as blocking the release", () => {
+    // The gate refuses release over an expired acceptance whatever its band, so the
+    // "blocking the release" view keeps it, including when the table passes the function
+    // straight to Array.filter.
+    const rows = [
+      { id: "expired-low", level: "low", scoring_method: "dread", status: "accepted", accept_expires_at: "2020-01-01" },
+      { id: "expired-stamp", level: "medium", scoring_method: "dread", status: "accepted", accept_expires_at: "2020-06-01T00:00:00Z" },
+      { id: "current", level: "critical", scoring_method: "dread", status: "accepted", accept_expires_at: "2099-01-01" },
+      { id: "never", level: "critical", scoring_method: "dread", status: "accepted", accept_expires_at: null },
+      { id: "reopened", level: "low", scoring_method: "dread", status: "open", accept_expires_at: "2020-01-01" },
+      { id: "open-high", level: "high", scoring_method: "dread", status: "open" },
+    ];
+    expect(rows.filter(riskBlocksRelease).map((row) => row.id)).toEqual([
+      "expired-low",
+      "expired-stamp",
+      "open-high",
+    ]);
+    expect(
+      filterRisks(rows, "all", true).map((row) => row.id),
+    ).toEqual(["expired-low", "expired-stamp", "open-high"]);
+    expect(riskBlocksRelease(rows[4])).toBe(false);
+  });
+
   it("lists the scoring methods a risk list actually contains", () => {
     expect(
       riskMethodsPresent([
