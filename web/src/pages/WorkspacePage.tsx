@@ -41,6 +41,7 @@ import {
   latestTreatmentId,
   treatmentReviewDateSuffix,
 } from "../lib/acceptance-expiry";
+import { suppressionExpiryLine, suppressionExpirySuffix } from "../lib/suppression-expiry";
 import { EXAMPLE_MODEL, evidenceText, formatDate, formatDateTime, nextTransition, prettyStatus, reviewReasonValid, downloadBlob, downloadText, breakdownSummary, riskBreakdownTotal, riskBreakdownValid, riskOverrideValid, riskLevelFor, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, RISK_SORT_KEYS, RISK_TREAT_STRATEGIES, RISK_STATUSES, CONTROL_VERIFY_RESULTS, CONTROL_STATUSES, REMEDIATION_STATUSES, FINDING_STATUSES, THREAT_STATUSES, CANDIDATE_SEVERITIES, candidateSeverityValid, assetElementIds, publishBlocked, statusChipClass, riskAcceptReasonValid } from "../lib/copy";
 import type { RiskSortKey, SortDirection } from "../lib/copy";
 import { selectedQueryValue } from "../lib/inbox";
@@ -1274,13 +1275,11 @@ function Candidates({ modelId }: { modelId: string }) {
             {selected.suppression_reason ? (
               <p className="kicker">
                 Review reason: {selected.suppression_reason}
-                {selected.suppression_expires_at
-                  ? ` · expires ${String(selected.suppression_expires_at)}`
-                  : ""}
+                {suppressionExpirySuffix(selected.suppression_expires_at)}
               </p>
             ) : null}
             {!selected.suppression_reason && selected.suppression_expires_at ? (
-              <p className="kicker">Suppression expires {String(selected.suppression_expires_at)}</p>
+              <p className="kicker">{suppressionExpiryLine(selected.suppression_expires_at)}</p>
             ) : null}
             {selected.status === "candidate" && (
               <>
