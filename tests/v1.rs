@@ -15796,3 +15796,153 @@ async fn expired_suppression_blocks_release_again() {
     assert!(allowed, "{codes:?}");
     assert_eq!(posture, "Acceptable pending remaining treatments");
 }
+
+#[tokio::test]
+async fn search_labels_expired_rule_exceptions() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Search exception expiry").await;
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let cases = [
+        (
+            "stride.spoofing-unauthenticated-entry",
+            "expiryprobe never",
+            None,
+        ),
+        (
+            "stride.tampering-unvalidated-input",
+            "expiryprobe today",
+            Some(today.clone()),
+        ),
+        (
+            "stride.repudiation-missing-audit",
+            "expiryprobe past date",
+            Some("2020-01-01".to_string()),
+        ),
+        (
+            "stride.information-disclosure",
+            "expiryprobe past time",
+            Some("2020-01-01T00:00:00Z".to_string()),
+        ),
+        (
+            "stride.denial-of-service",
+            "expiryprobe future time",
+            Some("2999-01-01T00:00:00Z".to_string()),
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (rule_id, reason, expires) in &cases {
+        let mut body = json!({"rule_id": rule_id, "reason": reason});
+        if let Some(expires) = expires {
+            body["expires_at"] = json!(expires);
+        }
+        let (status, created) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/rule-exceptions"),
+                Some(body),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.push(created["id"].as_str().unwrap().to_string());
+    }
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=expiryprobe", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let hits = found["hits"].as_array().unwrap();
+    let subtitle = |id: &str| -> String {
+        hits.iter()
+            .find(|hit| hit["kind"] == "exception" && hit["id"] == id)
+            .unwrap_or_else(|| panic!("missing exception {id}: {found}"))["subtitle"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(subtitle(&ids[0]), "expiryprobe never");
+    assert_eq!(
+        subtitle(&ids[1]),
+        format!("expiryprobe today — expires {today}"),
+        "a date-only expiry stays active through that UTC day"
+    );
+    assert_eq!(
+        subtitle(&ids[2]),
+        "expiryprobe past date — expired 2020-01-01 (no longer skips the rule)"
+    );
+    let past_time = subtitle(&ids[3]);
+    assert!(
+        past_time.starts_with("expiryprobe past time — expired ")
+            && past_time.ends_with("(no longer skips the rule)"),
+        "{past_time}"
+    );
+    let future_time = subtitle(&ids[4]);
+    assert!(
+        future_time.starts_with("expiryprobe future time — expires "),
+        "{future_time}"
+    );
+    let hit = hits
+        .iter()
+        .find(|hit| hit["kind"] == "exception" && hit["id"] == ids[2])
+        .unwrap();
+    assert!(
+        hit["href"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("tab=candidates&selected={}", ids[2])),
+        "{hit}"
+    );
+}
+
+#[tokio::test]
+async fn import_normalizes_rule_exception_expiry() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Import exception expiry").await;
+    let doc = |expires: &str| {
+        format!(
+            "schema_version: \"1.0\"\nid: tm-import-exception\nname: Import exception\nelements:\n  - id: api\n    type: process\n    name: API\nflows: []\nsecurity:\n  threats: []\n  scenarios: []\n  risks: []\n  controls: []\n  rule_exceptions:\n    - id: exc-import-1\n      rule_id: stride.spoofing-unauthenticated-entry\n      reason: imported partner gateway\n      expires_at: \"{expires}\"\n"
+        )
+    };
+    let list_exceptions = |_: ()| format!("/api/v1/threat-models/{model_id}/rule-exceptions");
+
+    // An expiry the API would reject is refused before anything is written.
+    let (status, rejected) = app
+        .import_and_commit(&token, &model_id, &doc("next tuesday"))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert!(rejected.to_string().contains("expires_at"), "{rejected}");
+    let (status, listed) = app
+        .json("GET", &list_exceptions(()), None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 0, "{listed}");
+
+    // An RFC3339 expiry with an offset is stored in UTC, as the API stores it.
+    let (status, committed) = app
+        .import_and_commit(&token, &model_id, &doc("2030-01-01T08:00:00+08:00"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app
+        .json("GET", &list_exceptions(()), None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(
+        listed[0]["expires_at"], "2030-01-01T00:00:00.000Z",
+        "{listed}"
+    );
+
+    // A date-only expiry is kept as written.
+    let (status, committed) = app
+        .import_and_commit(&token, &model_id, &doc("2030-06-30"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (status, listed) = app
+        .json("GET", &list_exceptions(()), None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["expires_at"], "2030-06-30", "{listed}");
+}
