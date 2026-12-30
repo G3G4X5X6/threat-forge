@@ -11265,7 +11265,15 @@ async fn apply_imported_security(
             .await?;
         }
     }
-    for row in security.treatments.as_deref().unwrap_or(&[]) {
+    // An export lists treatments oldest first but does not carry their times, and the latest
+    // treatment decides a risk's acceptance review date (gate, Risks inbox, search, reports).
+    // Stamping every imported treatment with the import time leaves "latest" to the id tie
+    // break, so a file whose treatment ids do not sort in time order could make an earlier
+    // acceptance the latest one. Keep the file order instead, as imported verifications do:
+    // the last treatment gets the import time and each earlier one is 1 ms before the next.
+    let treatment_rows = security.treatments.as_deref().unwrap_or(&[]);
+    let treatment_import_time = chrono::DateTime::parse_from_rfc3339(&ts).ok();
+    for (index, row) in treatment_rows.iter().enumerate() {
         let Some(risk_id) = risk_ids.get(&row.risk_id) else {
             return Err(AppError::Validation(
                 "imported treatment risk is not in the file".into(),
@@ -11297,7 +11305,12 @@ async fn apply_imported_security(
         .bind(status)
         .bind(&row.notes)
         .bind(&ctx.user_id)
-        .bind(&ts)
+        .bind(imported_verification_time(
+            &ts,
+            treatment_import_time,
+            index,
+            treatment_rows.len(),
+        ))
         .bind(nonempty(row.accept_expires_at.as_deref()))
         .execute(pool)
         .await?;

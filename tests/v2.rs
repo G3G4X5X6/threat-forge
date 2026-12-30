@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.35");
+    assert_eq!(body["version"], "2.0.36");
 }
 
 #[tokio::test]
@@ -2570,4 +2570,196 @@ async fn imported_technical_report_shows_the_latest_control_verification() {
             "round {round}: history order"
         );
     }
+}
+
+/// Import stamps every treatment with one time unless the order is kept, and the latest
+/// treatment decides a risk's acceptance review date. A risk accepted until a date that has
+/// passed and then accepted again without an end date is settled before export. After import,
+/// the stored release gate, the Risks inbox, and the risk itself must still read the renewal as
+/// the latest treatment, even when the treatment ids in the file do not sort in time order,
+/// the way the file gate of the same export does.
+#[tokio::test]
+async fn imported_acceptance_review_date_comes_from_the_latest_treatment_in_file_order() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let (_, project) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "P"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (_, model) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "renewed acceptance"})),
+    )
+    .await;
+    let model_id = model["id"].as_str().unwrap().to_string();
+    let breakdown = json!({"method": "dread", "factors": [
+        {"factor": "damage", "value": 8},
+        {"factor": "reproducibility", "value": 8},
+        {"factor": "exploitability", "value": 8},
+        {"factor": "affected_users", "value": 8},
+        {"factor": "discoverability", "value": 8},
+    ]});
+    let (status, risk) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/risks"),
+        Some(json!({"title": "Renewed risk", "breakdown": breakdown})),
+    )
+    .await;
+    assert!(
+        matches!(status, StatusCode::OK | StatusCode::CREATED),
+        "risk {status} {risk}"
+    );
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+    let (status, body) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/risks/{risk_id}/treat"),
+        Some(json!({"strategy": "accept", "notes": "accepted for the pilot", "accept_expires_at": "2020-01-01"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "accept {body}");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let (status, body) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/risks/{risk_id}/treat"),
+        Some(json!({"strategy": "accept", "notes": "renewed without an end date"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "renew {body}");
+    let (_, gate) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert!(
+        !gate_codes(&gate).contains(&"expired_acceptance".to_string()),
+        "renewed acceptance is settled before export: {gate}"
+    );
+
+    let export = text_response(
+        &app,
+        &token,
+        &format!("/api/v1/threat-models/{model_id}/export?format=json"),
+    )
+    .await;
+    let mut doc: Value = serde_json::from_str(&export).unwrap();
+    let treatments = doc["security"]["treatments"].as_array_mut().unwrap();
+    assert_eq!(treatments.len(), 2, "{export}");
+    // Ids a person or another tool may have written: the earlier acceptance sorts after the
+    // renewal, so an id tie break would pick the earlier one as latest.
+    treatments[0]["id"] = json!("zz-first-acceptance");
+    treatments[1]["id"] = json!("aa-renewal");
+    let content = doc.to_string();
+    let file_gate = threat_forge::application::file_gate(
+        &content,
+        &threat_forge::application::file_gate_policy(&content).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !file_gate
+            .blockers
+            .iter()
+            .any(|blocker| blocker.code == "expired_acceptance"),
+        "file gate reads the renewal as latest: {file_gate:?}"
+    );
+
+    let (_, target) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "imported renewal"})),
+    )
+    .await;
+    let target_id = target["id"].as_str().unwrap().to_string();
+    import_into(&app, &token, &target_id, &content).await;
+
+    let (_, gate) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{target_id}/release-gate"),
+        None,
+    )
+    .await;
+    assert!(
+        !gate_codes(&gate).contains(&"expired_acceptance".to_string()),
+        "imported stored gate must read the renewal as the latest treatment: {gate}"
+    );
+    let (_, risks) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{target_id}/risks"),
+        None,
+    )
+    .await;
+    let imported = risks
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["title"] == "Renewed risk")
+        .unwrap()
+        .clone();
+    assert_eq!(imported["status"], "accepted", "{imported}");
+    assert!(
+        imported["accept_expires_at"].is_null(),
+        "imported risk must carry the renewal's review date: {imported}"
+    );
+    let (_, history) = call(
+        &app,
+        &token,
+        "GET",
+        &format!(
+            "/api/v1/risks/{}/treatments",
+            imported["id"].as_str().unwrap()
+        ),
+        None,
+    )
+    .await;
+    let notes: Vec<&str> = history
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["notes"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        notes,
+        vec!["accepted for the pilot", "renewed without an end date"],
+        "treatment history keeps the file order"
+    );
+    let (_, inbox) = call(&app, &token, "GET", "/api/v1/risks", None).await;
+    assert!(
+        !inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["model_id"] == target_id.as_str()),
+        "renewed acceptance must not return to the Risks inbox after import: {inbox}"
+    );
+}
+
+fn gate_codes(gate: &Value) -> Vec<String> {
+    gate["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|blocker| blocker["code"].as_str().unwrap_or("").to_string())
+        .collect()
 }
