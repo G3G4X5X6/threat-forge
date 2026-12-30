@@ -1,3 +1,5 @@
+> **2.0.7** closes the accept/reject/false-positive decision loop the same way mitigate already did: when a risk reaches a closed status, its accepted-candidate twin finding and unfinished remediation (`open` or `in_progress`) resolve so the Findings Center and release gate are not left stranded on tracking rows. Moving a closed risk back to open work reopens those twins.
+
 > **2.0.6** keeps unfinished findings and remediation (`open` and `in_progress`) in the Findings Center queues and organization work counts, matching the release gate's definition of open work. Marking a task or finding in progress no longer drops it from the to-do list.
 
 > **2.0.5** connects acceptance review dates in the Risks inspector (treat and status paths), shows the date on treatment history, and returns expired acceptances to the Findings Center Risks queue so it matches the release gate.
