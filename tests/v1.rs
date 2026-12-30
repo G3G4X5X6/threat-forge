@@ -16275,3 +16275,93 @@ async fn search_and_risks_queue_mark_an_expired_acceptance() {
         "current acceptances must stay out of the Risks queue: {inbox}"
     );
 }
+
+#[tokio::test]
+async fn model_risk_reads_carry_the_latest_acceptance_review_date() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Model risks review date").await;
+    let mut ids = Vec::new();
+    for (title, expires) in [
+        ("modelprobe expired", Some("2020-01-01")),
+        ("modelprobe current", Some("2099-01-01")),
+        ("modelprobe undated", None),
+    ] {
+        let (status, risk) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/risks"),
+                Some(json!({"title": title, "breakdown": dread(40)})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{risk}");
+        let risk_id = risk["id"].as_str().unwrap().to_string();
+        let mut body = json!({"strategy": "accept", "notes": "Accepted for the model risks probe"});
+        if let Some(expires) = expires {
+            body["accept_expires_at"] = json!(expires);
+        }
+        let (status, accepted) = app
+            .json(
+                "POST",
+                &format!("/api/v1/risks/{risk_id}/treat"),
+                Some(body),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        ids.push(risk_id);
+    }
+    // Accepting the expired risk again without a review date clears the earlier expiry, so the
+    // list must read the latest treatment rather than any earlier dated one.
+    let (status, renewed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{}/treat", ids[0]),
+            Some(json!({"strategy": "accept", "notes": "Renewed without a review date"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    let (status, treated) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{}/treat", ids[1]),
+            Some(
+                json!({"strategy": "accept", "notes": "Renewed", "accept_expires_at": "2020-02-02"}),
+            ),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{treated}");
+
+    let (status, list) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let rows = list.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{list}");
+    let date = |id: &str| -> serde_json::Value {
+        rows.iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing risk {id}: {list}"))["accept_expires_at"]
+            .clone()
+    };
+    assert_eq!(date(&ids[0]), serde_json::Value::Null, "{list}");
+    assert_eq!(date(&ids[1]), "2020-02-02", "{list}");
+    assert_eq!(date(&ids[2]), serde_json::Value::Null, "{list}");
+
+    // The treat response is the risk as the model reads it, so it carries the same review date.
+    assert_eq!(treated["accept_expires_at"], "2020-02-02", "{treated}");
+    assert_eq!(
+        renewed["accept_expires_at"],
+        serde_json::Value::Null,
+        "{renewed}"
+    );
+}
