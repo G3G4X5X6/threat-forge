@@ -7023,6 +7023,12 @@ pub async fn treat_risk(
             .await?;
         }
     }
+    // Accept and reject close the risk decision itself. Clear the accepted-candidate twin
+    // finding/remediation so the release gate is not left stranded on tracking rows the
+    // same way mitigate already does when controls settle.
+    if matches!(strategy.as_str(), "accept" | "reject") {
+        resolve_findings_for_closed_risk(pool, ctx, id).await?;
+    }
     risk_view(pool, ctx, id).await
 }
 
@@ -7116,8 +7122,23 @@ pub async fn patch_risk_status(
         json!({"status": status, "notes": notes}),
     )
     .await?;
-    if status == "mitigated" || status == "verified" {
-        resolve_findings_for_mitigated_risk(pool, ctx, id).await?;
+    let previous = current.status.as_str();
+    let closing = matches!(
+        status.as_str(),
+        "mitigated" | "verified" | "accepted" | "false_positive" | "rejected"
+    );
+    let reopening = matches!(
+        status.as_str(),
+        "open" | "in_review" | "treatment_planned" | "deferred"
+    ) && matches!(
+        previous,
+        "mitigated" | "verified" | "accepted" | "false_positive" | "rejected"
+    );
+    if closing {
+        resolve_findings_for_closed_risk(pool, ctx, id).await?;
+    }
+    if reopening {
+        reopen_findings_for_reopened_risk(pool, ctx, id).await?;
     }
     // Manually parking a risk as treatment_planned should still close when mitigate/lifecycle
     // controls are already settled (avoid/transfer stay planned).
@@ -7571,14 +7592,15 @@ async fn close_risk_as_mitigated(
         json!({"status": "mitigated", "reason": reason}),
     )
     .await?;
-    resolve_findings_for_mitigated_risk(pool, ctx, risk_id).await?;
+    resolve_findings_for_closed_risk(pool, ctx, risk_id).await?;
     Ok(())
 }
 
 /// Findings spawned from the same accepted candidate share the risk id. Once that risk is
-/// mitigated, those findings and their open remediation tasks are resolved so the release gate
-/// is not blocked by the twin tracking row the accept step created.
-async fn resolve_findings_for_mitigated_risk(
+/// closed (mitigated, verified, accepted, rejected, or false_positive), those findings and
+/// their unfinished remediation tasks are resolved so the release gate is not blocked by the
+/// twin tracking row the accept step created. Unfinished means `open` or `in_progress`.
+async fn resolve_findings_for_closed_risk(
     pool: &DbPool,
     ctx: &TenantCtx,
     risk_id: &str,
@@ -7607,7 +7629,7 @@ async fn resolve_findings_for_mitigated_risk(
         .await?;
         crate::sql!(
             "UPDATE remediation_tasks SET status='done', updated_at=?
-             WHERE organization_id=? AND finding_id=? AND status='open'",
+             WHERE organization_id=? AND finding_id=? AND status IN ('open', 'in_progress')",
         )
         .bind(&ts)
         .bind(&ctx.organization_id)
@@ -7622,7 +7644,7 @@ async fn resolve_findings_for_mitigated_risk(
             Some(&finding_id),
             "status",
             None,
-            json!({"status": "resolved", "reason": "linked_risk_mitigated"}),
+            json!({"status": "resolved", "reason": "linked_risk_closed"}),
         )
         .await?;
     }
