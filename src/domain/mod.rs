@@ -444,6 +444,10 @@ pub struct RiskView {
     /// and absent for the other methods.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vector: Option<String>,
+    /// Review date on the latest treatment recorded for the risk, so the model Risks tab can say
+    /// when an accepted risk's acceptance has expired. `None` means the acceptance never expires.
+    #[serde(default)]
+    pub accept_expires_at: Option<String>,
 }
 
 impl RiskView {
@@ -465,6 +469,7 @@ impl RiskView {
             scoring_method,
             breakdown,
             vector,
+            accept_expires_at: None,
         }
     }
 }
