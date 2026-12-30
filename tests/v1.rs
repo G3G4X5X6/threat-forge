@@ -16013,3 +16013,265 @@ async fn import_normalizes_candidate_suppression_expiry() {
     );
     assert_eq!(listed[0]["status"], "candidate", "{listed}");
 }
+
+#[tokio::test]
+async fn accepting_a_risk_rejects_an_unrecognized_review_date() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Acceptance expiry validation").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Acceptance expiry probe", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+    let treatments_path = format!("/api/v1/risks/{risk_id}/treatments");
+
+    // An unrecognized review date never compares as past, so it is refused on both accept paths.
+    let (status, rejected) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Accepted with an unreadable review date",
+                "accept_expires_at": "next year"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert!(
+        rejected.to_string().contains("accept_expires_at"),
+        "{rejected}"
+    );
+    let (status, rejected) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risks/{risk_id}/status"),
+            Some(json!({
+                "status": "accepted",
+                "notes": "Accepted with an impossible review date",
+                "accept_expires_at": "2026-02-30"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    let (_, treatments) = app.json("GET", &treatments_path, None, Some(&token)).await;
+    assert_eq!(treatments.as_array().unwrap().len(), 0, "{treatments}");
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_ne!(
+        risks.as_array().unwrap()[0]["status"],
+        "accepted",
+        "{risks}"
+    );
+
+    // A date and an RFC3339 timestamp are kept as written, so the text comparison with today
+    // that decides expiry is unchanged, including for a timestamp with an offset.
+    for (path_is_patch, expires) in [(false, "2099-12-31"), (true, "2099-01-01T08:00:00+08:00")] {
+        let (status, accepted) = if path_is_patch {
+            app.json(
+                "PATCH",
+                &format!("/api/v1/risks/{risk_id}/status"),
+                Some(json!({
+                    "status": "accepted",
+                    "notes": "Accepted through the status path",
+                    "accept_expires_at": expires
+                })),
+                Some(&token),
+            )
+            .await
+        } else {
+            app.json(
+                "POST",
+                &format!("/api/v1/risks/{risk_id}/treat"),
+                Some(json!({
+                    "strategy": "accept",
+                    "notes": "Accepted through treat",
+                    "accept_expires_at": expires
+                })),
+                Some(&token),
+            )
+            .await
+        };
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        let (_, treatments) = app.json("GET", &treatments_path, None, Some(&token)).await;
+        assert_eq!(
+            treatments.as_array().unwrap().last().unwrap()["accept_expires_at"],
+            expires,
+            "{treatments}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn import_rejects_an_unrecognized_acceptance_review_date() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Import acceptance expiry").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Imported acceptance probe", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Review window has passed",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains("2020-01-01"), "{yaml}");
+
+    let copy_id = seed_project_model(&app, &token, "Import acceptance expiry copy").await;
+    let bad = yaml.replace("2020-01-01", "whenever");
+    let (status, rejected) = app.import_and_commit(&token, &copy_id, &bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert!(
+        rejected.to_string().contains("accept_expires_at"),
+        "{rejected}"
+    );
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{copy_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(risks.as_array().unwrap().len(), 0, "{risks}");
+
+    // An RFC3339 review date with an offset is kept as written, as the accept API keeps it.
+    let offset = yaml.replace("2020-01-01", "2020-01-02T01:00:00+08:00");
+    let (status, committed) = app.import_and_commit(&token, &copy_id, &offset).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{copy_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let copied = risks.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, treatments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/risks/{copied}/treatments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(
+        treatments.as_array().unwrap().last().unwrap()["accept_expires_at"],
+        "2020-01-02T01:00:00+08:00",
+        "{treatments}"
+    );
+}
+
+#[tokio::test]
+async fn search_and_risks_queue_mark_an_expired_acceptance() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired acceptance visibility").await;
+    let mut ids = Vec::new();
+    for (title, expires) in [
+        ("acceptprobe expired", Some("2020-01-01")),
+        ("acceptprobe current", Some("2099-01-01")),
+        ("acceptprobe undated", None),
+    ] {
+        let (status, risk) = app
+            .json(
+                "POST",
+                &format!("/api/v1/threat-models/{model_id}/risks"),
+                Some(json!({"title": title, "breakdown": dread(40)})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{risk}");
+        let risk_id = risk["id"].as_str().unwrap().to_string();
+        let mut body = json!({"strategy": "accept", "notes": "Accepted for the visibility probe"});
+        if let Some(expires) = expires {
+            body["accept_expires_at"] = json!(expires);
+        }
+        let (status, accepted) = app
+            .json(
+                "POST",
+                &format!("/api/v1/risks/{risk_id}/treat"),
+                Some(body),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        ids.push(risk_id);
+    }
+
+    let (status, found) = app
+        .json("GET", "/api/v1/search?q=acceptprobe", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    let hits = found["hits"].as_array().unwrap();
+    let subtitle = |id: &str| -> String {
+        hits.iter()
+            .find(|hit| hit["kind"] == "risk" && hit["id"] == id)
+            .unwrap_or_else(|| panic!("missing risk {id}: {found}"))["subtitle"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(subtitle(&ids[0]), "accepted (expired 2020-01-01)");
+    assert_eq!(subtitle(&ids[1]), "accepted");
+    assert_eq!(subtitle(&ids[2]), "accepted");
+
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    let rows = inbox.as_array().unwrap();
+    let expired = rows
+        .iter()
+        .find(|row| row["id"] == ids[0].as_str())
+        .unwrap_or_else(|| panic!("expired acceptance missing from the Risks queue: {inbox}"));
+    assert_eq!(expired["status"], "accepted", "{expired}");
+    assert_eq!(expired["accept_expires_at"], "2020-01-01", "{expired}");
+    assert!(
+        rows.iter()
+            .all(|row| row["id"] != ids[1].as_str() && row["id"] != ids[2].as_str()),
+        "current acceptances must stay out of the Risks queue: {inbox}"
+    );
+}
