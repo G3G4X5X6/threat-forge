@@ -203,13 +203,55 @@ pub async fn dashboard(pool: &DbPool, ctx: &TenantCtx) -> AppResult<Dashboard> {
         "model_id",
     )
     .await?;
-    let open_risks = count_scoped(
-        pool,
-        ctx,
-        "SELECT COUNT(*) FROM risks WHERE organization_id=? AND status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')",
-        "model_id",
-    )
-    .await?;
+    // Match the Risks inbox and release gate: an accepted risk whose latest review date
+    // has passed is open work again, so Projects work hints cannot under-count the queue.
+    let today = crate::ids::now()[..10].to_string();
+    let open_risks: i64 = if ctx.has(Permission::ModelRead) {
+        crate::sql_scalar!(
+            "SELECT COUNT(*) FROM risks r WHERE r.organization_id=? AND (
+               r.status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')
+               OR (
+                 r.status = 'accepted'
+                 AND (
+                   SELECT t.accept_expires_at FROM risk_treatments t
+                    WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                      AND t.accept_expires_at IS NOT NULL
+                      AND t.accept_expires_at != ''
+                    ORDER BY t.created_at DESC, t.id DESC LIMIT 1
+                 ) < ?
+               )
+             )"
+        )
+        .bind(org)
+        .bind(&today)
+        .fetch_one(pool)
+        .await?
+    } else {
+        let sql = format!(
+            "SELECT COUNT(*) FROM risks r WHERE r.organization_id=? AND (
+               r.status NOT IN ('mitigated', 'verified', 'accepted', 'false_positive', 'rejected')
+               OR (
+                 r.status = 'accepted'
+                 AND (
+                   SELECT t.accept_expires_at FROM risk_treatments t
+                    WHERE t.organization_id = r.organization_id AND t.risk_id = r.id
+                      AND t.accept_expires_at IS NOT NULL
+                      AND t.accept_expires_at != ''
+                    ORDER BY t.created_at DESC, t.id DESC LIMIT 1
+                 ) < ?
+               )
+             ) AND {}",
+            model_visibility_sql("r.model_id")
+        );
+        crate::sql_scalar!(&sql)
+            .bind(org)
+            .bind(&today)
+            .bind(org)
+            .bind(user)
+            .bind(user)
+            .fetch_one(pool)
+            .await?
+    };
     // Match the release gate: in_progress findings are unfinished work, not settled.
     let open_findings = count_scoped(
         pool,

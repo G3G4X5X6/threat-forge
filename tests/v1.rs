@@ -4744,6 +4744,13 @@ async fn expired_acceptance_returns_to_the_risks_inbox_and_blocks_release() {
             .all(|row| row["id"] != risk_id),
         "unexpired acceptance must not appear in the inbox: {inbox}"
     );
+    let (_, dash_current) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(
+        dash_current["open_risks"], 0,
+        "unexpired acceptance must not count in dashboard open_risks: {dash_current}"
+    );
 
     // Once the review date is in the past, the gate and the inbox both treat it as open work.
     let (status, _) = app
@@ -4784,6 +4791,15 @@ async fn expired_acceptance_returns_to_the_risks_inbox_and_blocks_release() {
             .iter()
             .any(|b| b["code"] == "expired_acceptance" && b["subject_id"] == risk_id),
         "expired acceptance must block release: {gate}"
+    );
+
+    // Projects work hint reads dashboard open_risks; it must count the same expired row.
+    let (_, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(
+        dash["open_risks"], 1,
+        "expired acceptance must count in dashboard open_risks: {dash}"
     );
 }
 
