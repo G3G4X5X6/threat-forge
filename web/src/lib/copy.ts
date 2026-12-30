@@ -1,5 +1,6 @@
 import { CVSS31_METRICS, DREAD_FACTORS } from "../api";
 import type { RiskBreakdown } from "../api";
+import { expiredAcceptanceDate } from "./acceptance-expiry";
 
 export function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob);
@@ -323,11 +324,19 @@ export function riskAtOrAbove(level: unknown, threshold: string): boolean {
  * Whether a risk is one the release gate would refuse over: open, and at or above the gate's
  * default `high` threshold. This mirrors the gate rather than re-inventing it, so the risk table's
  * "blocking" view and the release gate cannot disagree.
+ *
+ * An acceptance past its review date is open work again, whatever its band, and the gate's
+ * default policy refuses release over it (`expired_acceptance`). Such a risk blocks too, the
+ * same way the Risks queue and dashboard `open_risks` count it as open.
  */
 export function riskBlocksRelease(row: {
   level?: unknown;
   status?: unknown;
+  accept_expires_at?: unknown;
 }): boolean {
+  // No `today` parameter: the table passes this function straight to `Array.filter`, which
+  // would hand the row index in as a second argument.
+  if (expiredAcceptanceDate(row.status, row.accept_expires_at)) return true;
   const status = String(row.status ?? "");
   if ((RISK_CLOSED_STATUSES as readonly string[]).includes(status)) return false;
   return riskAtOrAbove(row.level, "high");
