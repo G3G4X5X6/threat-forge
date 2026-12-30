@@ -12540,10 +12540,15 @@ impl FileReportRows {
                     assignee: row.assignee.clone(),
                 })
                 .collect(),
+            // The stored technical report reads verifications newest first and prints the first
+            // one it finds for a control, so it shows the latest verification. An export lists
+            // verifications oldest first, so read the file's list newest first too; otherwise a
+            // control verified again would show its earlier result in the file report.
             verifications: security
                 .and_then(|block| block.verifications.as_deref())
                 .unwrap_or(&[])
                 .iter()
+                .rev()
                 .map(|row| report_engine::ReportVerification {
                     implementation_id: row.implementation_id.clone(),
                     result: row.result.clone(),
@@ -12835,6 +12840,64 @@ security:
         );
         assert!(
             technical.contains("Gateway exposure score=16 status=open"),
+            "{technical}"
+        );
+    }
+
+    #[test]
+    fn file_report_shows_the_latest_control_verification() {
+        // An export lists verifications oldest first. The stored technical report reads them
+        // newest first, so the file report must show the later result too.
+        let yaml = r#"
+schema_version: "1.0"
+id: tm-file-verifications
+name: File report verifications
+elements: []
+flows: []
+boundaries: []
+security:
+  threats: []
+  scenarios: []
+  risks: []
+  controls:
+    - id: ci-1
+      control_id: AC-1
+      status: verified
+    - id: ci-2
+      control_id: AC-2
+      status: implemented
+  verifications:
+    - id: v-1
+      implementation_id: ci-1
+      result: fail
+      notes: first check failed
+    - id: v-2
+      implementation_id: ci-2
+      result: pass
+      notes: only check
+    - id: v-3
+      implementation_id: ci-1
+      result: pass
+      notes: retest passed
+"#;
+        let technical = file_report(yaml, "technical").expect("technical");
+        let section = technical
+            .split("## Controls and Verification")
+            .nth(1)
+            .expect("controls section")
+            .split(
+                "
+## ",
+            )
+            .next()
+            .unwrap_or("");
+        assert!(
+            section.contains("AC-1 (verified) — verification pass: retest passed"),
+            "{technical}"
+        );
+        assert!(!section.contains("first check failed"), "{technical}");
+        assert!(
+            section.contains("AC-2 (implemented) — verification pass: only check"),
             "{technical}"
         );
     }
