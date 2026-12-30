@@ -761,10 +761,10 @@ export function writeFlag(raw: string, path: string[], value: boolean): string {
   return JSON.stringify(root);
 }
 
-export type WorkspaceJump = "candidates" | "threats" | "scenarios" | "risks" | "controls" | "findings" | "remediation";
+export type WorkspaceJump = "candidates" | "threats" | "scenarios" | "risks" | "controls" | "requirements" | "findings" | "remediation";
 
 export type LinkedRecord = {
-  kind: "candidate" | "threat" | "scenario" | "risk" | "control" | "finding" | "remediation";
+  kind: "candidate" | "threat" | "scenario" | "risk" | "control" | "requirement" | "finding" | "remediation";
   id: string;
   title: string;
   status?: string;
@@ -777,6 +777,7 @@ export type WorkCatalog = {
   scenarios: Array<Record<string, unknown>>;
   risks: Array<Record<string, unknown>>;
   controls: Array<Record<string, unknown>>;
+  requirements?: Array<Record<string, unknown>>;
   findings?: Array<Record<string, unknown>>;
   remediations?: Array<Record<string, unknown>>;
 };
@@ -804,6 +805,9 @@ export function workChainForThreat(threatId: string, catalog: WorkCatalog): Link
   const scenarioHits = catalog.scenarios.filter((row) => String(row.threat_id ?? "") === threatId);
   const riskHits = catalog.risks.filter((row) => String(row.threat_id ?? "") === threatId);
   const controlHits = catalog.controls.filter((row) => String(row.threat_id ?? "") === threatId);
+  const requirementHits = (catalog.requirements ?? []).filter(
+    (row) => String(row.threat_id ?? "") === threatId,
+  );
   const findingHits = (catalog.findings ?? []).filter((row) => String(row.threat_id ?? "") === threatId);
   const findingIds = new Set(findingHits.map((row) => String(row.id)));
   const remediationHits = (catalog.remediations ?? []).filter((row) => findingIds.has(String(row.finding_id ?? "")));
@@ -821,6 +825,13 @@ export function workChainForThreat(threatId: string, catalog: WorkCatalog): Link
       status: String(row.status ?? ""),
       severity: String(row.level ?? ""),
       tab: "risks" as const,
+    })),
+    ...requirementHits.map((row) => ({
+      kind: "requirement" as const,
+      id: String(row.id),
+      title: String(row.code ? `${row.code} ${row.title ?? ""}`.trim() : (row.title ?? row.id)),
+      status: String(row.status ?? ""),
+      tab: "requirements" as const,
     })),
     ...controlHits.map((row) => ({
       kind: "control" as const,
