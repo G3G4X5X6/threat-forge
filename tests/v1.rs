@@ -4804,6 +4804,431 @@ async fn expired_acceptance_returns_to_the_risks_inbox_and_blocks_release() {
 }
 
 #[tokio::test]
+async fn renewed_acceptance_without_review_date_clears_the_old_expiry() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Renewed acceptance").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Renewed after review", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+
+    let listed = |inbox: &Value| {
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == risk_id.as_str())
+    };
+    let blocked = |gate: &Value| {
+        gate["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["code"] == "expired_acceptance")
+    };
+
+    // An acceptance whose review date has passed is open work on every surface.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Accepted until the pilot review",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(listed(&inbox), "expired acceptance must be listed: {inbox}");
+
+    // Reviewing it again and accepting with no review date means it never expires: the date
+    // belongs to the latest acceptance decision, not to an earlier one.
+    let (status, renewed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Reviewed again; accepted with no end date"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{renewed}");
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        !listed(&inbox),
+        "renewed acceptance without a review date must leave the inbox: {inbox}"
+    );
+    let (_, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(
+        dash["open_risks"], 0,
+        "renewed acceptance without a review date must not count as open work: {dash}"
+    );
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        !blocked(&gate),
+        "renewed acceptance must not block release: {gate}"
+    );
+
+    // A later acceptance that records a new past review date is expired again.
+    let (status, _) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risks/{risk_id}/status"),
+            Some(json!({
+                "status": "accepted",
+                "notes": "Accepted until a date that has passed",
+                "accept_expires_at": "2020-06-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        listed(&inbox),
+        "a new past review date must return to the inbox: {inbox}"
+    );
+
+    // The status path renews the same way the treat path does.
+    let (status, _) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/risks/{risk_id}/status"),
+            Some(json!({"status": "accepted", "notes": "Reviewed; no end date"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        !listed(&inbox),
+        "status-path renewal without a review date must leave the inbox: {inbox}"
+    );
+    let (_, dash) = app
+        .json("GET", "/api/v1/dashboard", None, Some(&token))
+        .await;
+    assert_eq!(dash["open_risks"], 0, "{dash}");
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(!blocked(&gate), "{gate}");
+}
+
+#[tokio::test]
+async fn export_import_and_snapshot_restore_keep_the_acceptance_review_date() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired acceptance export").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Accepted with a past review date", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap().to_string();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Review window has passed",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let gate_blocked = |gate: &Value| {
+        gate["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["code"] == "expired_acceptance")
+    };
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(
+        gate["allowed"], false,
+        "source model must be blocked: {gate}"
+    );
+
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/snapshots"),
+            Some(json!({"name": "expired acceptance"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap().to_string();
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains("accept_expires_at:"),
+        "export must carry the acceptance review date: {yaml}"
+    );
+    assert!(
+        yaml.contains("2020-01-01"),
+        "export must carry the acceptance review date: {yaml}"
+    );
+
+    // Copy the export into a fresh model.
+    let copy_id = seed_project_model(&app, &token, "Expired acceptance copy").await;
+    let (status, committed) = app.import_and_commit(&token, &copy_id, &yaml).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, risks) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{copy_id}/risks"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let copied_risk = risks.as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, treatments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/risks/{copied_risk}/treatments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(
+        treatments.as_array().unwrap().last().unwrap()["accept_expires_at"],
+        "2020-01-01",
+        "import must write the acceptance review date back: {treatments}"
+    );
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == copied_risk.as_str()),
+        "copied expired acceptance must stay in the Risks inbox: {inbox}"
+    );
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{copy_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        gate_blocked(&gate) && gate["allowed"] == false,
+        "copied expired acceptance must block release: {gate}"
+    );
+
+    // Snapshot restore shares the import path: renew the acceptance, then roll back.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "accept", "notes": "Reviewed; no end date"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(!gate_blocked(&gate), "{gate}");
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+    let (_, treatments) = app
+        .json(
+            "GET",
+            &format!("/api/v1/risks/{risk_id}/treatments"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        gate_blocked(&gate) && gate["allowed"] == false,
+        "restored snapshot must bring back the expired acceptance: {gate} {treatments}"
+    );
+    let (_, inbox) = app.json("GET", "/api/v1/risks", None, Some(&token)).await;
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == risk_id.as_str()),
+        "restored expired acceptance must return to the inbox: {inbox}"
+    );
+
+    // A renewal without a review date is the latest decision; copying it must not revive the
+    // earlier expiry that sits before it in the treatment history.
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({"strategy": "accept", "notes": "Reviewed; no end date"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=json"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let exported = String::from_utf8(bytes).unwrap();
+    let renewed_copy = seed_project_model(&app, &token, "Renewed acceptance copy").await;
+    let (status, committed) = app
+        .import_and_commit(&token, &renewed_copy, &exported)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{renewed_copy}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(
+        !gate_blocked(&gate) && gate["allowed"] == true,
+        "copied renewal without a review date must stay unexpired: {gate}"
+    );
+}
+
+#[tokio::test]
+async fn executive_report_agrees_with_a_gate_blocked_by_an_expired_acceptance() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Expired acceptance report").await;
+    let (status, risk) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/risks"),
+            Some(json!({"title": "Accepted with a past review date", "breakdown": dread(40)})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{risk}");
+    let risk_id = risk["id"].as_str().unwrap();
+    let (status, _) = app
+        .json(
+            "POST",
+            &format!("/api/v1/risks/{risk_id}/treat"),
+            Some(json!({
+                "strategy": "accept",
+                "notes": "Review window has passed",
+                "accept_expires_at": "2020-01-01"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, gate) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/release-gate"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(gate["allowed"], false, "{gate}");
+    let (status, report) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/reports"),
+            Some(json!({"kind": "executive", "format": "markdown"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    let body = report["body"].as_str().unwrap_or("").to_string();
+    println!("GATE: {gate}");
+    println!("REPORT:\n{body}");
+    assert!(
+        !body.contains("Acceptable pending remaining treatments"),
+        "executive report must not call a blocked model acceptable: {body}"
+    );
+    assert!(
+        !body.contains("0 open high/critical"),
+        "executive report must count the expired accepted high risk as open: {body}"
+    );
+}
+
+#[tokio::test]
 async fn revision_compare_reports_architecture_rename_and_add() {
     let mut app = TestApp::spawn().await;
     app.setup().await;
