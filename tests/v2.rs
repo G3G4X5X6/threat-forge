@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.36");
+    assert_eq!(body["version"], "2.0.37");
 }
 
 #[tokio::test]
@@ -2762,4 +2762,49 @@ fn gate_codes(gate: &Value) -> Vec<String> {
         .flatten()
         .map(|blocker| blocker["code"].as_str().unwrap_or("").to_string())
         .collect()
+}
+
+/// The stored technical report cites the evidence each control's catalog entry asks for
+/// (`required: ...`). The technical report rendered from the model's export by
+/// `threat-forge report` must cite the same requirement on the same control line.
+#[tokio::test]
+async fn file_technical_report_cites_the_control_catalog_evidence_requirement() {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+    let (_, project) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "P"})),
+    )
+    .await;
+    let project_id = project["id"].as_str().unwrap().to_string();
+    let (model_id, _risk, _threat, _controls) =
+        model_with_accepted_risk(&app, &token, &project_id, "catalog requirement").await;
+
+    let stored = stored_technical_controls(&app, &token, &model_id).await;
+    let required = "required: Record the login challenge (IdP config, screenshot, or policy) that proves the interface rejects unauthenticated callers.";
+    assert!(
+        stored.contains(required),
+        "stored technical report cites the catalog requirement: {stored}"
+    );
+
+    let export = text_response(
+        &app,
+        &token,
+        &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+    )
+    .await;
+    let file = threat_forge::application::file_report(&export, "technical").unwrap();
+    let file = controls_section(&file);
+    assert!(
+        file.contains(required),
+        "file technical report must cite the catalog requirement the stored report cites: {file}"
+    );
+    assert_eq!(
+        file.trim(),
+        stored.trim(),
+        "file and stored technical reports list the same control lines"
+    );
 }

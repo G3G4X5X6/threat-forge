@@ -12842,7 +12842,10 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &file_risk_model_version,
             report_engine::ReportFormat::Markdown,
             None,
-            &[],
+            // The stored technical report cites each control's catalog evidence requirement
+            // (`required: ...`). The built-in catalog is the same for every organization, so
+            // the file report cites it too instead of leaving the requirement out.
+            &crate::seed::builtin_control_evidence_catalog(),
             &rows.verifications,
             &rows.scenarios,
             &rows.exceptions,
