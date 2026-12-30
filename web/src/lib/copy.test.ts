@@ -1,5 +1,20 @@
 import { describe, expect, it, vi } from "vitest";
-import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked } from "./copy";
+import { downloadBlob, downloadText, evidenceText, nextTransition, prettyStatus, reviewNeedsReason, reviewReasonValid, riskOverrideValid, riskBreakdownTotal, breakdownSummary, riskScoreText, parseCvssVector, gateBlockerTarget, filterRisks, riskBlocksRelease, riskMethodsPresent, sortRisks, defaultSortDirection, riskLevelFor, assetElementIds, candidateSeverityValid, riskStatusValid, publishBlocked, riskAcceptNeedsReason, riskAcceptReasonValid } from "./copy";
+
+
+describe("risk acceptance reason", () => {
+  it("requires a reason when accepting, on both treat and status paths", () => {
+    expect(riskAcceptNeedsReason("accept")).toBe(true);
+    expect(riskAcceptNeedsReason("accepted")).toBe(true);
+    expect(riskAcceptNeedsReason("mitigate")).toBe(false);
+    expect(riskAcceptNeedsReason("open")).toBe(false);
+    expect(riskAcceptReasonValid("accept", "")).toBe(false);
+    expect(riskAcceptReasonValid("accept", "  ")).toBe(false);
+    expect(riskAcceptReasonValid("accept", "Pilot exception")).toBe(true);
+    expect(riskAcceptReasonValid("accepted", "Pilot exception")).toBe(true);
+    expect(riskAcceptReasonValid("mitigate", "")).toBe(true);
+  });
+});
 
 describe("downloadText", () => {
   it("creates an object URL and triggers a download click", () => {
