@@ -17326,3 +17326,281 @@ async fn technical_report_names_the_current_default_risk_model_like_the_file_rep
         .await;
     assert_eq!(runs[0]["risk_model_version"], "Org matrix@1.0.0", "{runs}");
 }
+
+#[tokio::test]
+async fn file_reports_name_the_latest_analysis_run_like_the_stored_reports() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+
+    macro_rules! stored {
+        ($model_id:expr, $kind:expr) => {{
+            let (status, report) = app
+                .json(
+                    "POST",
+                    &format!("/api/v1/threat-models/{}/reports", $model_id),
+                    Some(json!({"kind": $kind, "format": "markdown"})),
+                    Some(&token),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{report}");
+            report["body"].as_str().unwrap_or("").to_string()
+        }};
+    }
+
+    // Never analyzed: stored and file reports both leave analysis as n/a.
+    let fresh = seed_project_model(&app, &token, "Analysis export fresh").await;
+    let stored_tech = stored!(fresh, "technical");
+    assert!(stored_tech.contains("- Rule Pack: n/a"), "{stored_tech}");
+    assert!(stored_tech.contains("- Analysis Run: n/a"), "{stored_tech}");
+    let stored_exec = stored!(fresh, "executive");
+    assert!(
+        stored_exec.contains("analysis n/a / packs n/a"),
+        "{stored_exec}"
+    );
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{fresh}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let fresh_yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        !fresh_yaml.contains("analysis:"),
+        "never-analyzed export must omit analysis: {fresh_yaml}"
+    );
+    let file_tech = application::file_report(&fresh_yaml, "technical").unwrap();
+    assert!(file_tech.contains("- Rule Pack: n/a"), "{file_tech}");
+    assert!(file_tech.contains("- Analysis Run: n/a"), "{file_tech}");
+    let file_exec = application::file_report(&fresh_yaml, "executive").unwrap();
+    assert!(
+        file_exec.contains("analysis n/a / packs n/a"),
+        "{file_exec}"
+    );
+
+    // Analyzed: export carries the latest run, and file reports name the same values.
+    let model_id = seed_project_model(&app, &token, "Analysis export analyzed").await;
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (status, imported) = app.import_and_commit(&token, &model_id, example).await;
+    assert_eq!(status, StatusCode::OK, "{imported}");
+    let (status, first) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["status"], "succeeded", "{first}");
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let first_pack = first["rule_pack_version"].as_str().unwrap().to_string();
+    assert!(
+        first_pack.contains("stride@"),
+        "sdl kit packs: {first_pack}"
+    );
+
+    let stored_tech = stored!(model_id, "technical");
+    assert!(
+        stored_tech.contains(&format!("- Rule Pack: {first_pack}")),
+        "{stored_tech}"
+    );
+    assert!(
+        stored_tech.contains(&format!("- Analysis Run: {first_id}")),
+        "{stored_tech}"
+    );
+    let stored_exec = stored!(model_id, "executive");
+    assert!(
+        stored_exec.contains(&format!("analysis {first_id} / packs {first_pack}")),
+        "{stored_exec}"
+    );
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(
+        yaml.contains(&format!("id: {first_id}")) && yaml.contains("analysis:"),
+        "{yaml}"
+    );
+    assert!(
+        yaml.contains(&format!("rule_pack_version: {first_pack}")),
+        "{yaml}"
+    );
+    let file_tech = application::file_report(&yaml, "technical").unwrap();
+    assert!(
+        file_tech.contains(&format!("- Rule Pack: {first_pack}")),
+        "{file_tech}"
+    );
+    assert!(
+        file_tech.contains(&format!("- Analysis Run: {first_id}")),
+        "{file_tech}"
+    );
+    let file_exec = application::file_report(&yaml, "executive").unwrap();
+    assert!(
+        file_exec.contains(&format!("analysis {first_id} / packs {first_pack}")),
+        "{file_exec}"
+    );
+
+    // Change the modeling kit and analyze again: the file report names the latest run's
+    // pack, not an older candidate pack left from the earlier run.
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({"profile": "web-api"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let (status, second) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["status"], "succeeded", "{second}");
+    let second_id = second["id"].as_str().unwrap().to_string();
+    let second_pack = second["rule_pack_version"].as_str().unwrap().to_string();
+    assert_ne!(second_id, first_id);
+    assert!(
+        second_pack.contains("web@"),
+        "web-api kit packs: {second_pack}"
+    );
+    assert_ne!(second_pack, first_pack);
+
+    let stored_tech = stored!(model_id, "technical");
+    assert!(
+        stored_tech.contains(&format!("- Rule Pack: {second_pack}")),
+        "{stored_tech}"
+    );
+    assert!(
+        stored_tech.contains(&format!("- Analysis Run: {second_id}")),
+        "{stored_tech}"
+    );
+    assert!(
+        !stored_tech.contains(&format!("- Analysis Run: {first_id}")),
+        "{stored_tech}"
+    );
+
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml = String::from_utf8(bytes).unwrap();
+    assert!(yaml.contains(&format!("id: {second_id}")), "{yaml}");
+    assert!(
+        yaml.contains(&format!("rule_pack_version: {second_pack}")),
+        "{yaml}"
+    );
+    let file_tech = application::file_report(&yaml, "technical").unwrap();
+    assert!(
+        file_tech.contains(&format!("- Rule Pack: {second_pack}")),
+        "{file_tech}"
+    );
+    assert!(
+        file_tech.contains(&format!("- Analysis Run: {second_id}")),
+        "{file_tech}"
+    );
+    assert!(
+        !file_tech.contains(&format!("- Analysis Run: {first_id}")),
+        "{file_tech}"
+    );
+    let file_exec = application::file_report(&yaml, "executive").unwrap();
+    assert!(
+        file_exec.contains(&format!("analysis {second_id} / packs {second_pack}")),
+        "{file_exec}"
+    );
+
+    // Changing the kit without analyzing again leaves the stored and file reports on the
+    // previous run's pack — not the kit's current pack selection.
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/threat-models/{model_id}"),
+            Some(json!({"profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+    let stored_tech = stored!(model_id, "technical");
+    assert!(
+        stored_tech.contains(&format!("- Rule Pack: {second_pack}")),
+        "{stored_tech}"
+    );
+    let (status, _, bytes) = app
+        .bytes(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/export?format=yaml"),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let yaml_after_kit = String::from_utf8(bytes).unwrap();
+    let file_tech = application::file_report(&yaml_after_kit, "technical").unwrap();
+    assert!(
+        file_tech.contains(&format!("- Rule Pack: {second_pack}")),
+        "{file_tech}"
+    );
+
+    // An old file without the analysis field still prints n/a.
+    let mut older = application::file_model(&yaml).unwrap();
+    older.analysis = None;
+    let older_yaml = serde_yaml::to_string(&older).unwrap();
+    assert!(!older_yaml.contains("analysis:"), "{older_yaml}");
+    let file_tech = application::file_report(&older_yaml, "technical").unwrap();
+    assert!(file_tech.contains("- Rule Pack: n/a"), "{file_tech}");
+    assert!(file_tech.contains("- Analysis Run: n/a"), "{file_tech}");
+    let file_exec = application::file_report(&older_yaml, "executive").unwrap();
+    assert!(
+        file_exec.contains("analysis n/a / packs n/a"),
+        "{file_exec}"
+    );
+
+    // Import does not invent analysis runs on the target model.
+    let target = seed_project_model(&app, &token, "Analysis export copy").await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import"),
+            Some(json!({"content": yaml})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("/api/v1/threat-models/{target}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, runs) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{target}/analysis-runs"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(runs.as_array().unwrap().len(), 0, "{runs}");
+    let stored_tech = stored!(target, "technical");
+    assert!(stored_tech.contains("- Rule Pack: n/a"), "{stored_tech}");
+    assert!(stored_tech.contains("- Analysis Run: n/a"), "{stored_tech}");
+}

@@ -216,6 +216,7 @@ fn from_openapi(text: &str) -> Result<CanonicalModel, String> {
         gate_policy: None,
         risk_model: None,
         risk_model_version: None,
+        analysis: None,
     })
 }
 
@@ -374,6 +375,7 @@ fn from_dockerfile(text: &str) -> Result<CanonicalModel, String> {
         gate_policy: None,
         risk_model: None,
         risk_model_version: None,
+        analysis: None,
     })
 }
 
@@ -549,6 +551,7 @@ fn from_kubernetes(text: &str) -> Result<CanonicalModel, String> {
         gate_policy: None,
         risk_model: None,
         risk_model_version: None,
+        analysis: None,
     })
 }
 

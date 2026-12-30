@@ -2711,6 +2711,7 @@ async fn put_architecture_remapped(
     snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     snapshot.risk_model_version =
         Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
+    snapshot.analysis = exported_analysis(pool, &ctx.organization_id, model_id).await?;
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2769,6 +2770,7 @@ pub async fn record_model_revision(
     snapshot.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     snapshot.risk_model_version =
         Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
+    snapshot.analysis = exported_analysis(pool, &ctx.organization_id, model_id).await?;
     attach_inventory(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_domain_summaries(pool, &ctx.organization_id, model_id, &mut snapshot).await?;
     attach_security_export(pool, &ctx.organization_id, model_id, &mut snapshot, true).await?;
@@ -2973,6 +2975,33 @@ async fn exported_gate_policy(
     Ok(Some(stored))
 }
 
+/// The latest analysis run as export and revision snapshots carry it: the same rule the stored
+/// technical and executive reports use (ORDER BY created_at DESC, first row). Omitted when the
+/// model has never been analyzed. Import and snapshot restore do not write analysis runs back.
+async fn exported_analysis(
+    pool: &DbPool,
+    organization_id: &str,
+    model_id: &str,
+) -> AppResult<Option<crate::canonical::ExportedAnalysis>> {
+    let row: Option<(String, Option<String>)> = crate::sql_as!(
+        (String, Option<String>),
+        "SELECT id, rule_pack_version FROM analysis_runs
+         WHERE model_id=? AND organization_id=?
+         ORDER BY created_at DESC
+         LIMIT 1",
+    )
+    .bind(model_id)
+    .bind(organization_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(id, pack)| crate::canonical::ExportedAnalysis {
+        id,
+        rule_pack_version: pack
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| "n/a".into()),
+    }))
+}
+
 pub async fn canonical_for_model(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -2998,6 +3027,7 @@ pub async fn canonical_for_model(
     canonical.risk_model = Some(v1::default_risk_def(pool, &ctx.organization_id).await?);
     canonical.risk_model_version =
         Some(v1::default_risk_model_version(pool, &ctx.organization_id).await?);
+    canonical.analysis = exported_analysis(pool, &ctx.organization_id, model_id).await?;
     canonical.project_id = Some(model.project_id.clone());
     canonical.project_name =
         crate::sql_scalar!("SELECT name FROM projects WHERE id=? AND organization_id=?")
@@ -12811,6 +12841,16 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
     let file_gate_decision = Some(file_gate(text, &file_policy)?);
     let file_risk_model = file_risk_def(&model);
     let file_risk_model_version = file_risk_model_label(&model);
+    // The Analysis section names the latest run the file carries (written since 2.0.38). A file
+    // without the field — never analyzed, or written before 2.0.38 — keeps n/a, matching the
+    // stored report of a model that has never been analyzed. Do not infer a run from candidates
+    // or the modeling kit: those can disagree with the latest analysis.
+    let file_analysis_id = model.analysis.as_ref().map(|analysis| analysis.id.as_str());
+    let file_rule_pack_version = model
+        .analysis
+        .as_ref()
+        .map(|analysis| analysis.rule_pack_version.as_str())
+        .unwrap_or("n/a");
     match kind.trim() {
         "executive" => report_engine::render_executive(
             &model,
@@ -12821,8 +12861,8 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &rows.evidence,
             &rows.findings,
             &rows.remediations,
-            None,
-            "n/a",
+            file_analysis_id,
+            file_rule_pack_version,
             report_engine::ReportFormat::Markdown,
             None,
             file_gate_decision.as_ref(),
@@ -12837,8 +12877,8 @@ pub fn file_report(text: &str, kind: &str) -> AppResult<String> {
             &rows.evidence,
             &rows.remediations,
             &rows.candidates,
-            None,
-            "n/a",
+            file_analysis_id,
+            file_rule_pack_version,
             &file_risk_model_version,
             report_engine::ReportFormat::Markdown,
             None,
@@ -12897,6 +12937,12 @@ security:
         );
         let technical = file_report(yaml, "technical").expect("technical");
         assert!(technical.contains("## Findings"), "{technical}");
+        assert!(technical.contains("- Rule Pack: n/a"), "{technical}");
+        assert!(technical.contains("- Analysis Run: n/a"), "{technical}");
+        assert!(
+            executive.contains("analysis n/a / packs n/a"),
+            "{executive}"
+        );
         assert!(
             technical.contains("Query built from user input — high, open, source sarif"),
             "{technical}"
