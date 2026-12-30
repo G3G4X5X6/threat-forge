@@ -104,3 +104,111 @@ export function gatePolicySummary(policy: GatePolicy): string {
   if (policy.fail_on_expired_acceptance) parts.push("no expired acceptance");
   return `Blocks ${parts.join(", ")}.`;
 }
+
+/** The lifecycle states in which the workspace shows release readiness. */
+export type ReleaseReadinessTone = "danger" | "warning" | "advisory" | "success" | "subtle" | "none";
+
+export type ReleaseGateBadge = {
+  /** Whether the workspace header shows the badge at all. */
+  visible: boolean;
+  /** How loudly the badge speaks: a release that is blocked now, drift after publishing, or advice. */
+  tone: ReleaseReadinessTone;
+  /** The chip classes that carry the tone, from the workspace's existing chip styles. */
+  className: string;
+  label: string;
+  /** One sentence for the tooltip and the top of the blocker list. */
+  summary: string;
+  /** Whether the gate currently refuses this model. */
+  blocked: boolean;
+};
+
+const HIDDEN: ReleaseGateBadge = {
+  visible: false,
+  tone: "none",
+  className: "chip",
+  label: "",
+  summary: "",
+  blocked: false,
+};
+
+function plural(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+/**
+ * How the release gate reads for a model in a given lifecycle state.
+ *
+ * The gate answers "may this release ship?" for every state, but the answer means something
+ * different in each: before approval it is advice about what would block publishing, once approved
+ * it is the release decision itself, and after publishing a refusal means the published model has
+ * drifted away from the bar it cleared. An archived model is no longer worked on, so it shows
+ * nothing. A gate that has not answered yet shows nothing either, rather than a guess.
+ */
+export function releaseGateBadge(
+  status: string,
+  gate: { allowed: boolean; blockers: readonly unknown[] } | null | undefined,
+): ReleaseGateBadge {
+  const state = String(status ?? "").trim().toLowerCase();
+  if (!gate || state === "archived") return HIDDEN;
+  const n = gate.blockers.length;
+  const blocked = !gate.allowed;
+  switch (state) {
+    case "approved":
+      return blocked
+        ? {
+            visible: true,
+            tone: "danger",
+            className: "chip chip-high",
+            label: plural(n, "release blocker", "release blockers"),
+            summary: `Release gate blocked: ${plural(n, "blocker", "blockers")} must be cleared before publishing.`,
+            blocked,
+          }
+        : {
+            visible: true,
+            tone: "success",
+            className: "chip chip-ok",
+            label: "Release ready",
+            summary: "The release gate passes; this model can be published.",
+            blocked,
+          };
+    case "published":
+      return blocked
+        ? {
+            visible: true,
+            tone: "warning",
+            className: "chip chip-warning",
+            label: `Published · ${plural(n, "gate blocker", "gate blockers")}`,
+            summary: "Published, but no longer meets the release gate",
+            blocked,
+          }
+        : {
+            visible: true,
+            tone: "subtle",
+            className: "chip chip-low",
+            label: "Release gate: passing",
+            summary: "Published, and still meets the release gate.",
+            blocked,
+          };
+    case "draft":
+    case "in_review":
+      return blocked
+        ? {
+            visible: true,
+            tone: "advisory",
+            className: "chip chip-info",
+            label: `${plural(n, "item", "items")} would block publish`,
+            summary: `Not a release decision yet: ${plural(n, "item", "items")} would block publishing once this model is approved.`,
+            blocked,
+          }
+        : {
+            visible: true,
+            tone: "subtle",
+            className: "chip chip-low",
+            label: "Ready for publish gate",
+            summary: "Nothing would block publishing once this model is approved.",
+            blocked,
+          };
+    default:
+      return HIDDEN;
+  }
+}

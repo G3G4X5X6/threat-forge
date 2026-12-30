@@ -288,7 +288,9 @@ describe("Workspace risk scoring", () => {
     // that holds it instead of leaving the reader to search for the title.
     expect(workspace).toContain("gateBlockerTarget");
     expect(workspace).toContain("openBlocker");
-    expect(workspace).toContain("release blocker");
+    // The approved-state wording ("N release blocker(s)") now lives in the status-aware badge.
+    expect(workspace).toContain("releaseGateBadge");
+    expect(read("../lib/gate-policy.ts")).toContain("release blocker");
   });
 
   it("can score a stale risk again after the organization changes its model", () => {

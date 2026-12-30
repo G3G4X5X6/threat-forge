@@ -19,6 +19,7 @@ export default function FindingsSection() {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["findings-inbox"] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Finding updated");
     },
     onError: (err: Error) => toast(err.message, "error"),

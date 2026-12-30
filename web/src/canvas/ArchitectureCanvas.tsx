@@ -342,6 +342,9 @@ function CanvasInner({
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      // A save can change what the release gate and the re-model advice see.
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
     },
     onError: (err: Error) => toast(err.message, "error"),
   });

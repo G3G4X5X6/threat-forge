@@ -19,6 +19,7 @@ import {
   GATE_SEVERITIES,
   gatePolicySummary,
   parseGatePolicy,
+  releaseGateBadge,
   type GatePolicy,
 } from "../lib/gate-policy";
 import ArchitectureCanvas from "../canvas/ArchitectureCanvas";
@@ -173,6 +174,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       void qc.invalidateQueries({ queryKey: ["attack-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       if (tab !== "canvas") setTab("candidates");
       toast(tab === "canvas" ? "Analysis finished. Marks updated on the diagram." : "Analysis finished");
     },
@@ -187,6 +190,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
       void qc.invalidateQueries({ queryKey: ["import-draft", modelId] });
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Example architecture loaded");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -262,6 +267,8 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     onSuccess: (_data, templateId) => {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast(`Template ${templateId} applied`);
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -273,6 +280,7 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     mutationFn: (status: string) => client.transition(modelId, status),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Model status updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -280,14 +288,19 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
 
   const locked = Boolean(model.data?.architecture_locked);
   const modelStatus = String(model.data?.status ?? "draft");
-  // Only a release is gated, so the question is only asked when the next step is publishing.
+  // The gate answers for every lifecycle state, and each state reads it differently: advice while
+  // drafting or reviewing, the release decision once approved, and drift once published. Only an
+  // archived model is not asked.
   const releaseGate = useQuery({
     queryKey: ["release-gate", modelId, modelStatus],
     queryFn: () => client.releaseGate(modelId),
-    enabled: Boolean(model.data) && modelStatus === "approved",
+    enabled: Boolean(model.data) && modelStatus !== "archived",
     retry: false,
   });
-  const gateBlock = releaseGate.data && !releaseGate.data.allowed
+  const gateBadge = releaseGateBadge(modelStatus, releaseGate.data);
+  // Only the publish step is disabled by the gate; the earlier transitions are never held back by
+  // items that would block publishing later.
+  const gateBlock = modelStatus === "approved" && releaseGate.data && !releaseGate.data.allowed
     ? `Release gate blocked — ${releaseGate.data.blockers.map((b) => b.detail).join("; ")}`
     : null;
   const publishBlockMessage = publishBlock ?? gateBlock;
@@ -300,6 +313,20 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
     setTab(target.tab as WorkspaceTab);
   };
   // Advisory: the workspace moved on since the analysis, which is a reason to model again.
+  // The release policy lives under More → Runs; the readiness badge links straight to it.
+  const [gatePolicyFocus, setGatePolicyFocus] = useState(0);
+  const openReleasePolicy = () => {
+    setTab("runs");
+    setGatePolicyFocus((n) => n + 1);
+  };
+  useEffect(() => {
+    if (gatePolicyFocus === 0 || tab !== "runs") return;
+    const panel = document.getElementById("gate-policy");
+    if (!panel) return;
+    panel.scrollIntoView({ block: "start" });
+    panel.setAttribute("tabindex", "-1");
+    panel.focus({ preventScroll: true });
+  }, [gatePolicyFocus, tab]);
   const remodel = useQuery({
     queryKey: ["remodel-signals", modelId],
     queryFn: () => client.remodelSignals(modelId),
@@ -402,17 +429,24 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                   {step.label}
                 </button>
               )}
-              {releaseGate.data && !releaseGate.data.allowed && (
+              {gateBadge.visible && releaseGate.data && (
                 <DropdownMenu.Root>
                   <DropdownMenu.Trigger asChild>
-                    <button className="chip chip-high" type="button" role="status">
-                      {releaseGate.data.blockers.length} release blocker
-                      {releaseGate.data.blockers.length === 1 ? "" : "s"}
+                    <button
+                      className={`${gateBadge.className} chip-button`}
+                      type="button"
+                      role="status"
+                      title={gateBadge.summary}
+                      aria-label={`Release readiness: ${gateBadge.label}`}
+                      data-release-readiness={gateBadge.tone}
+                    >
+                      {gateBadge.label}
                     </button>
                   </DropdownMenu.Trigger>
                   <DropdownMenu.Portal>
                     <DropdownMenu.Content className="menu" align="start" sideOffset={6}>
-                      {releaseGate.data.blockers.map((blocker, index) => {
+                      <DropdownMenu.Label className="menu-item kicker">{gateBadge.summary}</DropdownMenu.Label>
+                      {gateBadge.blocked && releaseGate.data.blockers.map((blocker, index) => {
                         const target = gateBlockerTarget(blocker.code);
                         return (
                           <DropdownMenu.Item
@@ -431,6 +465,13 @@ export default function WorkspacePage({ user }: { user: AuthUser }) {
                           </DropdownMenu.Item>
                         );
                       })}
+                      <DropdownMenu.Separator />
+                      <DropdownMenu.Item className="menu-item" onSelect={() => openReleasePolicy()}>
+                        <span className="stack-sm">
+                          <span>Release policy</span>
+                          <span className="kicker">Open the bar this model&apos;s release has to clear</span>
+                        </span>
+                      </DropdownMenu.Item>
                     </DropdownMenu.Content>
                   </DropdownMenu.Portal>
                 </DropdownMenu.Root>
@@ -624,6 +665,8 @@ function ImportDraftPanel({ modelId, user }: { modelId: string; user: AuthUser }
       void qc.invalidateQueries({ queryKey: ["model", modelId] });
       void qc.invalidateQueries({ queryKey: ["runs", modelId] });
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       signalCollabEdit(modelId, user);
       toast("Architecture committed from import");
     },
@@ -878,6 +921,7 @@ function RuleExceptions({ modelId }: { modelId: string }) {
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
     void qc.invalidateQueries({ queryKey: ["analysis-runs", modelId] });
+    void qc.invalidateQueries({ queryKey: ["release-gate"] });
   };
   const create = useMutation({
     mutationFn: () =>
@@ -911,6 +955,7 @@ function RuleExceptions({ modelId }: { modelId: string }) {
     onSuccess: (_, id) => {
       if (editing?.id === id) resetForm();
       void qc.invalidateQueries({ queryKey: ["rule-exceptions", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Rule exception removed");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1047,6 +1092,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setReason("");
       setSuppressExpires("");
       if (vars.action === "accept") {
@@ -1066,6 +1112,7 @@ function Candidates({ modelId }: { modelId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["candidates", modelId] });
       void qc.invalidateQueries({ queryKey: ["candidates-inbox"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Candidate updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1094,6 +1141,7 @@ function Candidates({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setReason("");
       setSuppressExpires("");
       setPicked([]);
@@ -1495,6 +1543,7 @@ function WorkInspector({
     onSuccess: () => {
       setNote("");
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Evidence recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1516,6 +1565,8 @@ function WorkInspector({
       for (const key of ["threats", "scenarios", "risks", "controls", "findings", "remediation"]) {
         void qc.invalidateQueries({ queryKey: [key, modelId] });
       }
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       setSelectedId("");
       toast(`${kind} removed`);
     },
@@ -1858,6 +1909,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       client.patchThreat(id, { status: threatStatus, taxonomy: threatTaxonomy }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Threat updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1871,6 +1923,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Scenario updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -1884,6 +1937,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["scenarios", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       setNewScenarioTitle("");
       setNewScenarioActor("");
       setSelectedId(String(row.id));
@@ -1901,6 +1955,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
       }),
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["threats", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       setNewThreatTitle("");
       setNewThreatDescription("");
       setNewThreatStride("");
@@ -2284,6 +2339,7 @@ function Findings({ modelId }: { modelId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Finding status updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -2294,6 +2350,7 @@ function Findings({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
       void qc.invalidateQueries({ queryKey: ["dashboard"] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       void qc.invalidateQueries({ queryKey: ["findings-inbox"] });
       toast(
         `Imported ${body.imported} SARIF finding${body.imported === 1 ? "" : "s"} (${body.skipped} skipped, ${body.unmatched} unmatched)`,
@@ -2961,6 +3018,7 @@ function Risks({ modelId }: { modelId: string }) {
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setRescoreBreakdown(null);
       const cleared = row["cleared_override_reason"];
       toast(
@@ -2984,6 +3042,7 @@ function Risks({ modelId }: { modelId: string }) {
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setNewTitle("");
       setNewScenario("");
       setNewThreat("");
@@ -3000,6 +3059,7 @@ function Risks({ modelId }: { modelId: string }) {
       }),    onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["risks", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setOverrideReason("");
       toast("Risk override saved; original score kept");
     },
@@ -3586,6 +3646,7 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
       void qc.invalidateQueries({ queryKey: ["control-verifications", selected?.id] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setNotes("");
       toast(result === "pass" ? "Control verified; linked mitigate risks close when every control is verified" : `Control marked ${result}`);
     },
@@ -3600,6 +3661,7 @@ function Controls({ modelId }: { modelId: string }) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Control implementation updated");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -3610,6 +3672,7 @@ function Controls({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["control-threats", selected?.id] });
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setExtraThreatId("");
       toast("Threat linked to control");
     },
@@ -3625,6 +3688,7 @@ function Controls({ modelId }: { modelId: string }) {
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setSelectedId(String(row.id));
       setCreateNotes("");
       toast("Control implementation added");
@@ -4976,6 +5040,8 @@ function Revisions({ modelId }: { modelId: string }) {
     mutationFn: (id: string) => client.restoreSnapshot(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["architecture", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Snapshot restored");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -5498,6 +5564,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       setFile(null);
       setRelatedId("");
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       toast("Evidence recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -5518,6 +5585,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
     mutationFn: (id: string) => client.deleteEvidence(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setSelectedId("");
       toast("Evidence removed");
     },
@@ -6167,6 +6235,7 @@ function AssetsData({ modelId }: { modelId: string }) {
     onSuccess: () => {
       setAssetName("");
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Asset recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6181,6 +6250,7 @@ function AssetsData({ modelId }: { modelId: string }) {
     onSuccess: () => {
       setDataName("");
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Data object recorded");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6189,6 +6259,7 @@ function AssetsData({ modelId }: { modelId: string }) {
     mutationFn: (id: string) => client.deleteAsset(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Asset removed");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6197,6 +6268,7 @@ function AssetsData({ modelId }: { modelId: string }) {
     mutationFn: (id: string) => client.deleteDataObject(id),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Data object removed");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6206,6 +6278,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       client.patchAsset(id, { element_ids: elementIds }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Asset linked to architecture");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6214,13 +6287,19 @@ function AssetsData({ modelId }: { modelId: string }) {
   const patchAsset = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
       client.patchAsset(id, body),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["assets", modelId] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assets", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
+    },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const patchData = useMutation({
     mutationFn: ({ id, body }: { id: string; body: Record<string, unknown> }) =>
       client.patchDataObject(id, body),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: ["data-objects", modelId] }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
+    },
     onError: (err: Error) => toast(err.message, "error"),
   });
   const linkData = useMutation({
@@ -6228,6 +6307,7 @@ function AssetsData({ modelId }: { modelId: string }) {
       client.patchDataObject(id, { element_ids: elementIds }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["data-objects", modelId] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       toast("Data object linked to architecture");
     },
     onError: (err: Error) => toast(err.message, "error"),
@@ -6677,6 +6757,8 @@ function Libraries({ modelId }: { modelId: string }) {
       void qc.invalidateQueries({ queryKey: ["findings", modelId] });
       void qc.invalidateQueries({ queryKey: ["remediation", modelId] });
       void qc.invalidateQueries({ queryKey: ["evidence", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
+      void qc.invalidateQueries({ queryKey: ["remodel-signals"] });
       setSelectedId(String(row.id));
       setTab("threats");
       toast("Threat added from library");
@@ -6688,6 +6770,7 @@ function Libraries({ modelId }: { modelId: string }) {
     onSuccess: (row) => {
       void qc.invalidateQueries({ queryKey: ["controls", modelId] });
       void qc.invalidateQueries({ queryKey: ["treatment-coverage", modelId] });
+      void qc.invalidateQueries({ queryKey: ["release-gate"] });
       setSelectedId(String(row.id));
       setTab("controls");
       toast("Control added to this model");
