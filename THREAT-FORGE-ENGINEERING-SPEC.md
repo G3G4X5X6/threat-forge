@@ -55,8 +55,8 @@ Rules: positive, negative and regression tests.
 Database: migration and integrity tests.
 API: OpenAPI generation/check plus integration tests.
 
-## v2 status (2.0.5)
-Delivered through 2.0.5: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, and acceptance review dates that return expired acceptances to the Risks inbox. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
+## v2 status (2.0.6)
+Delivered through 2.0.6: local AI Agent tool loop, code-to-threat-model drafts (OpenAPI/Dockerfile/Kubernetes), attack-path reasoning + advanced Attack View, in-product collaborative presence over SSE, Jira/GitLab connectors (dry-run + webhook audit), mitigate verification reopen/close loop, requirements UI, acceptance review dates that return expired acceptances to the Risks inbox, and unfinished findings/remediation (`open` + `in_progress`) staying in Findings Center queues and org work counts. AI must enhance evidence-driven engineering — never invent Evidence or auto-accept Threat Candidates.
 
 ## Still out of scope / deferred
 OIDC, broader external format adapters, further builtin rule depth, CRDT canvas co-editing, and live Jira/GitLab create without operator-supplied credentials.
@@ -81,7 +81,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.5**.
+Current version: **2.0.6**.
 
 ## What you can do
 
@@ -96,6 +96,7 @@ Current version: **2.0.5**.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.
 - **Mitigate risks.** A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked.
 - **Acceptance review dates.** Accepting a risk records an optional review date. An expired acceptance blocks release (when the model policy says so) and returns to the Findings Center Risks queue.
+- **Unfinished work stays visible.** Findings and remediation marked `in_progress` stay in the Findings Center queues and org work counts, matching the release gate.
 - **Reuse templates and exports.** A template or an exported model can be applied to more than one threat model. Colliding architecture ids get fresh ids.
 - **Custom roles.** Administration → Access loads the permissions catalog when creating a custom role.
 
@@ -607,7 +608,7 @@ React + TypeScript + Vite; React Router; TanStack Query; Zustand; Radix UI; XYFl
 - Threat Management
 - Risk Management
 - Control Management
-- Findings Center is one queue per page under `/findings/:section` -- Candidates, Controls, Findings, and Remediation -- with a section strip that marks the open queue; `/findings` redirects to `/findings/candidates` and an unknown queue redirects to that same first page. Candidates lists pending Threat Candidates (deep link to the model Review tab via `?tab=candidates&selected=`), including the free-text assignee recorded on review, and can filter that queue by an exact assignee label. Controls lists implementations that are not `verified` or `not_applicable` (deep link to the model Controls tab via `?tab=controls&selected=`), Findings lists organization-wide findings (deep link to the model Findings tab via `?tab=findings&selected=`), and Remediation lists open remediation (deep link to the model Remediation tab via `?tab=remediation&selected=`), limited to models the caller can read when they lack organization `model.read`. Candidate accept/reject/suppress stays on the model. Projects count hints link to `/findings/candidates`, `/findings/controls`, `/findings/findings`, and `/findings/remediation`; open risks stay on the model.
+- Findings Center is one queue per page under `/findings/:section` -- Candidates, Controls, Risks, Findings, and Remediation -- with a section strip that marks the open queue; `/findings` redirects to `/findings/candidates` and an unknown queue redirects to that same first page. Candidates lists pending Threat Candidates (deep link to the model Review tab via `?tab=candidates&selected=`), including the free-text assignee recorded on review, and can filter that queue by an exact assignee label. Controls lists implementations that are not `verified` or `not_applicable` (deep link to the model Controls tab via `?tab=controls&selected=`). Risks lists risks still awaiting closure, including expired acceptances (deep link to the model Risks tab via `?tab=risks&selected=`). Findings lists organization-wide findings (deep link to the model Findings tab via `?tab=findings&selected=`) and defaults to unfinished work (`open` and `in_progress`). Remediation lists unfinished remediation (`open` and `in_progress`; deep link to the model Remediation tab via `?tab=remediation&selected=`), limited to models the caller can read when they lack organization `model.read`. Candidate accept/reject/suppress stays on the model. Projects count hints link to `/findings/candidates`, `/findings/controls`, `/findings/risks`, `/findings/findings`, and `/findings/remediation`, and unfinished finding/remediation counts include `in_progress`.
 - Remediation
 - Libraries
 - Rule Packs
@@ -1620,6 +1621,8 @@ A policy naming a severity the platform does not have is rejected rather than si
 ---
 
 # SOURCE: `docs/28-v2-release.md`
+
+> **2.0.6** keeps unfinished findings and remediation (`open` and `in_progress`) in the Findings Center queues and organization work counts, matching the release gate's definition of open work. Marking a task or finding in progress no longer drops it from the to-do list.
 
 > **2.0.5** connects acceptance review dates in the Risks inspector (treat and status paths), shows the date on treatment history, and returns expired acceptances to the Findings Center Risks queue so it matches the release gate.
 

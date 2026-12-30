@@ -58,7 +58,7 @@ export function inboxWorkHint(
     return {
       kind: "findings",
       href: "/findings/findings",
-      text: `${d.open_findings} findings are still open.`,
+      text: `${d.open_findings} findings are still unfinished.`,
     };
   }
   if (d.open_controls > 0) {
@@ -79,7 +79,7 @@ export function inboxWorkHint(
     return {
       kind: "remediation",
       href: "/findings/remediation",
-      text: `${d.open_remediation} remediation tasks are still open.`,
+      text: `${d.open_remediation} remediation tasks are still unfinished.`,
     };
   }
   return null;
