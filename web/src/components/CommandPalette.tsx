@@ -13,6 +13,7 @@ const VIEWS: WorkspaceTab[] = [
   "scenarios",
   "risks",
   "controls",
+  "requirements",
   "findings",
   "remediation",
   "runs",
@@ -103,6 +104,7 @@ export default function CommandPalette() {
               kind === "finding" ||
               kind === "risk" ||
               kind === "control" ||
+              kind === "requirement" ||
               kind === "candidate" ||
               kind === "scenario" ||
               kind === "remediation" ||
