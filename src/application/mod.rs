@@ -12262,7 +12262,25 @@ pub fn file_analyze_with_profile(
     if engines::validation::has_errors(&issues) {
         return Ok((issues, vec![]));
     }
-    let hits = engines::analyze(&model, profile).map_err(AppError::Internal)?;
+    // A stored Analyze run selects rule packs from the model's modeling kit (profile), and an
+    // exported file carries that kit. Unless the caller names a profile, run the packs of the
+    // kit the file carries, so file analysis proposes the candidates the stored run would
+    // record. A file without a kit, or with a null kit name, runs the full builtin pack.
+    let file_profile = model
+        .profile
+        .as_ref()
+        .and_then(|profile| profile.name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+    // Import stores the aliases `cloud-native` and `services` as `cloud` and `microservice`,
+    // so a file that still carries an alias must select the same packs the imported model
+    // would. An unknown name is left as written.
+    let selected = profile.or(file_profile).map(|name| match name {
+        "cloud-native" => "cloud",
+        "services" => "microservice",
+        other => other,
+    });
+    let hits = engines::analyze(&model, selected).map_err(AppError::Internal)?;
     // A stored Analyze run skips a rule that has an active rule exception on the model, and an
     // exported file carries those exceptions. Skip the same rules here, with the same active
     // check the file technical report uses to list exceptions, so file analysis proposes the

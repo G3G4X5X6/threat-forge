@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.31");
+    assert_eq!(body["version"], "2.0.32");
 }
 
 #[tokio::test]
@@ -2242,6 +2242,99 @@ fn file_analyze_skips_rules_with_an_active_rule_exception() {
         "every hit is excepted, so analyze passes: {out}"
     );
     assert!(out.trim().is_empty(), "{out}");
+}
+
+/// `threat-forge analyze` on a model file runs the rule packs of the modeling kit the file
+/// carries, the same packs a stored Analyze run selects from the model's profile. A file
+/// without a kit, or with a null kit name, runs the full builtin pack.
+#[test]
+fn file_analyze_runs_the_rule_packs_of_the_files_modeling_profile() {
+    let dir = tempfile::tempdir().unwrap();
+    let example = std::fs::read_to_string("examples/example-threat-model.yaml").unwrap();
+    let write = |name: &str, profile: &str| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, format!("{example}{profile}")).unwrap();
+        path
+    };
+    let run = |path: &std::path::Path| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_threat-forge"))
+            .arg("analyze")
+            .arg("--model")
+            .arg(path)
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+        )
+    };
+
+    let sdl = write("sdl.yaml", "profile:\n  name: sdl\n");
+    let (code, out) = run(&sdl);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(
+        out.contains("[stride.spoofing-unauthenticated-entry]"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("[api.missing-authentication]"),
+        "the sdl kit does not run the api pack: {out}"
+    );
+    assert!(
+        !out.contains("[cloud.unencrypted-data-store]"),
+        "the sdl kit does not run the cloud pack: {out}"
+    );
+
+    let web = write("web.yaml", "profile:\n  name: web-api\n");
+    let (code, out) = run(&web);
+    assert_eq!(code, Some(1), "{out}");
+    assert!(out.contains("[api.missing-authentication]"), "{out}");
+    assert!(
+        !out.contains("[cloud.unencrypted-data-store]"),
+        "the web-api kit does not run the cloud pack: {out}"
+    );
+
+    let cloud = write("cloud.yaml", "profile:\n  name: cloud\n");
+    let (_, cloud_out) = run(&cloud);
+    let alias = write("cloud-native.yaml", "profile:\n  name: cloud-native\n");
+    let (code, out) = run(&alias);
+    assert_eq!(code, Some(1), "{out}");
+    assert_eq!(
+        out, cloud_out,
+        "cloud-native is stored as cloud, so file analysis must use the cloud packs"
+    );
+    assert!(
+        out.contains("[cloud.unencrypted-data-store]"),
+        "cloud-native must run the cloud pack: {out}"
+    );
+
+    let micro = write("microservice.yaml", "profile:\n  name: microservice\n");
+    let (_, micro_out) = run(&micro);
+    let services = write("services.yaml", "profile:\n  name: services\n");
+    let (code, out) = run(&services);
+    assert_eq!(code, Some(1), "{out}");
+    assert_eq!(
+        out, micro_out,
+        "services is stored as microservice, so file analysis must use the microservice packs"
+    );
+    assert!(
+        out.contains("[api.missing-authentication]"),
+        "services must run the api pack: {out}"
+    );
+
+    for (name, profile) in [("none.yaml", ""), ("null.yaml", "profile:\n  name: null\n")] {
+        let path = write(name, profile);
+        let (code, out) = run(&path);
+        assert_eq!(code, Some(1), "{out}");
+        assert!(
+            out.contains("[api.missing-authentication]"),
+            "{name}: {out}"
+        );
+        assert!(
+            out.contains("[cloud.unencrypted-data-store]"),
+            "{name}: {out}"
+        );
+    }
 }
 
 /// `threat-forge gate` starts from the release policy the file carries. A flag that was not
