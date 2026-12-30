@@ -244,6 +244,19 @@ fn gate_risks(model: &CanonicalModel, risks: &[Risk]) -> Vec<crate::engines::gat
         .collect()
 }
 
+fn gate_candidates(candidates: &[ThreatCandidate]) -> Vec<crate::engines::gate::GateCandidate> {
+    candidates
+        .iter()
+        .map(|candidate| crate::engines::gate::GateCandidate {
+            id: candidate.id.clone(),
+            title: candidate.title.clone(),
+            status: candidate.status.clone(),
+            severity: candidate.severity.clone(),
+            suppression_expires_at: candidate.suppression_expires_at.clone(),
+        })
+        .collect()
+}
+
 fn gate_findings(findings: &[Finding]) -> Vec<crate::engines::gate::GateFinding> {
     findings
         .iter()
@@ -262,7 +275,7 @@ pub fn render_executive(
     threats: &[Threat],
     risks: &[Risk],
     controls: &[ControlImplementation],
-    _candidates: &[ThreatCandidate],
+    candidates: &[ThreatCandidate],
     evidence: &[Evidence],
     findings: &[Finding],
     remediations: &[RemediationTask],
@@ -276,13 +289,18 @@ pub fn render_executive(
 ) -> AppResult<String> {
     let decision = match gate {
         Some(decision) => decision.clone(),
-        None => crate::engines::gate::evaluate(
-            &crate::engines::gate::GatePolicy::default(),
-            &gate_risks(model, risks),
-            &gate_findings(findings),
-            &[],
-            &crate::ids::now()[..10],
-        ),
+        None => {
+            let now = crate::ids::now();
+            crate::engines::gate::evaluate_with_candidates(
+                &crate::engines::gate::GatePolicy::default(),
+                &gate_risks(model, risks),
+                &gate_findings(findings),
+                &[],
+                &gate_candidates(candidates),
+                &now[..10],
+                &now,
+            )
+        }
     };
     let open_high = decision.open_high_risks;
     let open_high_findings = decision.open_high_findings;
