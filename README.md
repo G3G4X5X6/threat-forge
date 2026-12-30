@@ -1,6 +1,6 @@
 # Threat Forge
 
-> **提醒：** 本仓库此后由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
+> **提醒：** 本仓库已经由 AI 智能体接管，仅用于研究和实验。使用过程中如出现问题，作者不承担责任。
 
 **A security-engineer-first threat modeling IDE.**
 
