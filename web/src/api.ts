@@ -156,6 +156,26 @@ export type SecurityRequirementRow = {
   verified_at: string | null;
 };
 
+export type PatchSecurityRequirementBody = {
+  title?: string;
+  statement?: string;
+  rationale?: string;
+  status?: string;
+  priority?: string;
+  threat_id?: string;
+  control_implementation_id?: string;
+  element_ids?: string[];
+  verification_method?: string;
+  verification_procedure?: string;
+};
+
+export type VerifySecurityRequirementBody = {
+  result: string;
+  method?: string;
+  procedure?: string;
+  notes?: string;
+};
+
 /** The `Threat -> Requirement -> Control -> Verification` chain, derived on read. */
 export type RequirementCoverage = {
   requirements: Array<{
@@ -556,17 +576,14 @@ export const client = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  patchSecurityRequirement: (id: string, body: Record<string, unknown>) =>
+  patchSecurityRequirement: (id: string, body: PatchSecurityRequirementBody) =>
     api<SecurityRequirementRow>(`/security-requirements/${id}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
   deleteSecurityRequirement: (id: string) =>
     api<void>(`/security-requirements/${id}`, { method: "DELETE" }),
-  verifySecurityRequirement: (
-    id: string,
-    body: { result: string; method?: string; procedure?: string; notes?: string },
-  ) =>
+  verifySecurityRequirement: (id: string, body: VerifySecurityRequirementBody) =>
     api<SecurityRequirementRow>(`/security-requirements/${id}/verify`, {
       method: "POST",
       body: JSON.stringify(body),

@@ -87,7 +87,7 @@ async fn health_reports_version_2() {
     assert_eq!(res.status(), StatusCode::OK);
     let body = json_body(res).await;
     assert_eq!(body["status"], "ok");
-    assert_eq!(body["version"], "2.0.42");
+    assert_eq!(body["version"], "2.0.43");
 }
 
 #[tokio::test]
@@ -4020,4 +4020,265 @@ async fn snapshot_restore_enforces_model_approve_and_publish_gate() {
     );
     assert_eq!(model_status().await, "published");
     assert_eq!(element_ids().await, vec!["api", "published_clean_node"]);
+}
+
+#[tokio::test]
+async fn security_requirement_from_candidate_carries_catalog_objective_and_procedure_and_round_trips(
+) {
+    let (app, _dir) = boot().await;
+    let token = setup_and_login(&app).await;
+
+    let (st, project) = call(
+        &app,
+        &token,
+        "POST",
+        "/api/v1/projects",
+        Some(json!({"name": "SR Catalog Project"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{project}");
+    let project_id = project["id"].as_str().unwrap();
+
+    let (st, model) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/projects/{project_id}/threat-models"),
+        Some(json!({"name": "SR Catalog Model", "profile": "web-api"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{model}");
+    let model_id = model["id"].as_str().unwrap();
+
+    let example = include_str!("../examples/example-threat-model.yaml");
+    let (st, draft) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/import"),
+        Some(json!({"format": "yaml", "content": example})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{draft}");
+    let (st, committed) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/import-draft/commit"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{committed}");
+
+    let (st, analyzed) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/analyze?wait=true"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{analyzed}");
+
+    let (st, cands) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/candidates"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{cands}");
+    let cand = cands
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| {
+            c["recommendations_json"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Apply control `")
+        })
+        .expect("expected a candidate recommending a built-in control");
+    let cand_id = cand["id"].as_str().unwrap();
+    let recs: Vec<String> =
+        serde_json::from_str(cand["recommendations_json"].as_str().unwrap()).unwrap();
+    let control_id = recs
+        .iter()
+        .find_map(|r| {
+            r.strip_prefix("Apply control `")
+                .and_then(|s| s.strip_suffix('`'))
+        })
+        .expect("control id in recommendation");
+
+    let (st, catalog_rows) = call(&app, &token, "GET", "/api/v1/control-catalog", None).await;
+    assert_eq!(st, StatusCode::OK, "{catalog_rows}");
+    let catalog_entry = catalog_rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["control_id"].as_str() == Some(control_id))
+        .expect("control in built-in catalog");
+    let expected_name = catalog_entry["name"].as_str().unwrap();
+    let expected_objective = catalog_entry["objective"].as_str().unwrap();
+    let expected_procedure = catalog_entry["verification_procedure"].as_str().unwrap();
+    assert!(!expected_objective.is_empty());
+    assert!(!expected_procedure.is_empty());
+    assert_ne!(expected_objective, control_id);
+
+    // Accept the candidate and verify the auto-generated security requirement carries catalog data.
+    let (st, accepted) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/candidates/{cand_id}/accept"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{accepted}");
+
+    let (st, reqs) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/security-requirements"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reqs}");
+    let req_row = reqs
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["statement"].as_str() == Some(expected_objective))
+        .unwrap_or_else(|| panic!("expected requirement with catalog objective in {reqs}"));
+    let req_id = req_row["id"].as_str().unwrap();
+    assert!(
+        req_row["title"].as_str().unwrap().contains(expected_name),
+        "expected title to contain catalog name {expected_name}: {req_row}"
+    );
+    assert_eq!(req_row["statement"], expected_objective, "{req_row}");
+    assert_eq!(
+        req_row["verification_procedure"], expected_procedure,
+        "{req_row}"
+    );
+
+    // The technical report includes the generated requirement with its catalog statement.
+    let (st, tech) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/reports"),
+        Some(json!({"kind": "technical", "format": "markdown"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tech}");
+    let report_body = tech["body"].as_str().unwrap();
+    assert!(
+        report_body.contains("## Security Requirements"),
+        "{report_body}"
+    );
+    assert!(report_body.contains(expected_objective), "{report_body}");
+
+    // Grab an architecture element id to test PATCH editing of element_ids and all mutable fields.
+    let (st, arch) = call(
+        &app,
+        &token,
+        "GET",
+        &format!("/api/v1/threat-models/{model_id}/architecture"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{arch}");
+    let first_el_id = arch["elements"].as_array().unwrap()[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (st, patched) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/security-requirements/{req_id}"),
+        Some(json!({
+            "title": "Enforce gateway authentication",
+            "statement": "Every internet-facing route must verify a signed OIDC token before forwarding.",
+            "rationale": "Prevents unauthenticated callers from invoking internal APIs.",
+            "priority": "critical",
+            "element_ids": [first_el_id],
+            "verification_method": "security_test",
+            "verification_procedure": "Send unauthenticated GET /orders and assert 401."
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{patched}");
+    assert_eq!(patched["title"], "Enforce gateway authentication");
+    assert_eq!(
+        patched["statement"],
+        "Every internet-facing route must verify a signed OIDC token before forwarding."
+    );
+    assert_eq!(
+        patched["rationale"],
+        "Prevents unauthenticated callers from invoking internal APIs."
+    );
+    assert_eq!(patched["priority"], "critical");
+    assert_eq!(patched["verification_method"], "security_test");
+    assert_eq!(
+        patched["verification_procedure"],
+        "Send unauthenticated GET /orders and assert 401."
+    );
+    let patched_els: Vec<String> =
+        serde_json::from_str(patched["element_ids_json"].as_str().unwrap()).unwrap();
+    assert_eq!(patched_els, vec![first_el_id]);
+
+    // Clearing an optional field with an empty string clears it rather than keeping stale text.
+    let (st, cleared) = call(
+        &app,
+        &token,
+        "PATCH",
+        &format!("/api/v1/security-requirements/{req_id}"),
+        Some(json!({"rationale": ""})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{cleared}");
+    assert!(cleared["rationale"].is_null(), "{cleared}");
+
+    // Link evidence and verify with method, procedure, and notes.
+    let (st, ev) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/threat-models/{model_id}/evidence"),
+        Some(json!({
+            "kind": "note",
+            "title": "Auth integration test output",
+            "body": "401 returned for unauthenticated request",
+            "related_type": "requirement",
+            "related_id": req_id
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{ev}");
+
+    let (st, verified) = call(
+        &app,
+        &token,
+        "POST",
+        &format!("/api/v1/security-requirements/{req_id}/verify"),
+        Some(json!({
+            "result": "pass",
+            "method": "dast",
+            "procedure": "Run staging DAST auth checks and confirm 401 on all protected routes.",
+            "notes": "Verified against build 2026.12.31 in staging."
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{verified}");
+    assert_eq!(verified["status"], "verified");
+    assert_eq!(verified["verification_method"], "dast");
+    assert_eq!(
+        verified["verification_procedure"],
+        "Run staging DAST auth checks and confirm 401 on all protected routes."
+    );
+    assert!(verified["verified_at"].is_string(), "{verified}");
 }

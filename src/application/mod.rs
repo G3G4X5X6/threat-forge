@@ -351,13 +351,12 @@ fn requirement_patch(
             "requirement priority must be low, medium, high, or critical".into(),
         ));
     }
-    let method = body
-        .verification_method
-        .map(|value| value.trim().to_ascii_lowercase())
-        .or_else(|| current.verification_method.clone());
+    let method = match body.verification_method {
+        Some(value) => nonempty(Some(&value)).map(|v| v.to_ascii_lowercase()),
+        None => current.verification_method.clone(),
+    };
     if let Some(method) = method.as_deref() {
-        if !method.is_empty() && !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method)
-        {
+        if !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method) {
             return Err(AppError::Validation(format!(
                 "verification method must be one of {}",
                 crate::domain::REQUIREMENT_VERIFICATION_METHODS.join(", ")
@@ -384,26 +383,27 @@ fn requirement_patch(
         Some(ids) => serde_json::to_string(&dedupe_ids(ids))?,
         None => current.element_ids_json.clone(),
     };
+    let patch_optional = |incoming: Option<String>, existing: &Option<String>| match incoming {
+        Some(value) => nonempty(Some(&value)),
+        None => existing.clone(),
+    };
     Ok(RequirementFields {
         title,
         statement,
-        rationale: nonempty(body.rationale.as_deref()).or_else(|| current.rationale.clone()),
+        rationale: patch_optional(body.rationale, &current.rationale),
         status,
         priority,
-        threat_id: body
-            .threat_id
-            .as_deref()
-            .and_then(|value| nonempty(Some(value)))
-            .or_else(|| current.threat_id.clone()),
-        control_implementation_id: body
-            .control_implementation_id
-            .as_deref()
-            .and_then(|value| nonempty(Some(value)))
-            .or_else(|| current.control_implementation_id.clone()),
+        threat_id: patch_optional(body.threat_id, &current.threat_id),
+        control_implementation_id: patch_optional(
+            body.control_implementation_id,
+            &current.control_implementation_id,
+        ),
         element_ids_json,
         verification_method: method,
-        verification_procedure: nonempty(body.verification_procedure.as_deref())
-            .or_else(|| current.verification_procedure.clone()),
+        verification_procedure: patch_optional(
+            body.verification_procedure,
+            &current.verification_procedure,
+        ),
     })
 }
 
@@ -5133,27 +5133,55 @@ async fn materialize_threat(
             .fetch_optional(&mut *connection)
             .await?;
             if exists.is_none() {
-                let statement = rec
+                let catalog: Option<(String, Option<String>, Option<String>)> = crate::sql_as!(
+                    (String, Option<String>, Option<String>),
+                    "SELECT name, objective, verification_procedure FROM controls
+                     WHERE control_id=? AND (organization_id IS NULL OR organization_id=?)
+                     ORDER BY organization_id IS NULL
+                     LIMIT 1",
+                )
+                .bind(control_id)
+                .bind(&ctx.organization_id)
+                .fetch_optional(&mut *connection)
+                .await?;
+                let fallback_statement = rec
                     .trim()
                     .trim_start_matches("Apply control `")
                     .trim_end_matches('`')
                     .trim()
                     .to_string();
+                let catalog_name = catalog
+                    .as_ref()
+                    .map(|(name, _, _)| name.trim())
+                    .filter(|name| !name.is_empty());
+                let title = format!(
+                    "{} — {}",
+                    candidate.title,
+                    catalog_name.unwrap_or(control_id)
+                );
+                let statement = catalog
+                    .as_ref()
+                    .and_then(|(_, objective, _)| nonempty(objective.as_deref()))
+                    .unwrap_or(fallback_statement);
+                let verification_procedure = catalog
+                    .as_ref()
+                    .and_then(|(_, _, procedure)| nonempty(procedure.as_deref()));
                 let code = next_requirement_code(connection, &candidate.model_id).await?;
                 crate::sql!(
-                    "INSERT INTO security_requirements (id, organization_id, model_id, code, title, statement, rationale, status, priority, threat_id, control_implementation_id, element_ids_json, created_by, created_at, updated_at)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', 'medium', ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO security_requirements (id, organization_id, model_id, code, title, statement, rationale, status, priority, threat_id, control_implementation_id, element_ids_json, verification_procedure, created_by, created_at, updated_at)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, 'draft', 'medium', ?, ?, ?, ?, ?, ?, ?)",
                 )
                 .bind(new_id())
                 .bind(&ctx.organization_id)
                 .bind(&candidate.model_id)
                 .bind(&code)
-                .bind(format!("{} — {}", candidate.title, control_id))
+                .bind(&title)
                 .bind(&statement)
                 .bind(format!("Accepted candidate from rule {}", candidate.rule_id))
                 .bind(&threat_id)
                 .bind(&impl_id)
                 .bind(&candidate.affected_element_ids_json)
+                .bind(&verification_procedure)
                 .bind(&ctx.user_id)
                 .bind(&ts)
                 .bind(&ts)
@@ -6639,13 +6667,11 @@ pub async fn verify_security_requirement(
             ))
         }
     };
-    let method = body
-        .method
-        .map(|value| value.trim().to_ascii_lowercase())
+    let method = nonempty(body.method.as_deref())
+        .map(|value| value.to_ascii_lowercase())
         .or_else(|| requirement.verification_method.clone());
     if let Some(method) = method.as_deref() {
-        if !method.is_empty() && !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method)
-        {
+        if !crate::domain::REQUIREMENT_VERIFICATION_METHODS.contains(&method) {
             return Err(AppError::Validation(format!(
                 "verification method must be one of {}",
                 crate::domain::REQUIREMENT_VERIFICATION_METHODS.join(", ")

@@ -2285,3 +2285,11 @@ select:disabled {
   gap: 0.5rem;
   align-items: center;
 }
+
+.requirement-editor-row td {
+  background: var(--wash);
+}
+
+.requirement-editor {
+  padding: var(--space-3) var(--space-2);
+}
