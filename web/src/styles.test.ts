@@ -422,3 +422,20 @@ describe("inline link buttons and shared detail classes (2.0.47)", () => {
     expect(css).toMatch(/\.pre-compact\s*\{[^}]*font-size:\s*var\(--text-xs\)/);
   });
 });
+
+describe("narrow workspace layout and requirements table (2.0.48)", () => {
+  const narrow = css.slice(css.indexOf("2.0.48 narrow layout"));
+
+  it("lets the stacked workspace page keep its height and scrolls the panel", () => {
+    expect(narrow).toMatch(/@media \(max-width: 860px\)/);
+    expect(narrow).toMatch(/\.workspace-body \{\s*grid-template-rows:\s*none/);
+    expect(narrow).toMatch(/\.workspace-body > \.page \{\s*overflow:\s*visible/);
+    expect(narrow).toMatch(/:has\(\.workspace-body\) \{\s*display:\s*block;\s*overflow-y:\s*auto/);
+  });
+
+  it("keeps requirement row actions on one line and the narrow table readable", () => {
+    expect(css).toMatch(/\.requirements-page td\.table-actions \{\s*flex-wrap:\s*nowrap/);
+    expect(narrow).toMatch(/\.requirements-page \.table \{\s*min-width:\s*760px/);
+    expect(css).toMatch(/\.table td \{[^}]*overflow-wrap:\s*break-word/);
+  });
+});

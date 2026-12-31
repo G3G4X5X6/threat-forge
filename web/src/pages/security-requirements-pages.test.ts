@@ -65,3 +65,14 @@ describe("Security requirements workflow in the workspace", () => {
     expect(reqSection).toContain("Show on canvas");
   });
 });
+
+describe("security requirements loading and error states (2.0.48)", () => {
+  it("shows a loading indicator and does not claim the list is empty while loading or failed", () => {
+    expect(workspace).toContain("Loading security requirements…");
+    expect(workspace).toContain(
+      "{!requirements.isLoading && !requirements.isError && rows.length === 0 && (",
+    );
+    expect(workspace).toContain("{rows.length > 0 && (");
+    expect(workspace).toContain('<div className="page requirements-page">');
+  });
+});

@@ -1075,7 +1075,9 @@ select:disabled {
   border-bottom: 1px solid var(--rule);
   padding: var(--space-3) var(--space-3) var(--space-3) 0;
   vertical-align: top;
-  overflow-wrap: anywhere;
+  /* break-word keeps whole words together and only splits a word that is
+     wider than its column; anywhere let narrow columns split any word. */
+  overflow-wrap: break-word;
 }
 /* Action columns read as a right-aligned toolbar, not a ragged text column.
    Only cells explicitly marked as actions are forced right, because the last
@@ -2338,4 +2340,53 @@ select:disabled {
    agent Send). */
 .stack > .btn {
   align-self: flex-start;
+}
+
+/* --- 2.0.48 narrow layout and requirements table ------------------------ */
+/* Requirement row actions stay on one line on desktop instead of dropping
+   Evidence and Delete under Show on canvas / Edit / Verify. */
+.requirements-page td.table-actions {
+  flex-wrap: nowrap;
+}
+
+@media (max-width: 860px) {
+  /* Stacked workspace: the page keeps its content height and the inspector
+     follows below it, and the panel scrolls. Previously the page row could
+     shrink to nothing (Threats, Risks, Controls, Findings, Remediation,
+     Review) and tables inside a grid page collapsed to 0 height (Assets). */
+  .workspace-panel[data-state="active"]:has(.workspace-body) {
+    display: block;
+    overflow-y: auto;
+  }
+  .workspace-body {
+    grid-template-rows: none;
+    grid-auto-rows: max-content;
+    height: auto;
+  }
+  .workspace-body > .page {
+    overflow: visible;
+  }
+  /* The ATT&CK matrix stays a bounded, scrollable grid instead of a
+     twelve-thousand-pixel column list. */
+  .workspace-body .attack-grid {
+    max-height: 70vh;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 620px) {
+  /* Eight columns do not fit a phone width; keep words whole and let the
+     table scroll sideways inside its wrapper. */
+  /* A narrow first column (asset name, risk title) keeps room for a whole
+     word, so names wrap between words instead of inside them. */
+  .table th:first-child,
+  .table td:first-child {
+    min-width: 7rem;
+  }
+  .requirements-page .table {
+    min-width: 760px;
+  }
+  .requirements-page td {
+    overflow-wrap: break-word;
+  }
 }
