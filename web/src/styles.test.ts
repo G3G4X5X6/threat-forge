@@ -407,3 +407,18 @@ describe("print", () => {
     expect(printBlock).toMatch(/@page\s*\{[^}]*margin:/);
   });
 });
+
+describe("inline link buttons and shared detail classes (2.0.47)", () => {
+  it("renders btn-link as an inline text link rather than a control-height button", () => {
+    expect(css).toMatch(/\.btn\.btn-link\s*\{[^}]*height:\s*auto/);
+    expect(css).toMatch(/\.btn\.btn-link\s*\{[^}]*border:\s*0/);
+    expect(css).toMatch(/\.btn\.btn-link\s*\{[^}]*text-decoration:\s*underline/);
+    expect(css).toMatch(/\.btn\.btn-link\s*\{[^}]*color:\s*var\(--patina\)/);
+  });
+
+  it("defines the shared classes that replaced inline styles", () => {
+    expect(css).toMatch(/\.permission-list\s*\{[^}]*max-height:\s*220px/);
+    expect(css).toMatch(/\.row\.check-row\s*\{[^}]*align-items:\s*flex-start/);
+    expect(css).toMatch(/\.pre-compact\s*\{[^}]*font-size:\s*var\(--text-xs\)/);
+  });
+});

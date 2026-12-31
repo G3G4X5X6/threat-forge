@@ -41,7 +41,7 @@ export default function RisksSection() {
                   </td>
                 </tr>
               )}
-              {(risks.data ?? []).length === 0 ? (
+              {!risks.isLoading && (risks.data ?? []).length === 0 ? (
                 <tr>
                   <td colSpan={8} className="empty-row">
                     No open risks waiting for treatment, and no expired acceptances.

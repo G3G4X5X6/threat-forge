@@ -75,7 +75,7 @@ export default function IntegrationsSection() {
   });
 
   return (
-    <section className="admin-block">
+    <section className="admin-block stack-lg">
       <h2 className="display panel-title">Integrations</h2>
       <p className="kicker">
         Jira and GitLab connectors store a secret reference only — never a plaintext token. Dry-run
@@ -97,7 +97,7 @@ export default function IntegrationsSection() {
           create.mutate();
         }}
       >
-        <h3 className="panel-title">New connector</h3>
+        <h3 className="display subpanel-title">New connector</h3>
         <div className="row toolbar">
           <label className="field field-sm">
             <span>Kind</span>
@@ -154,7 +154,7 @@ export default function IntegrationsSection() {
         </button>
       </form>
 
-      <h3 className="panel-title">Connectors</h3>
+      <h3 className="display subpanel-title">Connectors</h3>
       {connectors.isLoading && (
         <div className="busy" role="status" aria-busy="true">
           Loading connectors…
@@ -192,7 +192,7 @@ export default function IntegrationsSection() {
         </div>
       )}
 
-      <h3 className="panel-title">Dry-run issue payload</h3>
+      <h3 className="display subpanel-title">Dry-run issue payload</h3>
       <p className="kicker">
         Builds the outbound issue body only. Live create is not performed from this screen.
       </p>
@@ -277,7 +277,7 @@ export default function IntegrationsSection() {
           <div className="kicker">
             {dryResult.kind} · {dryResult.action} · {dryResult.note}
           </div>
-          <pre className="mono wrap-anywhere" style={{ fontSize: "0.85em", overflow: "auto" }}>
+          <pre className="mono wrap-anywhere pre-compact">
             {JSON.stringify(dryResult.payload, null, 2)}
           </pre>
         </div>

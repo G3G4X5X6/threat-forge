@@ -52,7 +52,7 @@ export default function CandidatesSection() {
                   </td>
                 </tr>
               )}
-              {(candidates.data ?? []).length === 0 ? (
+              {!candidates.isLoading && (candidates.data ?? []).length === 0 ? (
                 <tr>
                   <td colSpan={8} className="empty-row">
                     No candidates waiting for review.

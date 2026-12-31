@@ -2130,8 +2130,8 @@ select:disabled {
   color: var(--sheet-soft);
 }
 .attack-cell-sub {
-  margin-left: 12px;
-  width: calc(100% - 12px);
+  margin-left: var(--space-5);
+  width: calc(100% - var(--space-5));
 }
 
 /* Narrow desktop: give the canvas and inspector back some room. */
@@ -2277,12 +2277,12 @@ select:disabled {
   padding: 0;
   margin: 0;
   display: grid;
-  gap: 0.5rem;
+  gap: var(--space-3);
 }
 .attack-path-list li {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: var(--space-3);
   align-items: center;
 }
 
@@ -2292,4 +2292,50 @@ select:disabled {
 
 .requirement-editor {
   padding: var(--space-3) var(--space-2);
+}
+
+/* --- 2.0.47 shared detail styles --------------------------------------- */
+/* A button that acts as an inline link inside a sentence or table cell
+   (jump to a linked threat or control, attach evidence). */
+.btn.btn-link {
+  display: inline;
+  height: auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--patina);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  white-space: normal;
+  text-align: left;
+}
+.btn.btn-link:hover,
+.btn.btn-link:active {
+  background: transparent;
+  color: var(--ink);
+}
+
+/* Permission checklist in Administration → Access: a bounded scroll area. */
+.permission-list {
+  max-height: 220px;
+  overflow: auto;
+}
+.row.check-row {
+  gap: var(--space-3);
+  align-items: flex-start;
+}
+
+/* Tool output and connector payloads shown smaller than body text. */
+.pre-compact {
+  font-size: var(--text-xs);
+  overflow: auto;
+}
+
+
+/* A submit button that is a direct child of a stacked form keeps its own
+   width instead of stretching across the form (New connector, custom role,
+   agent Send). */
+.stack > .btn {
+  align-self: flex-start;
 }

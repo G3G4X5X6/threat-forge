@@ -72,12 +72,12 @@ function RolesPanel() {
               Loading permissions…
             </div>
           )}
-          <div className="stack" style={{ maxHeight: 220, overflow: "auto" }}>
+          <div className="stack permission-list">
             {catalog.map((row) => {
               const key = String(row.key ?? "");
               if (!key) return null;
               return (
-                <label key={key} className="row" style={{ gap: 8, alignItems: "flex-start" }}>
+                <label key={key} className="row check-row">
                   <input
                     type="checkbox"
                     checked={selected.includes(key)}

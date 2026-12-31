@@ -125,7 +125,7 @@ function TeamRow({
     <tr>
       <td>{teamName}</td>
       <td>
-        {members.isLoading && <span className="kicker">Loading…</span>}
+        {members.isLoading && <span className="busy" role="status" aria-busy="true">Loading members…</span>}
         {!members.isLoading && rows.length === 0 && <span className="kicker">No members</span>}
         {rows.map((row) => (
           <div className="row-sm" key={String(row.user_id)}>

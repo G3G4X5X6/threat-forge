@@ -52,7 +52,7 @@ export default function RemediationSection() {
                   </td>
                 </tr>
               )}
-              {unfinished.length === 0 ? (
+              {!remediation.isLoading && unfinished.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="empty-row">
                     No unfinished remediation tasks.

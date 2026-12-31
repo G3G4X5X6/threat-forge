@@ -37,7 +37,7 @@ export default function ControlsSection() {
                   </td>
                 </tr>
               )}
-              {(controls.data ?? []).length === 0 ? (
+              {!controls.isLoading && (controls.data ?? []).length === 0 ? (
                 <tr>
                   <td colSpan={7} className="empty-row">
                     No controls waiting for verification.
