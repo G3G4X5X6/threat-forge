@@ -9,6 +9,8 @@ describe("architecture import accept", () => {
   it("does not restrict the picker to extensions that exclude Dockerfile", () => {
     expect(ARCHITECTURE_IMPORT_ACCEPT).toBeUndefined();
     expect(ARCHITECTURE_IMPORT_HINT.toLowerCase()).toContain("dockerfile");
+    expect(ARCHITECTURE_IMPORT_HINT.toLowerCase()).toContain("threat dragon");
+    expect(ARCHITECTURE_IMPORT_HINT.toLowerCase()).toContain("cyclonedx");
   });
 
   it("clears accept on the file input so extensionless names stay selectable", () => {

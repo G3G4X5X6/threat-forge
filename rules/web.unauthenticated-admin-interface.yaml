@@ -1,0 +1,21 @@
+id: web.unauthenticated-admin-interface
+version: 1.0.0
+name: Unauthenticated Admin Interface
+scope:
+  primary: process
+match:
+  element_types: [process, service, application, web_app]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.admin_interface == true
+    - expr: element.authentication.required == false
+threat:
+  library_id: unauthenticated-admin-interface
+  severity: critical
+  stride: elevation-of-privilege
+evidence:
+  template: "{{element.name}} exposes an admin interface to the internet without recorded authentication."
+recommendations:
+  - control_id: protect-admin-interface
+tags: [web, admin, authentication]

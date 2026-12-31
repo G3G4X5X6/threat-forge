@@ -8,7 +8,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 
 专业、安全工程师优先的 Web SaaS / 单机 Security Engineering IDE。
 
-Current version: **2.0.50**.
+Current version: **2.1.0**.
 
 ## What you can do
 
@@ -18,6 +18,7 @@ Current version: **2.0.50**.
 - **Deterministic attack paths.** Attack-path reasoning over the architecture graph: entry-to-asset paths, with ATT&CK techniques inferred on each hop. Paths are suggestions for review. No path creates a threat without human acceptance.
 - **ATT&CK Attack View.** Coverage matrix, Navigator export, and path-linked highlighting. Selecting a path highlights its techniques and architecture elements.
 - **Code-to-threat-model drafts.** OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft. The draft still goes through import review before it is committed.
+- **Threat Dragon and SBOM import.** OWASP Threat Dragon JSON and CycloneDX / SPDX JSON SBOMs stage through the same import-draft review path. Threat Dragon threats become reviewable candidates only — never auto-accepted threats or invented evidence.
 - **Local advisory AI Agent.** The Agent tab can call the existing engines and cite rule, element, and path ids. It does not invent evidence, and it does not accept candidates.
 - **Reports.** Technical and executive Markdown reports. Technical reports include the reasoned attack paths.
 - **Findings Center.** Queues for findings, risks, and remediation. The Risks queue lists risks still awaiting closure.

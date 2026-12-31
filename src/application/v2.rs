@@ -89,6 +89,17 @@ pub struct IntegrationDryRun {
     pub note: String,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct IntegrationIssueResult {
+    pub connector_id: String,
+    pub kind: String,
+    pub action: String,
+    pub issue_key: String,
+    pub issue_url: String,
+    pub reference_id: String,
+    pub note: String,
+}
+
 pub async fn attack_paths(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -444,7 +455,11 @@ pub async fn dry_run_finding_issue(
                 "project": { "key": connector.project_key },
                 "summary": finding.title,
                 "description": format!(
-                    "Threat Forge finding {}\nSeverity: {}\nStatus: {}\n\n{}",
+                    "Threat Forge finding {}
+Severity: {}
+Status: {}
+
+{}",
                     finding.id,
                     finding.severity,
                     finding.status,
@@ -457,7 +472,11 @@ pub async fn dry_run_finding_issue(
         "gitlab" => json!({
             "title": finding.title,
             "description": format!(
-                "Threat Forge finding {}\nSeverity: {}\nStatus: {}\n\n{}",
+                "Threat Forge finding {}
+Severity: {}
+Status: {}
+
+{}",
                 finding.id,
                 finding.severity,
                 finding.status,
@@ -501,14 +520,16 @@ pub async fn dry_run_remediation_issue(
             "fields": {
                 "project": { "key": connector.project_key },
                 "summary": task.title,
-                "description": format!("Threat Forge remediation {}\nStatus: {}", task.id, task.status),
+                "description": format!("Threat Forge remediation {}
+        Status: {}", task.id, task.status),
                 "issuetype": { "name": "Task" },
                 "labels": ["threat-forge", "remediation"]
             }
         }),
         "gitlab" => json!({
             "title": task.title,
-            "description": format!("Threat Forge remediation {}\nStatus: {}", task.id, task.status),
+            "description": format!("Threat Forge remediation {}
+        Status: {}", task.id, task.status),
             "labels": "threat-forge,remediation"
         }),
         other => {
@@ -523,6 +544,203 @@ pub async fn dry_run_remediation_issue(
         payload,
         note: "Dry-run only. Live create requires operator-supplied credentials at runtime.".into(),
     })
+}
+
+pub async fn create_finding_issue(
+    state: &AppState,
+    ctx: &TenantCtx,
+    connector_id: &str,
+    finding_id: &str,
+) -> AppResult<IntegrationIssueResult> {
+    let connector = get_connector(&state.pool, ctx, connector_id).await?;
+    if connector.enabled == 0 {
+        return Err(AppError::Validation("connector is disabled".into()));
+    }
+    let finding: Finding = crate::sql_as!(
+        Finding,
+        "SELECT * FROM findings WHERE id=? AND organization_id=?",
+    )
+    .bind(finding_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    // Authorize the model write before any remote issue is opened, so a caller
+    // who cannot store the link cannot create an issue that is then lost.
+    let _ =
+        super::get_model_for(&state.pool, ctx, &finding.model_id, Permission::ModelWrite).await?;
+
+    let description = format!(
+        "Threat Forge finding {}
+Severity: {}
+Status: {}
+
+{}",
+        finding.id, finding.severity, finding.status, finding.source
+    );
+    let created = state
+        .issue_client
+        .create_issue(
+            connector.secret_ref.as_deref(),
+            crate::integrations::IssueCreateRequest {
+                kind: connector.kind.clone(),
+                base_url: connector.base_url.clone(),
+                project_key: connector.project_key.clone(),
+                secret: String::new(),
+                summary: finding.title.clone(),
+                description,
+                labels: vec!["threat-forge".into(), "finding".into()],
+            },
+        )
+        .await
+        .map_err(map_issue_err)?;
+
+    let reference = super::create_reference(
+        &state.pool,
+        ctx,
+        &finding.model_id,
+        super::CreateReference {
+            related_type: "finding".into(),
+            related_id: finding.id.clone(),
+            title: format!("{} ({})", created.key, connector.kind),
+            url: created.url.clone(),
+        },
+    )
+    .await?;
+
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "finding",
+        Some(&finding.id),
+        "integration_issue_create",
+        None,
+        json!({
+            "connector_id": connector.id,
+            "kind": connector.kind,
+            "issue_key": created.key,
+            "secret_ref": connector.secret_ref,
+            "reference_id": reference.id,
+        }),
+    )
+    .await?;
+
+    Ok(IntegrationIssueResult {
+        connector_id: connector.id,
+        kind: connector.kind,
+        action: "create_issue".into(),
+        issue_key: created.key,
+        issue_url: created.url,
+        reference_id: reference.id,
+        note: "Issue created remotely; link stored as a model reference on the finding.".into(),
+    })
+}
+
+pub async fn create_remediation_issue(
+    state: &AppState,
+    ctx: &TenantCtx,
+    connector_id: &str,
+    remediation_id: &str,
+) -> AppResult<IntegrationIssueResult> {
+    let connector = get_connector(&state.pool, ctx, connector_id).await?;
+    if connector.enabled == 0 {
+        return Err(AppError::Validation("connector is disabled".into()));
+    }
+    let task: RemediationTask = crate::sql_as!(
+        RemediationTask,
+        "SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?",
+    )
+    .bind(remediation_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+
+    let finding: Finding = crate::sql_as!(
+        Finding,
+        "SELECT * FROM findings WHERE id=? AND organization_id=?",
+    )
+    .bind(&task.finding_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let _ =
+        super::get_model_for(&state.pool, ctx, &finding.model_id, Permission::ModelWrite).await?;
+
+    let description = format!(
+        "Threat Forge remediation {}
+Status: {}
+Finding: {}",
+        task.id, task.status, finding.id
+    );
+    let created = state
+        .issue_client
+        .create_issue(
+            connector.secret_ref.as_deref(),
+            crate::integrations::IssueCreateRequest {
+                kind: connector.kind.clone(),
+                base_url: connector.base_url.clone(),
+                project_key: connector.project_key.clone(),
+                secret: String::new(),
+                summary: task.title.clone(),
+                description,
+                labels: vec!["threat-forge".into(), "remediation".into()],
+            },
+        )
+        .await
+        .map_err(map_issue_err)?;
+
+    let reference = super::create_reference(
+        &state.pool,
+        ctx,
+        &finding.model_id,
+        super::CreateReference {
+            related_type: "remediation".into(),
+            related_id: task.id.clone(),
+            title: format!("{} ({})", created.key, connector.kind),
+            url: created.url.clone(),
+        },
+    )
+    .await?;
+
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "remediation",
+        Some(&task.id),
+        "integration_issue_create",
+        None,
+        json!({
+            "connector_id": connector.id,
+            "kind": connector.kind,
+            "issue_key": created.key,
+            "secret_ref": connector.secret_ref,
+            "reference_id": reference.id,
+        }),
+    )
+    .await?;
+
+    Ok(IntegrationIssueResult {
+        connector_id: connector.id,
+        kind: connector.kind,
+        action: "create_issue".into(),
+        issue_key: created.key,
+        issue_url: created.url,
+        reference_id: reference.id,
+        note: "Issue created remotely; link stored as a model reference on the remediation.".into(),
+    })
+}
+
+fn map_issue_err(err: crate::integrations::IssueClientError) -> AppError {
+    use crate::integrations::IssueClientError;
+    match err {
+        IssueClientError::MissingCredential(_) => AppError::Validation(err.to_string()),
+        IssueClientError::Unsupported(msg) => AppError::Validation(msg),
+        IssueClientError::Remote(msg) => AppError::BadRequest(msg),
+    }
 }
 
 /// Strip credentials from webhook header maps before persistence.

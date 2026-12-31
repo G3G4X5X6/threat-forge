@@ -1,13 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { client, type IntegrationDryRun } from "../../api";
+import { client, type IntegrationDryRun, type IntegrationIssueResult } from "../../api";
 import QueryError from "../../components/QueryError";
 import { useUi } from "../../store";
 
 /**
  * Admin surface for Jira/GitLab connectors.
  * Stores secret references only — never plaintext tokens.
- * Dry-run builds an issue payload; live remote create needs operator credentials.
+ * Dry-run builds an issue payload. Dry-run builds an issue payload. Live create resolves the secret reference from the server environment and stores the issue link.
  */
 export default function IntegrationsSection() {
   const qc = useQueryClient();
@@ -35,6 +35,7 @@ export default function IntegrationsSection() {
   const [drySource, setDrySource] = useState<"finding" | "remediation">("finding");
   const [dryRecordId, setDryRecordId] = useState("");
   const [dryResult, setDryResult] = useState<IntegrationDryRun | null>(null);
+  const [liveResult, setLiveResult] = useState<IntegrationIssueResult | null>(null);
 
   const create = useMutation({
     mutationFn: () =>
@@ -69,7 +70,25 @@ export default function IntegrationsSection() {
     },
     onSuccess: (result) => {
       setDryResult(result);
+      setLiveResult(null);
       toast("Dry-run payload ready");
+    },
+    onError: (err: Error) => toast(err.message, "error"),
+  });
+
+  const liveCreate = useMutation({
+    mutationFn: async () => {
+      if (!dryConnectorId || !dryRecordId.trim()) {
+        throw new Error("Choose a connector and a finding or remediation id");
+      }
+      if (drySource === "finding") {
+        return client.createFindingIssue(dryConnectorId, dryRecordId.trim());
+      }
+      return client.createRemediationIssue(dryConnectorId, dryRecordId.trim());
+    },
+    onSuccess: (result) => {
+      setLiveResult(result);
+      toast(`Issue ${result.issue_key} created`);
     },
     onError: (err: Error) => toast(err.message, "error"),
   });
@@ -79,8 +98,7 @@ export default function IntegrationsSection() {
       <h2 className="display panel-title">Integrations</h2>
       <p className="kicker">
         Jira and GitLab connectors store a secret reference only — never a plaintext token. Dry-run
-        builds an issue payload from a finding or remediation. Live remote create needs
-        operator-supplied credentials at runtime.
+        builds an issue payload. Live create resolves THREAT_FORGE_SECRET_* on the server from the connector secret reference, opens the remote issue, and stores the link as a model reference. Without that credential, live create returns a clear error and does not pretend an issue was opened.
       </p>
 
       {connectors.isError && (
@@ -192,7 +210,7 @@ export default function IntegrationsSection() {
         </div>
       )}
 
-      <h3 className="display subpanel-title">Dry-run issue payload</h3>
+      <h3 className="display subpanel-title">Issue payload and create</h3>
       <p className="kicker">
         Builds the outbound issue body only. Live create is not performed from this screen.
       </p>
@@ -266,10 +284,18 @@ export default function IntegrationsSection() {
         <button
           className="btn"
           type="button"
-          disabled={dryRun.isPending}
+          disabled={dryRun.isPending || liveCreate.isPending}
           onClick={() => dryRun.mutate()}
         >
           {dryRun.isPending ? "Running…" : "Dry-run"}
+        </button>
+        <button
+          className="btn btn-primary"
+          type="button"
+          disabled={dryRun.isPending || liveCreate.isPending}
+          onClick={() => liveCreate.mutate()}
+        >
+          {liveCreate.isPending ? "Creating…" : "Create issue"}
         </button>
       </div>
       {dryResult ? (
@@ -280,6 +306,18 @@ export default function IntegrationsSection() {
           <pre className="mono wrap-anywhere pre-compact">
             {JSON.stringify(dryResult.payload, null, 2)}
           </pre>
+        </div>
+      ) : null}
+      {liveResult ? (
+        <div className="admin-block note">
+          <div className="kicker">
+            {liveResult.kind} · {liveResult.issue_key} · {liveResult.note}
+          </div>
+          <p>
+            <a href={liveResult.issue_url} target="_blank" rel="noreferrer">
+              {liveResult.issue_url}
+            </a>
+          </p>
         </div>
       ) : null}
     </section>

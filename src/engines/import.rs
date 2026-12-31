@@ -8,6 +8,13 @@ pub fn parse_import(text: &str) -> Result<(CanonicalModel, &'static str), String
     if trimmed.starts_with("%PDF") {
         return Err("PDF import is deferred".into());
     }
+    // External modeling-tool / SBOM adapters (draft only — commit is human-gated).
+    if let Some(parsed) = super::threat_dragon::try_parse_threat_dragon(trimmed)? {
+        return Ok(parsed);
+    }
+    if let Some(parsed) = super::sbom::try_parse_sbom(trimmed)? {
+        return Ok(parsed);
+    }
     // v2 code-to-threat-model: OpenAPI / Dockerfile / Kubernetes → architecture draft.
     if let Some(parsed) = super::code_assist::try_parse_code_assist(trimmed)? {
         return Ok(parsed);

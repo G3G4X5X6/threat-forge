@@ -65,6 +65,18 @@ pub fn builtin_evidence_requirement(control_id: &str) -> &'static str {
         "request-size-limit" => {
             "Record the body-size limit configuration or a test that an oversized request is rejected."
         }
+        "require-mfa" => {
+            "Record MFA enrollment and a test that password-only sign-in is refused."
+        }
+        "protect-admin-interface" => {
+            "Record authentication on the admin surface and a test that anonymous admin calls fail."
+        }
+        "validate-input" => {
+            "Record schema validation and a test that malformed input is rejected."
+        }
+        "restrict-egress" => {
+            "Record the egress allowlist or network policy and a test that undeclared destinations are blocked."
+        }
         "url-allowlist" => {
             "Record the allowlist and a test that a caller-supplied URL outside it is refused."
         }
@@ -131,6 +143,10 @@ pub fn builtin_control_evidence_catalog() -> Vec<(String, String)> {
         "response-filtering",
         "request-size-limit",
         "url-allowlist",
+        "require-mfa",
+        "protect-admin-interface",
+        "validate-input",
+        "restrict-egress",
         "validate-third-party-response",
         "suppress-debug-errors",
         "restrict-cors-origin",
@@ -332,6 +348,19 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
             Some("Gaining capabilities without proper authorization"),
         ),
         ("CWE", "CWE-287", "Improper Authentication", None),
+        ("CWE", "CWE-20", "Improper Input Validation", None),
+        (
+            "CWE",
+            "CWE-308",
+            "Use of Single-factor Authentication",
+            None,
+        ),
+        (
+            "CWE",
+            "CWE-441",
+            "Unintended Proxy or Intermediary ('Confused Deputy')",
+            None,
+        ),
         (
             "CWE",
             "CWE-306",
@@ -461,6 +490,7 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
         ),
         ("OWASP", "A01:2021", "Broken Access Control", None),
         ("OWASP", "A02:2021", "Cryptographic Failures", None),
+        ("OWASP", "A03:2021", "Injection", None),
         ("OWASP", "A04:2021", "Insecure Design", None),
         ("OWASP", "A05:2021", "Security Misconfiguration", None),
         (
@@ -770,6 +800,40 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
             "information-disclosure",
             r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-566"},{"scheme":"OWASP","key":"API1:2023"}]"#,
         ),
+
+        (
+            "missing-mfa",
+            "Missing Multi-Factor Authentication",
+            "Internet-facing authentication does not record a second factor, so a stolen password may be enough.",
+            "high",
+            "spoofing",
+            r#"[{"scheme":"STRIDE","key":"spoofing"},{"scheme":"CWE","key":"CWE-308"},{"scheme":"OWASP","key":"A07:2021"}]"#,
+        ),
+        (
+            "unauthenticated-admin-interface",
+            "Unauthenticated Admin Interface",
+            "An administrative interface is reachable from the internet without recorded authentication.",
+            "critical",
+            "elevation-of-privilege",
+            r#"[{"scheme":"STRIDE","key":"elevation-of-privilege"},{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A01:2021"}]"#,
+        ),
+        (
+            "missing-input-validation",
+            "Missing Input Validation",
+            "An internet-exposed interface does not record validation of caller-supplied input.",
+            "high",
+            "tampering",
+            r#"[{"scheme":"STRIDE","key":"tampering"},{"scheme":"CWE","key":"CWE-20"},{"scheme":"OWASP","key":"A03:2021"}]"#,
+        ),
+        (
+            "unrestricted-egress",
+            "Unrestricted Egress",
+            "A workload may reach arbitrary external destinations without a deny-by-default egress policy.",
+            "medium",
+            "information-disclosure",
+            r#"[{"scheme":"STRIDE","key":"information-disclosure"},{"scheme":"CWE","key":"CWE-441"}]"#,
+        ),
+
         (
             "credential-in-transit-exposed",
             "Credential Exposed in Transit",
@@ -1071,6 +1135,32 @@ pub async fn seed(pool: &DbPool) -> AppResult<()> {
             "Validate the shape, schema, and integrity of a third-party API response before trusting it.",
             r#"[{"scheme":"CWE","key":"CWE-345"},{"scheme":"OWASP","key":"API10:2023"}]"#,
         ),
+
+        (
+            "require-mfa",
+            "Require Multi-Factor Authentication",
+            "Require a second factor for internet-facing authentication and refuse password-only sign-in.",
+            r#"[{"scheme":"CWE","key":"CWE-308"},{"scheme":"OWASP","key":"A07:2021"}]"#,
+        ),
+        (
+            "protect-admin-interface",
+            "Protect Admin Interfaces",
+            "Authenticate and authorize administrative surfaces; keep them off the public internet when possible.",
+            r#"[{"scheme":"CWE","key":"CWE-306"},{"scheme":"OWASP","key":"A01:2021"}]"#,
+        ),
+        (
+            "validate-input",
+            "Validate Input",
+            "Validate caller-supplied input against an explicit schema before use.",
+            r#"[{"scheme":"CWE","key":"CWE-20"},{"scheme":"OWASP","key":"A03:2021"}]"#,
+        ),
+        (
+            "restrict-egress",
+            "Restrict Egress",
+            "Deny egress by default and allow only declared destinations from the workload.",
+            r#"[{"scheme":"CWE","key":"CWE-441"}]"#,
+        ),
+
         (
             "suppress-debug-errors",
             "Suppress Debug Error Detail",

@@ -758,6 +758,11 @@ impl CanonicalElement {
             "third_party_api": self.properties.get("third_party_api").cloned().unwrap_or(Value::Bool(false)),
             "debug_errors": self.properties.get("debug_errors").cloned().unwrap_or(Value::Bool(false)),
             "cors_wildcard": self.properties.get("cors_wildcard").cloned().unwrap_or(Value::Bool(false)),
+            // Expected controls default true; risk indicators default false (never infer a finding).
+            "mfa": self.properties.get("mfa").cloned().unwrap_or(Value::Bool(true)),
+            "admin_interface": self.properties.get("admin_interface").cloned().unwrap_or(Value::Bool(false)),
+            "input_validation": self.properties.get("input_validation").cloned().unwrap_or(Value::Bool(true)),
+            "unrestricted_egress": self.properties.get("unrestricted_egress").cloned().unwrap_or(Value::Bool(false)),
             "run_as_root": self.properties.get("run_as_root").cloned().unwrap_or(Value::Bool(false)),
             "deprecated": self.properties.get("deprecated").cloned().unwrap_or(Value::Bool(false)),
             "network_policy": self.properties.get("network_policy").cloned().unwrap_or(Value::Bool(true)),

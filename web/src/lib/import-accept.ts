@@ -9,7 +9,7 @@
 export const ARCHITECTURE_IMPORT_ACCEPT: string | undefined = undefined;
 
 export const ARCHITECTURE_IMPORT_HINT =
-  "OpenAPI, Dockerfile, Kubernetes YAML, architecture YAML/JSON/Markdown/HTML/PDF";
+  "OpenAPI, Dockerfile, Kubernetes YAML, Threat Dragon JSON, CycloneDX/SPDX SBOM, architecture YAML/JSON/Markdown/HTML/PDF";
 
 /** Apply the product's import accept policy to a file input. */
 export function applyArchitectureImportAccept(input: HTMLInputElement): void {

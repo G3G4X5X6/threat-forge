@@ -10,6 +10,7 @@ pub mod embed;
 pub mod engines;
 pub mod error;
 pub mod ids;
+pub mod integrations;
 pub mod jobs;
 pub mod mfa;
 pub mod plugin;

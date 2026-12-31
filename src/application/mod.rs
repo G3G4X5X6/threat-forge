@@ -10342,8 +10342,8 @@ async fn apply_imported_inventory(
         };
         let properties = imported_properties(value);
         crate::sql!(
-            "INSERT INTO assets (id, organization_id, model_id, name, description, classification, properties_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO assets (id, organization_id, model_id, name, description, classification, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&ctx.organization_id)
@@ -10351,7 +10351,12 @@ async fn apply_imported_inventory(
         .bind(name)
         .bind(imported_text(value, "description"))
         .bind(imported_text(value, "classification"))
+        .bind(imported_text(value, "asset_class"))
+        .bind(imported_text(value, "confidentiality"))
+        .bind(imported_text(value, "integrity"))
+        .bind(imported_text(value, "availability"))
         .bind(properties.to_string())
+        .bind(&ts)
         .bind(&ts)
         .execute(pool)
         .await?;

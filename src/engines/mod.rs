@@ -11,6 +11,8 @@ pub mod report;
 pub mod risk;
 pub mod rule;
 pub mod sarif;
+pub mod sbom;
+pub mod threat_dragon;
 pub mod validation;
 
 use crate::canonical::CanonicalModel;

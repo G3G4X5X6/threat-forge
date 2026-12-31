@@ -1,0 +1,9 @@
+{
+  "spdxVersion": "SPDX-2.3",
+  "SPDXID": "SPDXRef-DOCUMENT",
+  "name": "shop-sbom",
+  "packages": [
+    { "SPDXID": "SPDXRef-Package-app", "name": "shop-api", "versionInfo": "1.0.0", "comment": "service application" },
+    { "SPDXID": "SPDXRef-Package-lib", "name": "lodash", "versionInfo": "4.17.21" }
+  ]
+}
