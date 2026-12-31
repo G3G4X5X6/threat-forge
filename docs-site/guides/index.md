@@ -3,7 +3,7 @@
 These pages describe how to use the product, drawn from the repository README and the engineering documents in `docs/`.
 
 <figure class="tf-figure" markdown="span">
-  ![Import review path](../assets/diagrams/import-review.svg)
+  ![Import review path](../assets/diagrams/import-review.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Example guide topic: every external format stages through import-draft review.</figcaption>
 </figure>
 

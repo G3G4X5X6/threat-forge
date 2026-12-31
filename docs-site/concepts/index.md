@@ -3,7 +3,7 @@
 Background for how Threat Forge thinks about modeling, analysis, and architecture.
 
 <figure class="tf-figure" markdown="span">
-  ![System architecture](../assets/diagrams/system-architecture.svg)
+  ![System architecture](../assets/diagrams/system-architecture.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Single binary, domain engines, and SQLite-first storage.</figcaption>
 </figure>
 

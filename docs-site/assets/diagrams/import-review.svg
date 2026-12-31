@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" role="img" aria-labelledby="title desc">
+<svg width="880" height="300" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" role="img" aria-labelledby="title desc">
   <title id="title">Import draft review path</title>
   <desc id="desc">External formats become an import draft, are reviewed by a person, then committed. Threat Dragon threats become candidates only.</desc>
   <defs>

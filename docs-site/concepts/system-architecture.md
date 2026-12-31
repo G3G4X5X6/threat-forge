@@ -3,7 +3,7 @@
 Threat Forge is a single Rust binary that embeds a React frontend and runs HTTP, SSE, domain engines, and persistent jobs.
 
 <figure class="tf-figure" markdown="span">
-  ![System architecture layers](../assets/diagrams/system-architecture.svg)
+  ![System architecture layers](../assets/diagrams/system-architecture.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Presentation → Axum application → domain engines → SQLite/PostgreSQL and local filesystem storage.</figcaption>
 </figure>
 

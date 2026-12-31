@@ -3,7 +3,7 @@
 Threat Forge moves a model from a drawn architecture to a publish decision. At every analytical step, the product produces **candidates or suggestions**. A person decides what becomes a formal threat.
 
 <figure class="tf-figure" markdown="span">
-  ![Core product flow](../assets/diagrams/core-flow.svg)
+  ![Core product flow](../assets/diagrams/core-flow.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>From architecture through human review to report and release gate.</figcaption>
 </figure>
 

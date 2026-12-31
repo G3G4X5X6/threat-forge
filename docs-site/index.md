@@ -23,7 +23,7 @@ Threat Forge takes a security engineer from an architecture model to reviewed th
 [Browse guides](guides/index.md){ .md-button }
 
 <figure class="tf-figure" markdown="span">
-  ![Core flow from architecture through human review to reports](assets/diagrams/core-flow.svg)
+  ![Core flow from architecture through human review to reports](assets/diagrams/core-flow.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Core flow: rules and attack paths produce candidates; a person reviews them before threats, risks, controls, and reports.</figcaption>
 </figure>
 

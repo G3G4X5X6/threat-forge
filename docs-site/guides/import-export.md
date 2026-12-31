@@ -3,7 +3,7 @@
 External inputs never write the live architecture directly. They become an **import draft**, a person reviews the diff, and only then can the draft be committed.
 
 <figure class="tf-figure" markdown="span">
-  ![Import draft review path](../assets/diagrams/import-review.svg)
+  ![Import draft review path](../assets/diagrams/import-review.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Canonical files, code drafts, Threat Dragon JSON, and SBOM JSON all stage through import-draft review before commit.</figcaption>
 </figure>
 

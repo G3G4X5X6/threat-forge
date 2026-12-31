@@ -5,7 +5,7 @@ Threat Forge is a professional Security Engineering IDE focused on SDL, Web/API,
 The primary user is a security engineer. Secondary users are developers, architects, and red teams.
 
 <figure class="tf-figure" markdown="span">
-  ![Core flow](../assets/diagrams/core-flow.svg)
+  ![Core flow](../assets/diagrams/core-flow.svg){ width="100%" style="width:100%;height:auto;" }
   <figcaption>Structured model first: analyze produces candidates; humans create threats.</figcaption>
 </figure>
 

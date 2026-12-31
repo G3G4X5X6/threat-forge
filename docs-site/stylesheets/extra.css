@@ -35,6 +35,7 @@
 
 .md-typeset figure.tf-figure img,
 .md-typeset figure.tf-figure svg {
+  width: 100%;
   max-width: 100%;
   height: auto;
   border: 1px solid var(--md-default-fg-color--lightest);
