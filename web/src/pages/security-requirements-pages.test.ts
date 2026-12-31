@@ -76,3 +76,11 @@ describe("security requirements loading and error states (2.0.48)", () => {
     expect(workspace).toContain('<div className="page requirements-page">');
   });
 });
+
+describe("security requirements coverage summary (2.0.49)", () => {
+  it("does not state coverage counts while the list is loading or failed", () => {
+    expect(workspace).toContain(
+      "{coverage.data && !requirements.isLoading && !requirements.isError && (",
+    );
+  });
+});

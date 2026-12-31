@@ -2374,6 +2374,35 @@ select:disabled {
   }
 }
 
+/* --- 2.0.49 ATT&CK fit, requirements actions and summary --------------- */
+@media (max-width: 860px) {
+  /* A long attack-path summary is a nowrap button; on a phone it made the
+     ATT&CK page wider than the panel, which clips sideways overflow, so the
+     right edge of the matrix was cut off. Let the summary wrap instead. */
+  .attack-path-list .btn {
+    white-space: normal;
+    height: auto;
+    min-height: var(--control-height);
+    padding-top: var(--space-2);
+    padding-bottom: var(--space-2);
+    text-align: left;
+  }
+  .attack-path-list li > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
+/* Between the stacked layout and a wide desktop the one-line requirement
+   actions pushed the table wider than its wrapper, so Verify, Evidence and
+   Delete started off-screen. Let them wrap there; from 1140px they fit on
+   one line. */
+@media (max-width: 1139px) {
+  .requirements-page td.table-actions {
+    flex-wrap: wrap;
+  }
+}
+
 @media (max-width: 620px) {
   /* Eight columns do not fit a phone width; keep words whole and let the
      table scroll sideways inside its wrapper. */

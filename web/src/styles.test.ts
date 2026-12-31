@@ -439,3 +439,20 @@ describe("narrow workspace layout and requirements table (2.0.48)", () => {
     expect(css).toMatch(/\.table td \{[^}]*overflow-wrap:\s*break-word/);
   });
 });
+
+describe("ATT&CK fit and requirements actions (2.0.49)", () => {
+  const block = css.slice(css.indexOf("2.0.49 ATT&CK fit"));
+
+  it("lets long attack-path summaries wrap on narrow screens so the matrix fits the panel", () => {
+    expect(block).toMatch(
+      /@media \(max-width: 860px\) \{\s*\/\*[\s\S]*?\.attack-path-list \.btn \{\s*white-space:\s*normal/,
+    );
+  });
+
+  it("lets requirement row actions wrap below 1140px and keeps them on one line above", () => {
+    expect(block).toMatch(
+      /@media \(max-width: 1139px\) \{\s*\.requirements-page td\.table-actions \{\s*flex-wrap:\s*wrap/,
+    );
+    expect(css).toMatch(/\.requirements-page td\.table-actions \{\s*flex-wrap:\s*nowrap/);
+  });
+});

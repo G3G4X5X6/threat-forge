@@ -6506,7 +6506,9 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
         statement is what a developer builds to and a reviewer tests. A pass needs evidence linked
         to the requirement.
       </p>
-      {coverage.data && (
+      {/* The summary comes from its own request; do not state counts while the
+          list itself is loading or failed to load. */}
+      {coverage.data && !requirements.isLoading && !requirements.isError && (
         <p className="kicker">
           {coverage.data.summary.requirements} requirements, {coverage.data.summary.verified} verified,{" "}
           {coverage.data.summary.unsatisfied} without a verified control
