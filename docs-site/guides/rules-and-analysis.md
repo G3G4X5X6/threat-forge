@@ -2,6 +2,17 @@
 
 Analysis is driven by YAML rules. A rule produces a threat candidate. That candidate becomes a threat only after a person reviews it.
 
+```mermaid
+flowchart LR
+  Pack[Rule packs / profile] --> Run[Analyze job]
+  Model[Canonical architecture] --> Run
+  Run --> Hit[Rule hit]
+  Hit --> Cand[Threat candidate]
+  Cand --> Human{Human review}
+  Human -->|Accept| Threat[Formal threat]
+  Human -->|Reject / Suppress| Dec[Recorded decision]
+```
+
 ## Expression language
 
 Rules use a built-in boolean expression language: comparisons, `and`/`or`/`not`, and field paths. This is not Google CEL. Rule `conditions[].expr` strings are evaluated by the platform expression evaluator.
@@ -45,6 +56,19 @@ Built-in packs include Core, Web, API, Cloud, Container, Microservice, STRIDE, a
 The `attack` pack is reserved for organization-published ATT&CK-specific rules. Built-in ATT&CK mappings live on existing libraries and rules, and they are evidence-bound.
 
 Organization-published rule versions are merged into Analyze in addition to the profile packs. Published rule versions are immutable. Publishing requires `rule.publish`.
+
+## Deeper builtin coverage
+
+Four builtin rules deepen identity, web admin, API validation, and cloud egress coverage:
+
+| Rule id | Fires when | Severity |
+| --- | --- | --- |
+| `identity.missing-mfa` | An internet-exposed element requires authentication but does not record MFA | high |
+| `web.unauthenticated-admin-interface` | An internet-exposed admin interface does not record authentication | critical |
+| `api.missing-input-validation` | An internet-exposed element does not record input validation | high |
+| `cloud.unrestricted-egress` | An element records unrestricted egress | medium |
+
+Each rule ships with fixtures, library items, and control recommendations. Like every other rule, a hit is only a **candidate** until a person reviews it.
 
 ## Test and simulate
 

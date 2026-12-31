@@ -1,5 +1,12 @@
 # Import and export
 
+External inputs never write the live architecture directly. They become an **import draft**, a person reviews the diff, and only then can the draft be committed.
+
+<figure class="tf-figure" markdown="span">
+  ![Import draft review path](../assets/diagrams/import-review.svg)
+  <figcaption>Canonical files, code drafts, Threat Dragon JSON, and SBOM JSON all stage through import-draft review before commit.</figcaption>
+</figure>
+
 ## Canonical formats
 
 JSON and YAML are the canonical bidirectional threat model formats.
@@ -7,6 +14,18 @@ JSON and YAML are the canonical bidirectional threat model formats.
 ## Import pipeline
 
 File or text → format detection → parser → normalized intermediate model → validation → import draft → user review → commit.
+
+```mermaid
+flowchart LR
+  In[File / text] --> Det[Format detection]
+  Det --> Par[Parser]
+  Par --> Norm[Normalized model]
+  Norm --> Val[Validation]
+  Val --> Draft[Import draft]
+  Draft --> Rev{Human review}
+  Rev -->|Commit| Live[Live architecture]
+  Rev -->|Discard| X[Draft removed]
+```
 
 Parsers never directly mutate the formal model. HTTP import stores one pending draft per organization and model. The live architecture is unchanged until the draft is committed.
 
@@ -23,6 +42,17 @@ PDF import returns a deferred error.
 ## Code-to-threat-model drafts
 
 OpenAPI 3.x, Dockerfile, and Kubernetes Deployment/Service YAML can produce a canonical architecture draft: elements, flows, and boundaries, plus structured issues. The draft still goes through import review before it is committed. After commit, Analyze can be run. Nothing becomes a threat without review.
+
+## Threat Dragon and SBOM
+
+| Format | What is imported | After commit |
+| --- | --- | --- |
+| OWASP Threat Dragon JSON | Diagram cells map to elements, flows, and boundaries. Threats already in the file become reviewable candidates (`generated_by=threat_dragon_import`). | Candidates still need human acceptance. They are never auto-accepted threats, and the importer does not invent evidence. |
+| CycloneDX JSON SBOM | Components become assets and light architecture elements for application/container components. | Same import-draft review path. |
+| SPDX JSON SBOM | Same draft path as CycloneDX JSON. | SPDX XML/tag-value remains reserved. |
+
+!!! important
+    Threat Dragon threats enter the product as **candidates for review**. They do not become formal threats and do not invent evidence.
 
 ## Reuse
 
@@ -43,3 +73,7 @@ Canonical-model export to PDF is not a supported target. Report PDFs are support
 `POST /api/v1/threat-models/{id}/findings/import` accepts SARIF 2.1 JSON and creates findings and evidence. It does not assert a threat, does not fetch URLs, and skips duplicate fingerprints.
 
 Findings can also be exported as a SARIF 2.1.0 log.
+
+## Diagrams
+
+`GET /api/v1/threat-models/{id}/diagram?format=svg|png` renders a DFD from the current canonical architecture. It is not a canvas screenshot, and it does not overlay threats or risks.

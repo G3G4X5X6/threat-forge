@@ -1,6 +1,16 @@
 # Reviewing candidates
 
-Rules produce candidates. A person reviews them before they become threats.
+Rules, attack paths, and some imports produce **candidates**. A candidate becomes a formal threat only when a person accepts it.
+
+```mermaid
+flowchart TD
+  Cand[Threat candidate] --> Dec{Reviewer decision}
+  Dec -->|Accept| Threat[Formal threat]
+  Dec -->|Reject| Rej[Rejected + reason]
+  Dec -->|Suppress| Sup[Suppressed + reason]
+  Sup -->|expiry passes| Cand
+  Threat --> Sc[Threat scenarios]
+```
 
 ## Decisions
 
@@ -9,6 +19,12 @@ A reviewer can accept, reject, or suppress a candidate. Suppression and rejectio
 Bulk review accepts, rejects, or suppresses up to 100 ids. Every id is validated in the tenant before any decision is applied.
 
 Accepting a candidate materializes the threat, and can record the recommended control.
+
+| Decision | Effect |
+| --- | --- |
+| Accept | Creates a formal threat from the candidate. |
+| Reject | Records rejection with a required reason. |
+| Suppress | Hides the candidate until an optional expiry; then it returns to pending review. |
 
 ## Suppression expiry
 
@@ -24,8 +40,14 @@ Threat libraries exist at global, organization, and project levels. Instantiatin
 
 ## Manual threats
 
-A threat can be recorded by hand when the analyst identified it rather than a rule or the library. The title is required. Only the threat is created. No scenario, risk, finding, remediation, or evidence is fabricated. The analyst adds scenarios and risks as the analysis develops, or accepts a candidate instead.
+A threat can be recorded by hand when the analyst identified it rather than a rule or the library. Manual threats still participate in scenarios, risks, and controls.
 
-## SARIF findings
+## Imported Threat Dragon threats
 
-SARIF import stores scanner results as findings and evidence. It is not analysis, and it does not create a threat or a threat candidate. Re-import skips matching fingerprints.
+OWASP Threat Dragon JSON threats enter as reviewable candidates (`generated_by=threat_dragon_import`). They follow the same accept / reject / suppress path and are never auto-accepted. See [Import and export](import-export.md).
+
+## After acceptance
+
+Accepted threats can gain scenarios. Scenarios can gain risks. Risks drive treatment and controls. See [Risks and controls](risks-and-controls.md) and [Findings and release gate](findings-and-release-gate.md).
+
+For every candidate, review can show the rule, scope, evaluated conditions, actual values, traversal, evidence, and recommendation. Blank recommendation entries are omitted. The product does not invent missing advice.

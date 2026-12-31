@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 300" role="img" aria-labelledby="title desc">
+  <title id="title">Import draft review path</title>
+  <desc id="desc">External formats become an import draft, are reviewed by a person, then committed. Threat Dragon threats become candidates only.</desc>
+  <defs>
+    <style>
+      .box { fill:#f0fdfa; stroke:#0d9488; stroke-width:1.5; rx:8; }
+      .box-src { fill:#f1f5f9; stroke:#475569; stroke-width:1.4; rx:8; }
+      .box-human { fill:#fef3c7; stroke:#d97706; stroke-width:1.5; rx:8; }
+      .box-ok { fill:#ecfdf5; stroke:#059669; stroke-width:1.5; rx:8; }
+      .lbl { font-family: ui-sans-serif, system-ui, sans-serif; font-size:12px; fill:#134e4a; text-anchor:middle; }
+      .lbl-src { fill:#334155; }
+      .lbl-human { fill:#92400e; }
+      .lbl-ok { fill:#065f46; }
+      .sub { font-family: ui-sans-serif, system-ui, sans-serif; font-size:10px; fill:#64748b; text-anchor:middle; }
+      .line { stroke:#0d9488; stroke-width:2; fill:none; marker-end:url(#ar); }
+      .note { font-family: ui-sans-serif, system-ui, sans-serif; font-size:11px; fill:#475569; }
+    </style>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#0d9488"/>
+    </marker>
+  </defs>
+  <rect class="box-src" x="20" y="30" width="130" height="48"/>
+  <text class="lbl lbl-src" x="85" y="50">Canonical JSON/YAML</text>
+  <text class="sub" x="85" y="66">Markdown / HTML wrap</text>
+  <rect class="box-src" x="20" y="95" width="130" height="48"/>
+  <text class="lbl lbl-src" x="85" y="115">Code drafts</text>
+  <text class="sub" x="85" y="131">OpenAPI · Docker · K8s</text>
+  <rect class="box-src" x="20" y="160" width="130" height="48"/>
+  <text class="lbl lbl-src" x="85" y="180">Threat Dragon</text>
+  <text class="sub" x="85" y="196">OWASP JSON</text>
+  <rect class="box-src" x="20" y="225" width="130" height="48"/>
+  <text class="lbl lbl-src" x="85" y="245">SBOM</text>
+  <text class="sub" x="85" y="261">CycloneDX / SPDX JSON</text>
+  <path class="line" d="M150 54 H210"/>
+  <path class="line" d="M150 119 H210"/>
+  <path class="line" d="M150 184 H210"/>
+  <path class="line" d="M150 249 H210"/>
+  <rect class="box" x="210" y="110" width="120" height="70"/>
+  <text class="lbl" x="270" y="140">Parse + validate</text>
+  <text class="sub" x="270" y="158">normalized draft</text>
+  <path class="line" d="M330 145 H390"/>
+  <rect class="box" x="390" y="110" width="130" height="70"/>
+  <text class="lbl" x="455" y="140">Import draft</text>
+  <text class="sub" x="455" y="158">live model untouched</text>
+  <path class="line" d="M520 145 H580"/>
+  <rect class="box-human" x="580" y="110" width="130" height="70"/>
+  <text class="lbl lbl-human" x="645" y="140">Human review</text>
+  <text class="sub" x="645" y="158">diff · can_commit</text>
+  <path class="line" d="M710 145 H760"/>
+  <rect class="box-ok" x="760" y="110" width="100" height="70"/>
+  <text class="lbl lbl-ok" x="810" y="140">Commit</text>
+  <text class="sub" x="810" y="158">architecture</text>
+  <text class="note" x="210" y="40">Threat Dragon threats → reviewable candidates only (never auto-accepted).</text>
+  <text class="note" x="210" y="58">SBOM components → assets / light architecture elements through the same draft path.</text>
+  <text class="note" x="210" y="76">Parsers never invent evidence and never mutate the formal model directly.</text>
+</svg>

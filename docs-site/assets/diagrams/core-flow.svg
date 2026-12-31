@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 220" role="img" aria-labelledby="title desc">
+  <title id="title">Threat Forge core flow</title>
+  <desc id="desc">Architecture leads to analysis, candidates, human review, then threats, risks, controls, and reports.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#0d9488"/>
+    </marker>
+    <style>
+      .box { fill:#f0fdfa; stroke:#0d9488; stroke-width:1.5; rx:8; }
+      .box-human { fill:#fef3c7; stroke:#d97706; stroke-width:1.5; rx:8; }
+      .box-out { fill:#eef2ff; stroke:#4f46e5; stroke-width:1.5; rx:8; }
+      .lbl { font-family: ui-sans-serif, system-ui, sans-serif; font-size:13px; fill:#134e4a; text-anchor:middle; }
+      .lbl-human { fill:#92400e; }
+      .lbl-out { fill:#3730a3; }
+      .sub { font-family: ui-sans-serif, system-ui, sans-serif; font-size:11px; fill:#64748b; text-anchor:middle; }
+      .line { stroke:#0d9488; stroke-width:2; fill:none; marker-end:url(#arrow); }
+    </style>
+  </defs>
+  <rect class="box" x="16" y="70" width="110" height="56"/>
+  <text class="lbl" x="71" y="95">Architecture</text>
+  <text class="sub" x="71" y="112">canonical model</text>
+  <rect class="box" x="156" y="70" width="100" height="56"/>
+  <text class="lbl" x="206" y="95">Analyze</text>
+  <text class="sub" x="206" y="112">YAML rules</text>
+  <rect class="box" x="286" y="70" width="110" height="56"/>
+  <text class="lbl" x="341" y="95">Candidates</text>
+  <text class="sub" x="341" y="112">rule hits only</text>
+  <rect class="box-human" x="426" y="70" width="120" height="56"/>
+  <text class="lbl lbl-human" x="486" y="95">Human review</text>
+  <text class="sub" x="486" y="112">accept / reject</text>
+  <rect class="box-out" x="576" y="70" width="90" height="56"/>
+  <text class="lbl lbl-out" x="621" y="95">Threat</text>
+  <text class="sub" x="621" y="112">formal record</text>
+  <rect class="box-out" x="696" y="70" width="100" height="56"/>
+  <text class="lbl lbl-out" x="746" y="95">Risk / Control</text>
+  <text class="sub" x="746" y="112">treatment</text>
+  <rect class="box-out" x="826" y="70" width="110" height="56"/>
+  <text class="lbl lbl-out" x="881" y="95">Report / Gate</text>
+  <text class="sub" x="881" y="112">publish decision</text>
+  <path class="line" d="M126 98 H156"/>
+  <path class="line" d="M256 98 H286"/>
+  <path class="line" d="M396 98 H426"/>
+  <path class="line" d="M546 98 H576"/>
+  <path class="line" d="M666 98 H696"/>
+  <path class="line" d="M796 98 H826"/>
+  <text class="sub" x="480" y="175">Rules and attack paths never create threats by themselves. A person reviews each candidate.</text>
+</svg>

@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Documentation for Threat Forge, a security-engineer-first threat modeling IDE.">
+        <meta name="description" content="Security-engineer-first threat modeling IDE — documentation">
       
       
       
@@ -71,7 +71,7 @@
     
     
     
-    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="teal">
   
     
     <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
@@ -138,7 +138,7 @@
     
     
     
-    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
     
       <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
@@ -148,7 +148,7 @@
     
     
     
-    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
     
       <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
@@ -1546,21 +1546,51 @@
                   
 
 
-  
-  
-
 
 <h1 id="collaboration-and-integrations">Collaboration and integrations<a class="headerlink" href="#collaboration-and-integrations" title="Permanent link">&para;</a></h1>
+<p>Collaboration in Threat Forge is intentionally narrow: people can see who else is on a model, leave durable comments, and hand work to issue trackers. It does <strong>not</strong> turn the canvas into a shared CRDT editor.</p>
 <h2 id="presence-not-co-editing">Presence, not co-editing<a class="headerlink" href="#presence-not-co-editing" title="Permanent link">&para;</a></h2>
 <p>Collaboration in the product is presence on the Activity tab: who is viewing or editing, over SSE. The architecture lock still gates writes. This is not CRDT co-editing.</p>
+<pre class="mermaid"><code>flowchart LR
+  U1[User A] --&gt;|heartbeat| SSE[SSE roster]
+  U2[User B] --&gt;|heartbeat| SSE
+  SSE --&gt; Act[Activity tab]
+  Lock[Architecture lock] --&gt;|gates writes| Arch[Canonical architecture]
+  Comments[Activity comments] --&gt;|durable notes| Model[Threat model]</code></pre>
 <p>Presence uses a heartbeat and an SSE roster. Activity comments remain the durable collaboration log. Comments are notes on the model, not real-time collaborative editing.</p>
 <h2 id="local-advisory-ai-agent">Local advisory AI Agent<a class="headerlink" href="#local-advisory-ai-agent" title="Permanent link">&para;</a></h2>
 <p>The Agent tab can call the existing engines and cite rule, element, and path ids. It does not invent evidence, and it does not accept candidates.</p>
 <p>The built-in local tool loop does not need an external network. Tools include validation, analysis summary, attack paths, code draft preview, and coverage summary. An optional OpenAI-compatible provider can be configured by the operator. Without a configured provider, local mode remains usable.</p>
-<p>Agent output is advisory. It may create import drafts or comments. It must not auto-accept candidates or fabricate evidence.</p>
+<div class="admonition note">
+<p class="admonition-title">Note</p>
+<p>Agent output is <strong>advisory</strong>. It may create import drafts or comments. It must not auto-accept candidates or fabricate evidence.</p>
+</div>
 <h2 id="jira-and-gitlab">Jira and GitLab<a class="headerlink" href="#jira-and-gitlab" title="Permanent link">&para;</a></h2>
-<p>Administration → Integrations holds Jira and GitLab connectors. Dry-run can pick findings or remediation from the inbox and build issue payloads. Creating or updating issues on a real Jira or GitLab tenant needs credentials supplied by the operator at runtime.</p>
-<p>Connectors store a secret reference, not a plaintext secret in the connector record. An inbound webhook receiver records delivery audit events. Connectors do not synchronize issues with Jira or GitLab by themselves.</p>
+<p>Administration → Integrations holds Jira and GitLab connectors.</p>
+<table>
+<thead>
+<tr>
+<th>Mode</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Dry-run</td>
+<td>Pick findings or remediation from the inbox and build issue payloads without calling a remote tenant. Always available.</td>
+</tr>
+<tr>
+<td>Live create</td>
+<td>Create a remote issue when the operator has supplied the credential for the connector <code>secret_ref</code> as environment variable <code>THREAT_FORGE_SECRET_&lt;REF&gt;</code>. The resulting issue link is stored as a <strong>model reference</strong> on the finding or remediation.</td>
+</tr>
+</tbody>
+</table>
+<p>Connectors store a <code>secret_ref</code>, not a plaintext secret in the connector record. The server resolves <code>THREAT_FORGE_SECRET_&lt;REF&gt;</code> at runtime and never logs the value. Without that credential, live create returns a clear validation error and dry-run remains.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Live create opens an issue and stores its link. It is <strong>not</strong> continuous synchronization of status, comments, or fields between Threat Forge and Jira/GitLab.</p>
+</div>
+<p>An inbound webhook receiver records delivery audit events.</p>
 
 
 
