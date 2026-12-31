@@ -1,3 +1,5 @@
+> **2.1.0** is a minor capability release: OWASP Threat Dragon JSON and CycloneDX / SPDX JSON SBOM import stage through the existing import-draft → human review → commit path (Threat Dragon threats become reviewable candidates only — never accepted threats or invented evidence); Jira/GitLab connectors can create a remote issue when the operator has supplied the credential for `secret_ref` as `THREAT_FORGE_SECRET_<REF>`, and the resulting issue link is stored as a model reference on the finding or remediation (missing credentials keep dry-run and return a clear error); four new builtin rules deepen identity, web admin, API validation, and cloud egress coverage.
+>
 > **2.0.50** fixes inconsistent control sizes and alignment in the existing design language without changing business behavior. The workspace tool strip now always sits on its own row under the tabs; before the release-readiness badges loaded it was short enough to sit beside the tabs, so it jumped between rows and a slow load left it there. A button beside a labelled field, such as Dry-run on Administration → Integrations, was vertically centered against the label plus the control and sat about 12px too high; such rows now align their controls along the bottom edge. The Record risk form (Title, Threat, Scenario), the Add control form (Catalog control, Link threat), the Add requirement Title and Statement fields, and the Add remediation task fields (Finding, Title, Assignee, Due date) now use the shared uniform field widths, so fields on one row and stacked fields on a phone no longer mix browser-default 182px inputs with selects sized by their longest option. The two declarations of the compact table button height were merged into one. The kit buttons in the canvas palette (SDL, Web/API, Cloud, Services) were about 31px tall against 34px for the other palette buttons and now share that height.
 
 > **2.0.49** continues the frontend detail and style review without changing business behavior. On a phone (about 420px) a long attack-path summary, a button that could not wrap, made the ATT&CK page wider than the panel, and the panel clips sideways overflow, so the right edge of the matrix and its scrollbar were cut off; below 860px the summary now wraps inside the panel and the whole matrix, including its scrollbar, is visible, while the matrix still scrolls sideways to every column. When the security requirements list was loading or failed to load, the coverage summary ("1 requirements, 0 verified…") still appeared above it because it comes from a separate request; the summary now appears only once the list has loaded. Between about 861px and 1100px the requirement row actions stayed on one line and pushed the table wider than its wrapper, so Verify, Evidence and Delete started off-screen; up to 1139px the actions now wrap inside the row and stay visible, and from 1140px they stay on one line as before.
@@ -135,14 +137,14 @@ Ship the roadmap **v2** capabilities as working, tested product behavior: AI Age
 ### 6. Jira / GitLab integrations
 - Organization-level integration connectors: type (`jira` | `gitlab`), base URL, auth secret **reference**, project/key mapping, enabled flag.
 - Capabilities implemented in-repo: create/update issue **dry-run** payloads from findings/remediation tasks; inbound webhook receiver that records delivery audit events; export of linkable issue stubs.
-- Live create/update against a real Jira/GitLab tenant requires the operator to supply credentials at runtime and is documented as remaining operator setup — not required to call the version 2.0.0.
+- Live create against a real Jira/GitLab tenant resolves `secret_ref` from `THREAT_FORGE_SECRET_<REF>` at runtime (2.1.0). The secret is never persisted or logged; without it, dry-run remains and live create returns a clear validation error.
 
 ## Explicitly deferred (not required for 2.0.0)
 | Item | Reason |
 | --- | --- |
 | OIDC | v1.x remainder; auth already has local + MFA. Orthogonal to v2 modeling features. |
-| Further builtin rule depth | Continuous; 34-rule corpus already gated. |
-| External format adapters beyond OpenAPI/Dockerfile/K8s | Broader adapters stay v1.x; 2.0.0 proves the code→model path with three formats. |
+| Further builtin rule depth | Continuous; 2.1.0 adds four rules (38 total) with the same fixture/library/control gate. |
+| External format adapters beyond OpenAPI/Dockerfile/K8s/Threat Dragon/SBOM | Microsoft TMT and IriusRisk remain reserved. |
 | S3 storage | Dropped in ADR-008. |
 | Auto-accepting AI threats / invented evidence | Violates product principle. |
 | Real-time CRDT co-editing of canvas geometry | Presence + lock + comments deliver collaboration without a new consistency model. |
@@ -165,6 +167,6 @@ Tenant isolation on every tenant-owned query; CLI/HTTP share services; Evidence 
 - **ATT&CK** tab — coverage matrix and reasoned attack paths (path selection highlights techniques). Technical reports include a reasoned **Attack paths** section derived from the same engine (suggestions only — never auto-accepted threats).
 - **Agent** tab — start/list sessions, send advisory messages, inspect tool results. Does not invent Evidence or accept candidates.
 - **Activity** tab — comments plus live collaboration presence (heartbeat + SSE roster). Architecture lock remains the write gate; this is not CRDT co-editing. Peer edits refresh open model data.
-- **Administration → Integrations** — list/create Jira/GitLab connectors (`secret_ref` only) and dry-run issue payloads from a finding or remediation.
-- **Import** — file picker allows extensionless names such as `Dockerfile`; OpenAPI / Dockerfile / Kubernetes still go through import-draft → human commit.
+- **Administration → Integrations** — list/create Jira/GitLab connectors (`secret_ref` only), dry-run issue payloads, and live create when the server has `THREAT_FORGE_SECRET_<REF>`.
+- **Import** — file picker allows extensionless names such as `Dockerfile`; OpenAPI / Dockerfile / Kubernetes / Threat Dragon / CycloneDX / SPDX still go through import-draft → human commit.
 

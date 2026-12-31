@@ -9,6 +9,7 @@ use tokio::sync::broadcast;
 
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
+use crate::integrations::IssueClient;
 use crate::jobs::JobHub;
 use crate::storage::LocalStorage;
 
@@ -74,6 +75,7 @@ pub struct AppState {
     pub presence: PresenceHub,
     pub storage: LocalStorage,
     pub limiter: Arc<LoginLimiter>,
+    pub issue_client: IssueClient,
 }
 
 impl AppState {
@@ -86,6 +88,7 @@ impl AppState {
             presence: PresenceHub::default(),
             storage,
             limiter: Arc::new(LoginLimiter::default()),
+            issue_client: IssueClient::default(),
         }
     }
 }

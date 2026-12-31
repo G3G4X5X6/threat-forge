@@ -89,6 +89,8 @@ const SESSION_COOKIE: &str = "tf_session";
         create_connector,
         dry_run_finding,
         dry_run_remediation,
+        create_finding_issue,
+        create_remediation_issue,
         integration_webhook,
         import_sarif_findings,
         export_findings_sarif,
@@ -576,6 +578,14 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/integrations/connectors/{id}/dry-run/remediation/{remediation_id}",
             post(dry_run_remediation),
+        )
+        .route(
+            "/integrations/connectors/{id}/issues/finding/{finding_id}",
+            post(create_finding_issue),
+        )
+        .route(
+            "/integrations/connectors/{id}/issues/remediation/{remediation_id}",
+            post(create_remediation_issue),
         )
         .route("/integrations/webhooks/{kind}", post(integration_webhook))
         .route(
@@ -2809,6 +2819,34 @@ async fn dry_run_remediation(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v2::dry_run_remediation_issue(&state.pool, &ctx, &id, &remediation_id).await?,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/integrations/connectors/{id}/issues/finding/{finding_id}"
+)]
+async fn create_finding_issue(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, finding_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::create_finding_issue(&state, &ctx, &id, &finding_id).await?,
+    )?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/integrations/connectors/{id}/issues/remediation/{remediation_id}"
+)]
+async fn create_remediation_issue(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, remediation_id)): Path<(String, String)>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::create_remediation_issue(&state, &ctx, &id, &remediation_id).await?,
     )?))
 }
 

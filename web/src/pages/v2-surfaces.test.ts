@@ -36,9 +36,13 @@ describe("Threat Forge 2.0 workspace surfaces", () => {
   it("gives admins a connector dry-run surface", () => {
     expect(integrations).toContain("createConnector");
     expect(integrations).toContain("dryRunFindingIssue");
+    expect(integrations).toContain("createFindingIssue");
+    expect(integrations).toContain("Create issue");
     expect(integrations).toContain("secret reference");
-    expect(integrations).toContain("Live remote create");
+    expect(integrations).toContain("Create issue");
+    expect(integrations).toContain("THREAT_FORGE_SECRET_");
     expect(api).toContain("listConnectors");
+    expect(api).toContain("createFindingIssue");
     expect(api).toContain("dryRunRemediationIssue");
   });
 });

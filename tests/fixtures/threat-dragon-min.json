@@ -1,0 +1,48 @@
+{
+  "version": "2.2.0",
+  "summary": { "title": "Demo Shop", "description": "Minimal Threat Dragon fixture" },
+  "detail": {
+    "diagrams": [{
+      "id": 0,
+      "title": "Main",
+      "diagramType": "STRIDE",
+      "diagramJson": {
+        "cells": [
+          {
+            "type": "tm.Actor",
+            "id": "actor-1",
+            "position": { "x": 40, "y": 120 },
+            "size": { "width": 100, "height": 60 },
+            "data": { "type": "tm.Actor", "name": "Customer" }
+          },
+          {
+            "type": "tm.Process",
+            "id": "proc-1",
+            "position": { "x": 260, "y": 120 },
+            "size": { "width": 120, "height": 60 },
+            "data": {
+              "type": "tm.Process",
+              "name": "Web App",
+              "threats": [{
+                "id": "t-1",
+                "title": "Session fixation",
+                "severity": "High",
+                "type": "Spoofing",
+                "description": "Attacker fixes a session id",
+                "mitigation": "Rotate session on login",
+                "status": "Open"
+              }]
+            }
+          },
+          {
+            "type": "tm.Flow",
+            "id": "flow-1",
+            "source": { "id": "actor-1" },
+            "target": { "id": "proc-1" },
+            "data": { "type": "tm.Flow", "name": "HTTPS", "protocol": "HTTPS", "isEncrypted": true }
+          }
+        ]
+      }
+    }]
+  }
+}

@@ -1094,6 +1094,16 @@ export const client = {
       `/integrations/connectors/${connectorId}/dry-run/remediation/${remediationId}`,
       { method: "POST" },
     ),
+  createFindingIssue: (connectorId: string, findingId: string) =>
+    api<IntegrationIssueResult>(
+      `/integrations/connectors/${connectorId}/issues/finding/${findingId}`,
+      { method: "POST" },
+    ),
+  createRemediationIssue: (connectorId: string, remediationId: string) =>
+    api<IntegrationIssueResult>(
+      `/integrations/connectors/${connectorId}/issues/remediation/${remediationId}`,
+      { method: "POST" },
+    ),
   search: (q: string) =>
     api<{ query: string; hits: Array<Record<string, unknown>> }>(
       `/search?q=${encodeURIComponent(q)}`,
@@ -1311,6 +1321,16 @@ export type IntegrationDryRun = {
   kind: string;
   action: string;
   payload: Record<string, unknown>;
+  note: string;
+};
+
+export type IntegrationIssueResult = {
+  connector_id: string;
+  kind: string;
+  action: string;
+  issue_key: string;
+  issue_url: string;
+  reference_id: string;
   note: string;
 };
 

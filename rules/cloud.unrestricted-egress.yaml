@@ -1,0 +1,19 @@
+id: cloud.unrestricted-egress
+version: 1.0.0
+name: Unrestricted Egress From Workload
+scope:
+  primary: process
+match:
+  element_types: [process, service, microservice, application, container]
+conditions:
+  all:
+    - expr: element.unrestricted_egress == true
+threat:
+  library_id: unrestricted-egress
+  severity: medium
+  stride: information-disclosure
+evidence:
+  template: "{{element.name}} records unrestricted egress, so data or credentials may leave the trust zone without a deny-by-default policy."
+recommendations:
+  - control_id: restrict-egress
+tags: [cloud, egress, network]

@@ -1,0 +1,21 @@
+id: identity.missing-mfa
+version: 1.0.0
+name: Internet Authentication Without MFA
+scope:
+  primary: process
+match:
+  element_types: [process, service, microservice, application, api_endpoint]
+conditions:
+  all:
+    - expr: element.internet_exposed == true
+    - expr: element.authentication.required == true
+    - expr: element.mfa == false
+threat:
+  library_id: missing-mfa
+  severity: high
+  stride: spoofing
+evidence:
+  template: "{{element.name}} requires authentication on the internet but does not record multi-factor authentication."
+recommendations:
+  - control_id: require-mfa
+tags: [identity, mfa, authentication]

@@ -22,6 +22,7 @@ const EXPECTED_RULE_IDS: &[&str] = &[
     "api.function-authorization-missing",
     "api.missing-authentication",
     "api.missing-authorization",
+    "api.missing-input-validation",
     "api.object-authorization-missing",
     "api.ssrf-user-url-fetch",
     "api.unrestricted-resource-consumption",
@@ -30,6 +31,7 @@ const EXPECTED_RULE_IDS: &[&str] = &[
     "cloud.exposed-queue",
     "cloud.missing-network-policy",
     "cloud.unencrypted-data-store",
+    "cloud.unrestricted-egress",
     "container.host-network",
     "container.mutable-image-tag",
     "container.root-user",
@@ -39,6 +41,7 @@ const EXPECTED_RULE_IDS: &[&str] = &[
     "core.unencrypted-data-flow",
     "identity.credential-in-transit-unprotected",
     "identity.credential-reachability",
+    "identity.missing-mfa",
     "identity.privilege-escalation-unverified-authorization",
     "microservice.missing-mtls",
     "stride.disclosure-public-data-store",
@@ -56,6 +59,7 @@ const EXPECTED_RULE_IDS: &[&str] = &[
     "web.insecure-cookies",
     "web.missing-csrf-protection",
     "web.permissive-cors",
+    "web.unauthenticated-admin-interface",
 ];
 
 struct Case {
@@ -451,6 +455,59 @@ fn cases() -> Vec<Case> {
                 "",
             ),
         },
+        Case {
+            rule: "identity.missing-mfa",
+            positive: elements_only(&[a(
+                "api",
+                "process",
+                "{internet_exposed: true, authentication: {required: true}, mfa: false}",
+            )]),
+            negative: elements_only(&[a(
+                "api",
+                "process",
+                "{internet_exposed: true, authentication: {required: true}, mfa: true}",
+            )]),
+        },
+        Case {
+            rule: "web.unauthenticated-admin-interface",
+            positive: elements_only(&[a(
+                "admin",
+                "process",
+                "{internet_exposed: true, admin_interface: true, authentication: {required: false}}",
+            )]),
+            negative: elements_only(&[a(
+                "admin",
+                "process",
+                "{internet_exposed: true, admin_interface: true, authentication: {required: true}}",
+            )]),
+        },
+        Case {
+            rule: "api.missing-input-validation",
+            positive: elements_only(&[a(
+                "api",
+                "api_endpoint",
+                "{internet_exposed: true, input_validation: false}",
+            )]),
+            negative: elements_only(&[a(
+                "api",
+                "api_endpoint",
+                "{internet_exposed: true, input_validation: true}",
+            )]),
+        },
+        Case {
+            rule: "cloud.unrestricted-egress",
+            positive: elements_only(&[a(
+                "worker",
+                "process",
+                "{unrestricted_egress: true}",
+            )]),
+            negative: elements_only(&[a(
+                "worker",
+                "process",
+                "{unrestricted_egress: false}",
+            )]),
+        },
+
     ]
 }
 
