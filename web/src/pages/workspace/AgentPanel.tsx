@@ -70,7 +70,7 @@ export default function AgentPanel({ modelId }: { modelId: string }) {
         a human still reviews every threat.
       </p>
 
-      <div className="row toolbar">
+      <div className="row toolbar toolbar-end">
         <button
           className="btn btn-primary"
           type="button"

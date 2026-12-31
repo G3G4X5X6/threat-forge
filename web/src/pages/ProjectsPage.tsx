@@ -423,9 +423,9 @@ function ProjectMembersPanel({ projectId }: { projectId: string }) {
               )}
               {(members.data ?? []).map((m) => (
                   <tr key={String(m.user_id)}>
-                    <td>{String(m.display_name)}</td>
-                    <td>{String(m.email)}</td>
-                    <td>
+                    <td data-label="User">{String(m.display_name)}</td>
+                    <td data-label="Email">{String(m.email)}</td>
+                    <td data-label="Project role">
                       <span className={statusChipClass(m.role_name)}>{prettyStatus(String(m.role_name))}</span>
                     </td>
                     <td>
@@ -541,9 +541,9 @@ function ModelMembersPanel({ modelId }: { modelId: string }) {
           )}
           {(members.data ?? []).map((m) => (
             <tr key={String(m.user_id)}>
-              <td>{String(m.display_name)}</td>
-              <td>{String(m.email)}</td>
-              <td>
+              <td data-label="User">{String(m.display_name)}</td>
+              <td data-label="Email">{String(m.email)}</td>
+              <td data-label="Model role">
                 <span className={statusChipClass(m.role_name)}>{prettyStatus(String(m.role_name))}</span>
               </td>
               <td className="table-actions">
@@ -635,18 +635,18 @@ function ModelRow({ projectId, model }: { projectId: string; model: Record<strin
   return (
     <>
     <tr>
-      <td>
+      <td data-label="Model">
         <Link className="model-name-link" to={`/models/${modelId}`}>
           {String(model.name)}
         </Link>
       </td>
-      <td>
+      <td data-label="Status">
         <span className={statusChipClass(model.status)}>{prettyStatus(String(model.status))}</span>
       </td>
-      <td>{kitLabel(model.profile)}</td>
-      <td>{prettyStatus(String(model.environment ?? "—"))}</td>
-      <td>{locked ? <span className="chip">locked</span> : <span className="muted">open</span>}</td>
-      <td className="mono">{formatDate(model.updated_at)}</td>
+      <td data-label="Kit">{kitLabel(model.profile)}</td>
+      <td data-label="Environment">{prettyStatus(String(model.environment ?? "—"))}</td>
+      <td data-label="Architecture">{locked ? <span className="chip">locked</span> : <span className="muted">open</span>}</td>
+      <td className="mono" data-label="Updated">{formatDate(model.updated_at)}</td>
       <td>
         <div className="row table-actions">
           <button className="btn" type="button" onClick={() => setEditing(true)}>

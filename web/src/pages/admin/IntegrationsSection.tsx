@@ -98,7 +98,7 @@ export default function IntegrationsSection() {
         }}
       >
         <h3 className="display subpanel-title">New connector</h3>
-        <div className="row toolbar">
+        <div className="row toolbar toolbar-end">
           <label className="field field-sm">
             <span>Kind</span>
             <select aria-label="Connector kind" value={kind} onChange={(e) => setKind(e.target.value)}>
@@ -128,7 +128,7 @@ export default function IntegrationsSection() {
             required
           />
         </label>
-        <div className="row toolbar">
+        <div className="row toolbar toolbar-end">
           <label className="field field-md">
             <span>Project key</span>
             <input
@@ -196,7 +196,7 @@ export default function IntegrationsSection() {
       <p className="kicker">
         Builds the outbound issue body only. Live create is not performed from this screen.
       </p>
-      <div className="row toolbar">
+      <div className="row toolbar toolbar-end">
         <label className="field field-md">
           <span>Connector</span>
           <select
