@@ -6499,7 +6499,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
     setTab("canvas");
   };
   return (
-    <div className="page">
+    <div className="page requirements-page">
       <h2 className="display panel-title">Security requirements</h2>
       <p className="kicker">
         Threat → requirement → control → verification. Accepting a candidate drafts one; the
@@ -6576,11 +6576,17 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
           Add requirement
         </button>
       </form>
-      {rows.length === 0 ? (
+      {requirements.isLoading && (
+        <div className="busy" role="status" aria-busy="true">
+          Loading security requirements…
+        </div>
+      )}
+      {!requirements.isLoading && !requirements.isError && rows.length === 0 && (
         <p className="empty">
           No security requirements yet. Accept a candidate, or record one the model owes.
         </p>
-      ) : (
+      )}
+      {rows.length > 0 && (
         <div className="table-wrap">
           <table className="table">
             <thead>
