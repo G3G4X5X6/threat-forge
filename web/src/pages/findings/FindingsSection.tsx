@@ -97,7 +97,7 @@ export default function FindingsSection() {
                   </td>
                 </tr>
               )}
-              {visibleFindings.length === 0 ? (
+              {!findings.isLoading && visibleFindings.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="empty-row">
                     No findings match this filter.

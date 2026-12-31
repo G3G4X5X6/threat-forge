@@ -182,7 +182,7 @@ function AgentTurn({ message }: { message: AgentMessage }) {
       </div>
       <p className="wrap-anywhere note-body">{message.content}</p>
       {tools != null ? (
-        <pre className="mono wrap-anywhere" style={{ fontSize: "0.85em", overflow: "auto" }}>
+        <pre className="mono wrap-anywhere pre-compact">
           {typeof tools === "string" ? tools : JSON.stringify(tools, null, 2)}
         </pre>
       ) : null}

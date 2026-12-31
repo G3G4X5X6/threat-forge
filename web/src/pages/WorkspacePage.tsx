@@ -1070,7 +1070,7 @@ function RuleExceptions({ modelId }: { modelId: string }) {
                   >
                     Edit exception
                   </button>
-                  <button className="btn" type="button" onClick={() => remove.mutate(String(row.id))}>
+                  <button className="btn btn-danger" type="button" onClick={() => remove.mutate(String(row.id))}>
                     Remove exception
                   </button>
                 </span>
@@ -1259,6 +1259,7 @@ function Candidates({ modelId }: { modelId: string }) {
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           placeholder="Filter by title, rule, or severity"
+          aria-label="Filter candidates"
         />
         <RuleExceptions modelId={modelId} />
         {pending.length > 0 && (
@@ -1807,9 +1808,9 @@ function AttackMatrix({ modelId, modelName }: { modelId: string; modelName: stri
             Export Navigator
           </button>
         </div>
-        <div className="attack-paths panel" style={{ marginBottom: 16 }}>
-          <h3 className="panel-title">Attack paths</h3>
-          {paths.isLoading && <div className="busy">Reasoning paths…</div>}
+        <div className="attack-paths">
+          <h3 className="display subpanel-title">Attack paths</h3>
+          {paths.isLoading && <div className="busy" role="status" aria-busy="true">Reasoning paths…</div>}
           {paths.isError && (
             <QueryError
               message={(paths.error as Error).message}
@@ -2120,7 +2121,8 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
           className="search filter-input"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          placeholder="Filter"
+          placeholder={kind === "threat" ? "Filter threats" : "Filter scenarios"}
+          aria-label={kind === "threat" ? "Filter threats" : "Filter scenarios"}
         />
         {kind === "threat" ? (
           <form
@@ -2993,7 +2995,7 @@ function RecordTable({
   return (
     <div className="page">
       {header}
-      <input className="search filter-input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter" />
+      <input className="search filter-input" value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter analysis runs" aria-label="Filter analysis runs" />
       <div className="table-wrap">
       <table className="table">
         <thead>
@@ -4332,7 +4334,14 @@ function Reports({ modelId }: { modelId: string }) {
           </tr>
         </thead>
         <tbody>
-          {(listed.data ?? []).length === 0 && (
+          {listed.isLoading && (
+            <tr>
+              <td colSpan={4} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading reports…</span>
+              </td>
+            </tr>
+          )}
+          {!listed.isLoading && !listed.isError && (listed.data ?? []).length === 0 && (
             <tr>
               <td colSpan={4} className="empty-row">
                 Reports bind to the current model revision and latest analysis run. Render one above.
@@ -5653,7 +5662,14 @@ function Revisions({ modelId }: { modelId: string }) {
           </tr>
         </thead>
         <tbody>
-          {(revisions.data ?? []).length === 0 && (
+          {revisions.isLoading && (
+            <tr>
+              <td colSpan={3} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading revisions…</span>
+              </td>
+            </tr>
+          )}
+          {!revisions.isLoading && !revisions.isError && (revisions.data ?? []).length === 0 && (
             <tr>
               <td colSpan={3} className="empty-row">No revisions captured yet.</td>
             </tr>
@@ -5677,7 +5693,14 @@ function Revisions({ modelId }: { modelId: string }) {
           </tr>
         </thead>
         <tbody>
-          {(snapshots.data ?? []).length === 0 && (
+          {snapshots.isLoading && (
+            <tr>
+              <td colSpan={2} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading snapshots…</span>
+              </td>
+            </tr>
+          )}
+          {!snapshots.isLoading && !snapshots.isError && (snapshots.data ?? []).length === 0 && (
             <tr>
               <td colSpan={2} className="empty-row">No snapshots yet. Create one to restore this state later.</td>
             </tr>
@@ -6242,6 +6265,9 @@ function EvidencePanel({ modelId }: { modelId: string }) {
       {evidence.isError && (
         <QueryError message={(evidence.error as Error).message} onRetry={() => void evidence.refetch()} />
       )}
+      {evidence.isLoading && (
+        <div className="busy" role="status" aria-busy="true">Loading evidence…</div>
+      )}
       {!evidence.isLoading && !evidence.isError && (
         <div className="table-wrap">
           <table className="table">
@@ -6259,7 +6285,9 @@ function EvidencePanel({ modelId }: { modelId: string }) {
               {visible.length === 0 ? (
                 <tr>
                   <td colSpan={6} className="empty-row">
-                    No evidence yet. Add a note, URL, or file citation for this model.
+                    {(evidence.data ?? []).length === 0
+                      ? "No evidence yet. Add a note, URL, or file citation for this model."
+                      : "No evidence matches this filter."}
                   </td>
                 </tr>
               ) : (
@@ -6318,7 +6346,7 @@ function EvidencePanel({ modelId }: { modelId: string }) {
                           </button>
                         ) : null}
                         <button
-                          className="btn"
+                          className="btn btn-danger"
                           type="button"
                           disabled={removeEvidence.isPending}
                           onClick={() => removeEvidence.mutate(String(row.id))}
@@ -6472,8 +6500,8 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
   };
   return (
     <div className="page">
-      <h2 className="panel-title">Security requirements</h2>
-      <p className="panel-title-sub">
+      <h2 className="display panel-title">Security requirements</h2>
+      <p className="kicker">
         Threat → requirement → control → verification. Accepting a candidate drafts one; the
         statement is what a developer builds to and a reviewer tests. A pass needs evidence linked
         to the requirement.
@@ -7163,7 +7191,7 @@ function AssetsData({ modelId }: { modelId: string }) {
             {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
               (value) => (
                 <option key={value} value={value}>
-                  {value}
+                  {prettyStatus(value)}
                 </option>
               ),
             )}
@@ -7202,7 +7230,14 @@ function AssetsData({ modelId }: { modelId: string }) {
               </tr>
             </thead>
             <tbody>
-              {(assets.data ?? []).length === 0 && (
+              {assets.isLoading && (
+                <tr>
+                  <td colSpan={6} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading assets…</span>
+                  </td>
+                </tr>
+              )}
+              {!assets.isLoading && !assets.isError && (assets.data ?? []).length === 0 && (
                 <tr>
                   <td colSpan={6} className="empty-row">No assets yet. Record what you are protecting.</td>
                 </tr>
@@ -7233,7 +7268,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                         {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
                           (value) => (
                             <option key={value} value={value}>
-                              {value}
+                              {prettyStatus(value)}
                             </option>
                           ),
                         )}
@@ -7317,7 +7352,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                     </td>
                     <td>
                       <button
-                        className="btn"
+                        className="btn btn-danger"
                         type="button"
                         disabled={removeAsset.isPending}
                         onClick={() => removeAsset.mutate(assetId)}
@@ -7351,7 +7386,7 @@ function AssetsData({ modelId }: { modelId: string }) {
             {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
               (value) => (
                 <option key={value} value={value}>
-                  {value}
+                  {prettyStatus(value)}
                 </option>
               ),
             )}
@@ -7393,7 +7428,14 @@ function AssetsData({ modelId }: { modelId: string }) {
               </tr>
             </thead>
             <tbody>
-              {(dataObjects.data ?? []).length === 0 && (
+              {dataObjects.isLoading && (
+                <tr>
+                  <td colSpan={6} className="empty-row">
+                    <span className="busy" role="status" aria-busy="true">Loading data objects…</span>
+                  </td>
+                </tr>
+              )}
+              {!dataObjects.isLoading && !dataObjects.isError && (dataObjects.data ?? []).length === 0 && (
                 <tr>
                   <td colSpan={6} className="empty-row">No data objects yet. Name the data categories at risk.</td>
                 </tr>
@@ -7424,7 +7466,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                         {["data", "service", "credential", "privilege", "key", "infrastructure", "third_party"].map(
                           (value) => (
                             <option key={value} value={value}>
-                              {value}
+                              {prettyStatus(value)}
                             </option>
                           ),
                         )}
@@ -7508,7 +7550,7 @@ function AssetsData({ modelId }: { modelId: string }) {
                     </td>
                     <td>
                       <button
-                        className="btn"
+                        className="btn btn-danger"
                         type="button"
                         disabled={removeData.isPending}
                         onClick={() => removeData.mutate(dataId)}
@@ -7683,7 +7725,14 @@ function Libraries({ modelId }: { modelId: string }) {
           </tr>
         </thead>
         <tbody>
-          {(threats.data ?? []).length === 0 && (
+          {threats.isLoading && (
+            <tr>
+              <td colSpan={6} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading threat library…</span>
+              </td>
+            </tr>
+          )}
+          {!threats.isLoading && !threats.isError && (threats.data ?? []).length === 0 && (
             <tr>
               <td colSpan={6} className="empty-row">No threat library items are visible to this project.</td>
             </tr>
@@ -7728,7 +7777,14 @@ function Libraries({ modelId }: { modelId: string }) {
           </tr>
         </thead>
         <tbody>
-          {(controls.data ?? []).length === 0 && (
+          {controls.isLoading && (
+            <tr>
+              <td colSpan={5} className="empty-row">
+                <span className="busy" role="status" aria-busy="true">Loading control catalog…</span>
+              </td>
+            </tr>
+          )}
+          {!controls.isLoading && !controls.isError && (controls.data ?? []).length === 0 && (
             <tr>
               <td colSpan={5} className="empty-row">No catalog controls available.</td>
             </tr>

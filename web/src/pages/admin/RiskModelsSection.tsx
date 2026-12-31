@@ -223,7 +223,7 @@ function RiskModelsPanel() {
                               Rename
                             </button>
                             <button
-                              className="btn"
+                              className="btn btn-danger"
                               type="button"
                               disabled={remove.isPending || m.is_default === true}
                               title={
