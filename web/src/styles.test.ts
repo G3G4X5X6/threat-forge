@@ -456,3 +456,52 @@ describe("ATT&CK fit and requirements actions (2.0.49)", () => {
     expect(css).toMatch(/\.requirements-page td\.table-actions \{\s*flex-wrap:\s*nowrap/);
   });
 });
+
+describe("control size and alignment (2.0.50)", () => {
+  it("keeps the workspace tool strip on its own row under the tabs", () => {
+    expect(css).toMatch(
+      /\.workspace-chrome \.toolstrip \{\s*flex: 1 1 100%;\s*width: 100%;\s*border-left: 0;\s*border-top: 1px solid var\(--rule\)/,
+    );
+  });
+
+  it("aligns the Integrations labelled rows with the bottom of the control", () => {
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pages/admin/IntegrationsSection.tsx"), "utf8");
+    expect(src.match(/className="row toolbar toolbar-end"/g) ?? []).toHaveLength(3);
+  });
+
+  it("declares the compact table button height once", () => {
+    const rules = css.match(/^\.table \.btn \{[^}]*\}/gm) ?? [];
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toContain("height: var(--control-height-sm)");
+  });
+
+  it("gives canvas palette kit buttons the height of the other palette buttons", () => {
+    expect(css).toMatch(/\.canvas-desk \.palette-kits \.btn \{[^}]*min-height: 34px;/);
+  });
+
+  it("keeps inline requirement link buttons as text links", () => {
+    expect(css).toMatch(/\.btn\.btn-link \{[^}]*display: inline;/);
+    expect(css).not.toMatch(/\.table \.btn\.btn-link \{/);
+  });
+});
+
+describe("review fixes for control size and alignment (2.0.50)", () => {
+  it("gives the remediation Finding and Title fields a wider shared size", () => {
+    expect(css).toMatch(/\.field-tight\.field-uniform\[data-width="xl"\] \{\s*width: 400px;/);
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "pages/WorkspacePage.tsx"), "utf8");
+    expect(src).toMatch(/data-width="xl">\s*<span className="kicker">Finding<\/span>/);
+    expect(src).toMatch(/data-width="xl">\s*<span className="kicker">Title<\/span>\s*<input\s*aria-label="New remediation title"/);
+  });
+
+  it("matches the control notes width to the selects beside it", () => {
+    expect(css).toMatch(/\.search\.control-notes \{\s*width: 320px;/);
+  });
+
+  it("makes stacked requirement fields and project actions fit a phone width", () => {
+    const block = css.slice(css.indexOf("2.0.50 review"));
+    expect(block).toMatch(/@media \(max-width: 620px\) \{[\s\S]*\.requirements-page form\.toolbar > \.field-uniform \{\s*width: 100%;/);
+    expect(block).toMatch(/\.projects-page \.project-section-actions \{[^}]*max-width: 100%;/);
+    expect(block).toMatch(/\.projects-page \.project-section > \.table-wrap > \.table tbody tr,\s*\.projects-page \.project-members > \.table-wrap > \.table tbody tr \{\s*display: flex;\s*flex-wrap: wrap;/);
+    expect(block).toMatch(/content: attr\(data-label\);/);
+  });
+});

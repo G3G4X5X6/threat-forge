@@ -212,18 +212,18 @@ p.kicker, .kicker > p { margin: 0; }
   min-width: 0;
 }
 .field > span { color: var(--mute); font-size: var(--text-md); }
-.field input, .field textarea, .field select, .field-uniform > input, .field-uniform > select, .search, select {
+.field input, .field textarea, .field select, .field-tight > input, .field-tight > textarea, .field-uniform > input, .field-uniform > select, .search, select {
   border: 1px solid var(--rule-strong);
   background-color: var(--sheet);
   padding: 0 var(--control-pad-x);
   border-radius: 0;
   line-height: var(--leading-snug);
 }
-.field input, .field select, .field-uniform > input, .field-uniform > select, .search, select {
+.field input, .field select, .field-tight > input, .field-uniform > input, .field-uniform > select, .search, select {
   height: var(--control-height);
   min-height: var(--control-height);
 }
-.field input, .field select, .field-uniform > input, .field-uniform > select, .search {
+.field input, .field select, .field-tight > input, .field-uniform > input, .field-uniform > select, .search {
   width: 100%;
 }
 .field textarea {
@@ -1829,11 +1829,19 @@ select:disabled {
   gap: 8px;
 }
 .table .btn {
-  height: auto;
+  height: var(--control-height-sm);
   min-height: 0;
   padding: var(--space-1) var(--space-4);
   font-size: var(--text-sm);
   white-space: nowrap;
+}
+/* Selects and inputs edited inside a table row share the compact height of
+   the row's action buttons, so a row of controls reads as one size. */
+.table select,
+.table input:not([type="checkbox"]):not([type="radio"]):not([type="file"]) {
+  height: var(--control-height-sm);
+  min-height: var(--control-height-sm);
+  font-size: var(--text-sm);
 }
 .stride-board {
   display: grid;
@@ -2417,5 +2425,116 @@ select:disabled {
   }
   .requirements-page td {
     overflow-wrap: break-word;
+  }
+}
+
+/* --- 2.0.50 control size and alignment ---------------------------------- */
+/* The architecture-element picker of the manual threat form sits under the
+   field row, so Record threat stays on the same line as the fields. */
+.element-picker-row {
+  margin-top: calc(-1 * var(--space-3));
+}
+/* Status and readiness chips in the workspace tool strip share the height of
+   the buttons beside them. */
+.toolstrip > .chip,
+.toolstrip .chip-button {
+  height: var(--control-height);
+}
+
+/* Buttons in an inspector row (Remove / Show on canvas, Add next to a
+   taxonomy select, threat shortcuts) fill the inspector width like the
+   stacked action buttons above them; chips keep their own size. */
+.inspector .row > .btn:not(.chip):not(.chip-button),
+.inspector .row-sm > .btn:not(.chip):not(.chip-button) {
+  flex: 1 1 auto;
+}
+
+/* The workspace tool strip sits under the tabs at every width. Before the
+   release-readiness badges load it was short enough to fit beside the tabs,
+   so the strip jumped between the tab row and its own row. */
+.workspace-chrome .toolstrip {
+  flex: 1 1 100%;
+  width: 100%;
+  border-left: 0;
+  border-top: 1px solid var(--rule);
+}
+
+/* Kit buttons in the canvas palette match the height of the other palette
+   buttons, including when the palette lies in a horizontal row. */
+.canvas-desk .palette-kits .btn {
+  min-height: 34px;
+}
+
+/* --- 2.0.50 review: readable values and narrow-screen fit --------------- */
+/* Finding and Title in the Add remediation task form hold long record
+   titles; 220px clipped them, so they get a wider shared size. */
+.field-tight.field-uniform[data-width="xl"] { width: 400px; max-width: 100%; }
+/* The notes box matches the 320px selects beside it on the Add control row. */
+.search.control-notes { width: 320px; max-width: 100%; }
+
+@media (max-width: 620px) {
+  /* Stacked fields of the Add requirement form share one width on a phone. */
+  .requirements-page form.toolbar > .field-uniform {
+    width: 100%;
+  }
+  /* Project actions stay inside the phone width instead of widening the
+     page: the header actions wrap, and each model row lays its cells out as
+     a wrapping row so Rename / Model access / Delete are visible without
+     scrolling sideways. */
+  .projects-page .project-section-actions {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .projects-page .project-section > .table-wrap,
+  .projects-page .project-members > .table-wrap {
+    overflow-x: visible;
+  }
+  .projects-page .project-section > .table-wrap > .table,
+  .projects-page .project-members > .table-wrap > .table,
+  .projects-page .project-section > .table-wrap > .table tbody,
+  .projects-page .project-members > .table-wrap > .table tbody {
+    display: block;
+  }
+  /* Keep the column headers available to assistive tech, and show the same
+     labels on each stacked value so Kit, Environment and Architecture stay named. */
+  .projects-page .project-section > .table-wrap > .table thead,
+  .projects-page .project-members > .table-wrap > .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+  .projects-page .project-section > .table-wrap > .table tbody tr,
+  .projects-page .project-members > .table-wrap > .table tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--space-2) var(--space-4);
+    padding: var(--space-3) 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .projects-page .project-section > .table-wrap > .table tbody td,
+  .projects-page .project-members > .table-wrap > .table tbody td {
+    display: block;
+    border-bottom: 0;
+    padding: 0;
+  }
+  .projects-page .project-section > .table-wrap > .table tbody td[data-label]::before,
+  .projects-page .project-members > .table-wrap > .table tbody td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-weight: 600;
+    color: var(--mute);
+  }
+  .projects-page .project-section > .table-wrap > .table tbody td .table-actions,
+  .projects-page .project-members > .table-wrap > .table tbody td .table-actions {
+    justify-content: flex-start;
   }
 }

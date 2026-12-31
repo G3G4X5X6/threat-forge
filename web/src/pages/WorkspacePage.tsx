@@ -2178,6 +2178,13 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
                 placeholder="optional"
               />
             </label>
+            <button className="btn" type="submit" disabled={addManualThreat.isPending}>
+              Record threat
+            </button>
+          </form>
+        ) : null}
+        {kind === "threat" ? (
+          <div className="toolbar element-picker-row">
             <ThreatElementPicker
               label="Architecture elements for the new threat"
               elements={elementOptions}
@@ -2185,10 +2192,7 @@ function DomainWork({ modelId, kind, empty }: { modelId: string; kind: "threat" 
               onChange={setNewThreatElements}
               hint="Starts from the elements selected on the canvas."
             />
-            <button className="btn" type="submit" disabled={addManualThreat.isPending}>
-              Record threat
-            </button>
-          </form>
+          </div>
         ) : null}
         {kind === "scenario" ? (
           <form
@@ -3324,7 +3328,7 @@ function Risks({ modelId }: { modelId: string }) {
             create.mutate();
           }}
         >
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="lg">
             <span className="kicker">Title</span>
             <input
               aria-label="Risk title"
@@ -3333,7 +3337,7 @@ function Risks({ modelId }: { modelId: string }) {
               placeholder="Residual risk"
             />
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="lg">
             <span className="kicker">Threat</span>
             <select
               aria-label="Risk threat"
@@ -3354,7 +3358,7 @@ function Risks({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="lg">
             <span className="kicker">Scenario</span>
             <select
               aria-label="Risk scenario"
@@ -3383,7 +3387,7 @@ function Risks({ modelId }: { modelId: string }) {
             Record risk
           </button>
         </form>
-        <div className="row row-wrap toolbar">
+        <div className="row row-wrap toolbar toolbar-end">
           <label className="check">
             <input
               type="checkbox"
@@ -3975,13 +3979,12 @@ function Controls({ modelId }: { modelId: string }) {
     <div className="workspace-body">
       <div className="page">
         <div className="row toolbar toolbar-end">
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="lg">
             <span className="kicker">Catalog control</span>
             <select
               aria-label="Catalog control"
               value={newControlId}
               onChange={(e) => setNewControlId(e.target.value)}
-              className="field-md"
             >
               {(catalogList.data ?? []).map((c) => (
                 <option key={String(c.control_id)} value={String(c.control_id)}>
@@ -3990,13 +3993,12 @@ function Controls({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="lg">
             <span className="kicker">Link threat (optional)</span>
             <select
               aria-label="Link threat"
               value={linkThreatId}
               onChange={(e) => setLinkThreatId(e.target.value)}
-              className="field-md"
             >
               <option value="">None</option>
               {(threats.data ?? []).map((t) => (
@@ -4006,7 +4008,7 @@ function Controls({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <input className="search filter-input"
+          <input className="search filter-input control-notes"
             aria-label="Control notes"
             value={createNotes}
             onChange={(e) => setCreateNotes(e.target.value)}
@@ -5290,11 +5292,10 @@ function Remediation({ modelId }: { modelId: string }) {
             if (canCreate) create.mutate();
           }}
         >
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="xl">
             <span className="kicker">Finding</span>
             <select
               aria-label="Remediation finding"
-              className="field-md"
               value={newFindingId}
               disabled={findingRows.length === 0}
               onChange={(e) => chooseFinding(e.target.value)}
@@ -5308,10 +5309,9 @@ function Remediation({ modelId }: { modelId: string }) {
               ))}
             </select>
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="xl">
             <span className="kicker">Title</span>
             <input
-              className="search filter-input"
               aria-label="New remediation title"
               value={newTitle}
               disabled={noFindings}
@@ -5319,10 +5319,9 @@ function Remediation({ modelId }: { modelId: string }) {
               placeholder="Task title"
             />
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="md">
             <span className="kicker">Assignee</span>
             <input
-              className="search filter-input"
               aria-label="New remediation assignee"
               value={newAssignee}
               disabled={noFindings}
@@ -5330,7 +5329,7 @@ function Remediation({ modelId }: { modelId: string }) {
               placeholder="Optional owner or team"
             />
           </label>
-          <label className="field-tight">
+          <label className="field-tight field-uniform" data-width="md">
             <span className="kicker">Due date</span>
             <input
               type="date"
@@ -6524,7 +6523,7 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
         />
       )}
       <form
-        className="row toolbar"
+        className="row toolbar toolbar-end"
         onSubmit={(event) => {
           event.preventDefault();
           if (!title.trim() || !statement.trim()) {
@@ -6534,11 +6533,11 @@ function SecurityRequirements({ modelId }: { modelId: string }) {
           create.mutate();
         }}
       >
-        <label className="field field-tight">
+        <label className="field field-tight field-uniform" data-width="md">
           <span>Title</span>
           <input value={title} onChange={(e) => setTitle(e.target.value)} />
         </label>
-        <label className="field field-tight">
+        <label className="field field-tight field-uniform" data-width="md">
           <span>Statement</span>
           <input value={statement} onChange={(e) => setStatement(e.target.value)} />
         </label>
