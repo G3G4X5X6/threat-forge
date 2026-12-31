@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="720" height="420" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 420" role="img" aria-labelledby="title desc">
+  <title id="title">Threat Forge system architecture</title>
+  <desc id="desc">React UI talks to a Rust Axum server that hosts domain engines over SQLite or PostgreSQL.</desc>
+  <defs>
+    <style>
+      .panel { fill:#f8fafc; stroke:#64748b; stroke-width:1.4; rx:10; }
+      .panel-ui { fill:#ecfeff; stroke:#0891b2; }
+      .panel-api { fill:#f0fdfa; stroke:#0d9488; }
+      .panel-eng { fill:#fefce8; stroke:#ca8a04; }
+      .panel-store { fill:#f5f3ff; stroke:#7c3aed; }
+      .title { font-family: ui-sans-serif, system-ui, sans-serif; font-size:14px; font-weight:700; fill:#0f172a; }
+      .item { font-family: ui-sans-serif, system-ui, sans-serif; font-size:12px; fill:#334155; }
+      .arrow { stroke:#64748b; stroke-width:2; fill:none; marker-end:url(#a); }
+    </style>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0 L10 5 L0 10 z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect class="panel panel-ui" x="200" y="16" width="320" height="70"/>
+  <text class="title" x="220" y="42">Presentation</text>
+  <text class="item" x="220" y="64">React / Vite / XYFlow canvas · SSE presence</text>
+  <path class="arrow" d="M360 86 V110"/>
+  <rect class="panel panel-api" x="160" y="110" width="400" height="78"/>
+  <text class="title" x="180" y="136">Application · Rust Axum</text>
+  <text class="item" x="180" y="158">REST /api/v1 · Auth / RBAC · Jobs · OpenAPI · utoipa</text>
+  <text class="item" x="180" y="176">Single binary embeds the frontend assets</text>
+  <path class="arrow" d="M360 188 V212"/>
+  <rect class="panel panel-eng" x="40" y="212" width="640" height="120"/>
+  <text class="title" x="60" y="238">Domain engines</text>
+  <text class="item" x="60" y="262">Threat · Rule · Risk · Validation · Report · Import/Export</text>
+  <text class="item" x="60" y="282">Attack-path reasoning · Threat Dragon / SBOM parsers · Plugin runtime</text>
+  <text class="item" x="60" y="302">Integrations (Jira / GitLab dry-run or live create) · Advisory AI Agent tools</text>
+  <path class="arrow" d="M360 332 V356"/>
+  <rect class="panel panel-store" x="80" y="356" width="260" height="50"/>
+  <text class="title" x="100" y="378">SQLite (default) / PostgreSQL</text>
+  <text class="item" x="100" y="396">WAL · FTS5 · JSON · jobs</text>
+  <rect class="panel panel-store" x="380" y="356" width="260" height="50"/>
+  <text class="title" x="400" y="378">Local filesystem storage</text>
+  <text class="item" x="400" y="396">attachments · evidence bytes</text>
+</svg>

@@ -6,7 +6,7 @@
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width,initial-scale=1">
       
-        <meta name="description" content="Documentation for Threat Forge, a security-engineer-first threat modeling IDE.">
+        <meta name="description" content="Security-engineer-first threat modeling IDE — documentation">
       
       
       
@@ -71,7 +71,7 @@
     
     
     
-    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal">
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="teal">
   
     
     <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
@@ -138,7 +138,7 @@
     
     
     
-    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="teal" data-md-color-accent="teal"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
     
       <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
@@ -148,7 +148,7 @@
     
     
     
-    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="blue-grey" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="teal" data-md-color-accent="teal"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
     
       <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
@@ -581,6 +581,17 @@
       Table of contents
     </label>
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#two-ways-to-say-the-same-loop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Two ways to say the same loop
+      
+    </span>
+  </a>
+  
+</li>
       
         <li class="md-nav__item">
   <a href="#1-model-the-architecture" class="md-nav__link">
@@ -1483,6 +1494,17 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
+  <a href="#two-ways-to-say-the-same-loop" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Two ways to say the same loop
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#1-model-the-architecture" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1612,33 +1634,81 @@
                   
 
 
-  
-  
-
 
 <h1 id="core-workflow">Core workflow<a class="headerlink" href="#core-workflow" title="Permanent link">&para;</a></h1>
-<p>The product flow is:</p>
+<p>Threat Forge moves a model from a drawn architecture to a publish decision. At every analytical step, the product produces <strong>candidates or suggestions</strong>. A person decides what becomes a formal threat.</p>
+<figure class="tf-figure">
+  <img alt="Core product flow" src="../../assets/diagrams/core-flow.svg" style="width:100%;height:auto;" width="100%" />
+<br />
+<figcaption>From architecture through human review to report and release gate.</figcaption>
+</figure>
+<h2 id="two-ways-to-say-the-same-loop">Two ways to say the same loop<a class="headerlink" href="#two-ways-to-say-the-same-loop" title="Permanent link">&para;</a></h2>
+<p><strong>Engine path</strong></p>
 <p>Threat Model → Architecture → Analysis Run → Rule Engine → Threat Candidate → Human Review → Threat → Threat Scenario → Risk → Treatment → Control → Verification.</p>
-<p>The lifecycle in the product overview is:</p>
+<p><strong>Product lifecycle</strong></p>
 <p>Organization → Project → Threat Model → Architecture → Validate → Analyze → Review Candidates → Threat Scenarios → Risk → Treatment → Controls → Verification → Report.</p>
+<pre class="mermaid"><code>flowchart TD
+  M[Threat model] --&gt; Arch[Architecture canvas]
+  Arch --&gt; V[Validate]
+  V --&gt;|errors block publish| Arch
+  V --&gt; An[Analyze · YAML packs]
+  An --&gt; Cand[Threat candidates]
+  Cand --&gt; Rev{Review}
+  Rev --&gt;|Accept| Th[Threat]
+  Rev --&gt;|Reject / Suppress| Dec[Decision + reason]
+  Th --&gt; Sc[Scenarios]
+  Sc --&gt; R[Risks]
+  R --&gt; T[Treatment]
+  T --&gt; C[Controls · verification]
+  C --&gt; Rep[Reports]
+  Rep --&gt; Gate[Release gate]</code></pre>
 <h2 id="1-model-the-architecture">1. Model the architecture<a class="headerlink" href="#1-model-the-architecture" title="Permanent link">&para;</a></h2>
 <p>Create a project and a threat model. Draw components, directed data flows, assets, data, and trust boundaries. The canonical model is the source of truth. The canvas is a view of that model.</p>
 <p>A threat model can use a modeling profile: <code>sdl</code>, <code>web-api</code>, <code>cloud</code>, or <code>microservice</code>. The profile selects which built-in rule packs Analyze loads.</p>
+<p>See <a href="../../guides/architecture-modeling/">Architecture modeling</a>.</p>
 <h2 id="2-validate">2. Validate<a class="headerlink" href="#2-validate" title="Permanent link">&para;</a></h2>
-<p>Validation is separate from threat rules. Errors mean the model cannot safely be analyzed or published. Warnings describe suspicious or incomplete modeling. Info is an improvement suggestion.</p>
-<p>Publishing is refused while any validation error remains. Warnings do not block publish.</p>
+<p>Validation is separate from threat rules.</p>
+<table>
+<thead>
+<tr>
+<th>Level</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Error</td>
+<td>The model cannot safely be analyzed or published.</td>
+</tr>
+<tr>
+<td>Warning</td>
+<td>Suspicious or incomplete modeling. Does not block publish.</td>
+</tr>
+<tr>
+<td>Info</td>
+<td>Improvement suggestion.</td>
+</tr>
+</tbody>
+</table>
+<p>Publishing is refused while any validation error remains.</p>
 <h2 id="3-analyze">3. Analyze<a class="headerlink" href="#3-analyze" title="Permanent link">&para;</a></h2>
-<p>Analyze evaluates the selected rule packs against the model. A rule hit becomes a threat candidate. It does not become a threat by itself.</p>
+<p>Analyze evaluates the selected rule packs against the model. A rule hit becomes a <strong>threat candidate</strong>. It does not become a threat by itself.</p>
 <p>Candidates keep the rule id, rule version, confidence, evidence, and affected elements, plus an explanation of the conditions that matched.</p>
+<p>Attack-path reasoning may also suggest entry-to-asset paths with ATT&amp;CK techniques. Paths are suggestions for review. No path creates a threat without human acceptance.</p>
+<p>See <a href="../../guides/rules-and-analysis/">Rules and analysis</a> and <a href="../../guides/attack-paths/">Attack paths</a>.</p>
 <h2 id="4-review-candidates">4. Review candidates<a class="headerlink" href="#4-review-candidates" title="Permanent link">&para;</a></h2>
 <p>A reviewer accepts, rejects, or suppresses a candidate. Rejection and suppression require a reason. Accepting a candidate creates a formal threat.</p>
 <p>A suppression can carry an expiry set on the Review tab. Once it passes, the candidate is pending review again in the Review tab, the Candidates queue, and reports. When a candidate whose suppression has expired is accepted or rejected, the earlier suppression expiry is cleared.</p>
+<p>See <a href="../../guides/review/">Reviewing candidates</a>.</p>
 <h2 id="5-risks-treatments-and-controls">5. Risks, treatments, and controls<a class="headerlink" href="#5-risks-treatments-and-controls" title="Permanent link">&para;</a></h2>
 <p>A threat can have scenarios, and scenarios can have risks. A risk is scored with DREAD, CVSS v3.1, or Likelihood × Impact. Treatment is mitigate, accept, avoid, transfer, or reject.</p>
-<p>A mitigate risk closes once every linked control is settled: verified or not applicable. Controls are verified with a recorded result. A pass is rejected when the catalog requires evidence and no evidence is linked.</p>
+<p>A mitigate risk closes once every linked control is settled: verified or not applicable. The product re-checks after a control is marked not applicable, deleted, or linked. Controls are verified with a recorded result. A pass is rejected when the catalog requires evidence and no evidence is linked.</p>
+<p>Accepting a risk can record an optional review date. An expired acceptance blocks release when the model policy says so, returns to the Findings Center Risks queue, and counts in organization work hints.</p>
+<p>See <a href="../../guides/risks-and-controls/">Risks and controls</a>.</p>
 <h2 id="6-report-and-decide-on-release">6. Report and decide on release<a class="headerlink" href="#6-report-and-decide-on-release" title="Permanent link">&para;</a></h2>
-<p>Technical and executive reports are generated from the model. The release gate answers whether the model may be published, using the policy stored on the model.</p>
-<p>See <a href="../../guides/review/">Reviewing candidates</a>, <a href="../../guides/risks-and-controls/">Risks and controls</a>, and <a href="../../guides/findings-and-release-gate/">Findings and release gate</a>.</p>
+<p>Technical and executive reports are generated from the model. Technical reports include reasoned attack paths. The release gate answers whether the model may be published, using the policy stored on the model.</p>
+<p>Findings and remediation marked <code>in_progress</code> stay in the Findings Center queues and org work counts, matching the release gate.</p>
+<p>See <a href="../../guides/reports/">Reports</a> and <a href="../../guides/findings-and-release-gate/">Findings and release gate</a>.</p>
 
 
 

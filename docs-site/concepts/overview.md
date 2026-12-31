@@ -4,6 +4,11 @@ Threat Forge is a professional Security Engineering IDE focused on SDL, Web/API,
 
 The primary user is a security engineer. Secondary users are developers, architects, and red teams.
 
+<figure class="tf-figure" markdown="span">
+  ![Core flow](../assets/diagrams/core-flow.svg){ width="100%" style="width:100%;height:auto;" }
+  <figcaption>Structured model first: analyze produces candidates; humans create threats.</figcaption>
+</figure>
+
 ## Principles
 
 1. Structured model first.
@@ -19,11 +24,32 @@ The primary user is a security engineer. Secondary users are developers, archite
 
 Organization → Project → Threat Model → Architecture → Validate → Analyze → Review Candidates → Threat Scenarios → Risk → Treatment → Controls → Verification → Report.
 
+```mermaid
+stateDiagram-v2
+  [*] --> Draft
+  Draft --> InReview: submit
+  InReview --> Approved: approve
+  Approved --> Published: publish
+  Published --> Archived: archive
+  InReview --> Draft: return
+  Approved --> InReview: reopen
+```
+
 ## Lifecycle states
 
 - Threat model: Draft → In Review → Approved → Published → Archived.
 - Threat candidate: Candidate → Accepted, Rejected, or Suppressed.
 - Risk: Open → In Review → Treatment Planned → Mitigated → Verified, plus Accepted, False Positive, Rejected, and Deferred.
 - Control implementation: Not Implemented → Partially Implemented → Implemented → Verified or Not Applicable.
+
+## What stays reviewable
+
+| Source | Product behavior |
+| --- | --- |
+| YAML rules | Produce candidates only |
+| Attack paths | Suggestions for review |
+| Threat Dragon import | Threats become candidates only |
+| Local AI Agent | Advisory; cites engines; does not accept |
+| Presence | Who is viewing/editing — not CRDT co-editing |
 
 Current version: **{{ current_version }}**.
