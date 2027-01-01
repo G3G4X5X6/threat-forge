@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use utoipa::ToSchema;
 
 use crate::db::DbPool;
-use crate::domain::{Finding, Permission, RemediationTask, TenantCtx};
+use crate::domain::{Finding, ModelReference, Permission, RemediationTask, TenantCtx};
 use crate::engines::{agent as agent_engine, attack_path};
 use crate::error::{AppError, AppResult};
 use crate::ids::{new_id, now};
@@ -98,6 +98,12 @@ pub struct IntegrationIssueResult {
     pub issue_url: String,
     pub reference_id: String,
     pub note: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema, Default)]
+pub struct IntegrationIssueUpdate {
+    /// When several linked issues exist for this connector, pick one reference id.
+    pub reference_id: Option<String>,
 }
 
 pub async fn attack_paths(
@@ -731,6 +737,260 @@ Finding: {}",
         issue_url: created.url,
         reference_id: reference.id,
         note: "Issue created remotely; link stored as a model reference on the remediation.".into(),
+    })
+}
+
+fn linked_issue_references(
+    refs: &[ModelReference],
+    related_type: &str,
+    related_id: &str,
+    kind: &str,
+    base_url: &str,
+) -> Vec<ModelReference> {
+    refs.iter()
+        .filter(|r| {
+            r.related_type == related_type
+                && r.related_id == related_id
+                && crate::integrations::is_connector_issue_reference(
+                    r.title.as_deref(),
+                    r.url.as_deref(),
+                    kind,
+                    base_url,
+                )
+        })
+        .cloned()
+        .collect()
+}
+
+fn select_linked_reference(
+    refs: Vec<ModelReference>,
+    reference_id: Option<&str>,
+) -> AppResult<ModelReference> {
+    if refs.is_empty() {
+        return Err(AppError::Validation(
+            "no linked issue for this finding or remediation on the selected connector; create an issue first"
+                .into(),
+        ));
+    }
+    if let Some(id) = reference_id.map(str::trim).filter(|s| !s.is_empty()) {
+        return refs.into_iter().find(|r| r.id == id).ok_or_else(|| {
+            AppError::Validation(
+                "reference_id is not a linked issue for this connector on the selected record"
+                    .into(),
+            )
+        });
+    }
+    if refs.len() == 1 {
+        return Ok(refs.into_iter().next().expect("len checked"));
+    }
+    let choices: Vec<String> = refs
+        .iter()
+        .map(|r| {
+            format!(
+                "{} ({})",
+                r.id,
+                r.title.clone().unwrap_or_else(|| "untitled".into())
+            )
+        })
+        .collect();
+    Err(AppError::Validation(format!(
+        "several linked issues exist; pass reference_id to choose one: {}",
+        choices.join(", ")
+    )))
+}
+
+fn resolve_issue_id_for_connector(kind: &str, reference: &ModelReference) -> AppResult<String> {
+    match kind {
+        "jira" => crate::integrations::resolve_jira_issue_id(
+            reference.url.as_deref(),
+            reference.title.as_deref(),
+        )
+        .map_err(map_issue_err),
+        "gitlab" => crate::integrations::resolve_gitlab_issue_iid(
+            reference.url.as_deref(),
+            reference.title.as_deref(),
+        )
+        .map_err(map_issue_err),
+        other => Err(AppError::Validation(format!("unsupported kind: {other}"))),
+    }
+}
+
+pub async fn update_finding_issue(
+    state: &AppState,
+    ctx: &TenantCtx,
+    connector_id: &str,
+    finding_id: &str,
+    body: IntegrationIssueUpdate,
+) -> AppResult<IntegrationIssueResult> {
+    let connector = get_connector(&state.pool, ctx, connector_id).await?;
+    if connector.enabled == 0 {
+        return Err(AppError::Validation("connector is disabled".into()));
+    }
+    let finding: Finding = crate::sql_as!(
+        Finding,
+        "SELECT * FROM findings WHERE id=? AND organization_id=?",
+    )
+    .bind(finding_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    // Authorize the model write before any remote call.
+    let _ =
+        super::get_model_for(&state.pool, ctx, &finding.model_id, Permission::ModelWrite).await?;
+
+    let refs = super::list_references(&state.pool, ctx, &finding.model_id).await?;
+    let linked = linked_issue_references(
+        &refs,
+        "finding",
+        &finding.id,
+        &connector.kind,
+        &connector.base_url,
+    );
+    let reference = select_linked_reference(linked, body.reference_id.as_deref())?;
+    let issue_id = resolve_issue_id_for_connector(&connector.kind, &reference)?;
+
+    let description = format!(
+        "Threat Forge finding {}\nSeverity: {}\nStatus: {}\n\n{}",
+        finding.id, finding.severity, finding.status, finding.source
+    );
+    let updated = state
+        .issue_client
+        .update_issue(
+            connector.secret_ref.as_deref(),
+            crate::integrations::IssueUpdateRequest {
+                kind: connector.kind.clone(),
+                base_url: connector.base_url.clone(),
+                project_key: connector.project_key.clone(),
+                secret: String::new(),
+                summary: finding.title.clone(),
+                description,
+                issue_id,
+            },
+        )
+        .await
+        .map_err(map_issue_err)?;
+
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "finding",
+        Some(&finding.id),
+        "integration_issue_update",
+        None,
+        json!({
+            "connector_id": connector.id,
+            "kind": connector.kind,
+            "issue_key": updated.key,
+            "secret_ref": connector.secret_ref,
+            "reference_id": reference.id,
+        }),
+    )
+    .await?;
+
+    Ok(IntegrationIssueResult {
+        connector_id: connector.id,
+        kind: connector.kind,
+        action: "update_issue".into(),
+        issue_key: updated.key,
+        issue_url: reference.url.clone().unwrap_or(updated.url),
+        reference_id: reference.id,
+        note: "Issue updated remotely; existing model reference reused.".into(),
+    })
+}
+
+pub async fn update_remediation_issue(
+    state: &AppState,
+    ctx: &TenantCtx,
+    connector_id: &str,
+    remediation_id: &str,
+    body: IntegrationIssueUpdate,
+) -> AppResult<IntegrationIssueResult> {
+    let connector = get_connector(&state.pool, ctx, connector_id).await?;
+    if connector.enabled == 0 {
+        return Err(AppError::Validation("connector is disabled".into()));
+    }
+    let task: RemediationTask = crate::sql_as!(
+        RemediationTask,
+        "SELECT * FROM remediation_tasks WHERE id=? AND organization_id=?",
+    )
+    .bind(remediation_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("remediation task".into()))?;
+
+    let finding: Finding = crate::sql_as!(
+        Finding,
+        "SELECT * FROM findings WHERE id=? AND organization_id=?",
+    )
+    .bind(&task.finding_id)
+    .bind(&ctx.organization_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("finding".into()))?;
+    let _ =
+        super::get_model_for(&state.pool, ctx, &finding.model_id, Permission::ModelWrite).await?;
+
+    let refs = super::list_references(&state.pool, ctx, &finding.model_id).await?;
+    let linked = linked_issue_references(
+        &refs,
+        "remediation",
+        &task.id,
+        &connector.kind,
+        &connector.base_url,
+    );
+    let reference = select_linked_reference(linked, body.reference_id.as_deref())?;
+    let issue_id = resolve_issue_id_for_connector(&connector.kind, &reference)?;
+
+    let description = format!(
+        "Threat Forge remediation {}\nStatus: {}\nFinding: {}",
+        task.id, task.status, finding.id
+    );
+    let updated = state
+        .issue_client
+        .update_issue(
+            connector.secret_ref.as_deref(),
+            crate::integrations::IssueUpdateRequest {
+                kind: connector.kind.clone(),
+                base_url: connector.base_url.clone(),
+                project_key: connector.project_key.clone(),
+                secret: String::new(),
+                summary: task.title.clone(),
+                description,
+                issue_id,
+            },
+        )
+        .await
+        .map_err(map_issue_err)?;
+
+    audit(
+        &state.pool,
+        Some(&ctx.organization_id),
+        Some(&ctx.user_id),
+        "remediation",
+        Some(&task.id),
+        "integration_issue_update",
+        None,
+        json!({
+            "connector_id": connector.id,
+            "kind": connector.kind,
+            "issue_key": updated.key,
+            "secret_ref": connector.secret_ref,
+            "reference_id": reference.id,
+        }),
+    )
+    .await?;
+
+    Ok(IntegrationIssueResult {
+        connector_id: connector.id,
+        kind: connector.kind,
+        action: "update_issue".into(),
+        issue_key: updated.key,
+        issue_url: reference.url.clone().unwrap_or(updated.url),
+        reference_id: reference.id,
+        note: "Issue updated remotely; existing model reference reused.".into(),
     })
 }
 

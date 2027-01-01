@@ -1104,6 +1104,24 @@ export const client = {
       `/integrations/connectors/${connectorId}/issues/remediation/${remediationId}`,
       { method: "POST" },
     ),
+  updateFindingIssue: (
+    connectorId: string,
+    findingId: string,
+    body: { reference_id?: string } = {},
+  ) =>
+    api<IntegrationIssueResult>(
+      `/integrations/connectors/${connectorId}/issues/finding/${findingId}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
+  updateRemediationIssue: (
+    connectorId: string,
+    remediationId: string,
+    body: { reference_id?: string } = {},
+  ) =>
+    api<IntegrationIssueResult>(
+      `/integrations/connectors/${connectorId}/issues/remediation/${remediationId}`,
+      { method: "PUT", body: JSON.stringify(body) },
+    ),
   search: (q: string) =>
     api<{ query: string; hits: Array<Record<string, unknown>> }>(
       `/search?q=${encodeURIComponent(q)}`,

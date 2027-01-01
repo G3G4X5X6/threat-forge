@@ -91,6 +91,8 @@ const SESSION_COOKIE: &str = "tf_session";
         dry_run_remediation,
         create_finding_issue,
         create_remediation_issue,
+        update_finding_issue,
+        update_remediation_issue,
         integration_webhook,
         import_sarif_findings,
         export_findings_sarif,
@@ -581,11 +583,11 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/integrations/connectors/{id}/issues/finding/{finding_id}",
-            post(create_finding_issue),
+            post(create_finding_issue).put(update_finding_issue),
         )
         .route(
             "/integrations/connectors/{id}/issues/remediation/{remediation_id}",
-            post(create_remediation_issue),
+            post(create_remediation_issue).put(update_remediation_issue),
         )
         .route("/integrations/webhooks/{kind}", post(integration_webhook))
         .route(
@@ -2847,6 +2849,36 @@ async fn create_remediation_issue(
 ) -> AppResult<Json<serde_json::Value>> {
     Ok(Json(serde_json::to_value(
         application::v2::create_remediation_issue(&state, &ctx, &id, &remediation_id).await?,
+    )?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/integrations/connectors/{id}/issues/finding/{finding_id}"
+)]
+async fn update_finding_issue(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, finding_id)): Path<(String, String)>,
+    Json(body): Json<application::v2::IntegrationIssueUpdate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::update_finding_issue(&state, &ctx, &id, &finding_id, body).await?,
+    )?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/integrations/connectors/{id}/issues/remediation/{remediation_id}"
+)]
+async fn update_remediation_issue(
+    State(state): State<AppState>,
+    Auth(ctx): Auth,
+    Path((id, remediation_id)): Path<(String, String)>,
+    Json(body): Json<application::v2::IntegrationIssueUpdate>,
+) -> AppResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::to_value(
+        application::v2::update_remediation_issue(&state, &ctx, &id, &remediation_id, body).await?,
     )?))
 }
 
