@@ -84,9 +84,9 @@ fn from_threat_dragon(text: &str) -> Result<CanonicalModel, String> {
             .unwrap_or_default();
         for cell in cells {
             let cell_type = cell_type_name(&cell);
-            let data = cell.get("data").cloned().unwrap_or(json!({}));
+            let data = cell_data(&cell);
             let id = cell_id(&cell, di);
-            match cell_type.as_str() {
+            let imported = match cell_type.as_str() {
                 t if is_boundary(t) => {
                     let name = cell_name(&data, &cell, "Trust Boundary");
                     let (pos, size) = geometry(&cell, col);
@@ -99,20 +99,11 @@ fn from_threat_dragon(text: &str) -> Result<CanonicalModel, String> {
                         member_ids: vec![],
                         properties: json!({ "source": "threat_dragon" }),
                     });
+                    true
                 }
                 t if is_flow(t) => {
-                    let source = cell
-                        .pointer("/source/id")
-                        .and_then(Value::as_str)
-                        .or_else(|| data.get("source").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .to_string();
-                    let target = cell
-                        .pointer("/target/id")
-                        .and_then(Value::as_str)
-                        .or_else(|| data.get("target").and_then(Value::as_str))
-                        .unwrap_or("")
-                        .to_string();
+                    let source = flow_endpoint(&cell, &data, "source");
+                    let target = flow_endpoint(&cell, &data, "target");
                     if source.is_empty() || target.is_empty() {
                         continue;
                     }
@@ -153,6 +144,7 @@ fn from_threat_dragon(text: &str) -> Result<CanonicalModel, String> {
                                 .unwrap_or(false),
                         }),
                     });
+                    true
                 }
                 t if is_element(t) => {
                     if !seen_element.insert(id.clone()) {
@@ -211,16 +203,30 @@ fn from_threat_dragon(text: &str) -> Result<CanonicalModel, String> {
                         properties,
                         boundary_ids: vec![],
                     });
-                    // Capture TD threats as reviewable candidates only.
-                    if let Some(threats) = data.get("threats").and_then(Value::as_array) {
-                        for threat in threats {
-                            if let Some(cand) = candidate_from_td(threat, &id) {
-                                candidates.push(cand);
-                            }
-                        }
+                    true
+                }
+                _ => false,
+            };
+            // Threat Dragon v1 stores threats on the cell; v2 stores them in data.
+            // Every imported threat remains a candidate for human review.
+            if imported {
+                let mut cell_threats: Vec<&Value> = Vec::new();
+                let nested = cell.pointer("/data/threats").and_then(Value::as_array);
+                if let Some(threats) = nested {
+                    cell_threats.extend(threats);
+                }
+                if let Some(threats) = cell.get("threats").and_then(Value::as_array) {
+                    cell_threats.extend(
+                        threats
+                            .iter()
+                            .filter(|threat| !nested.is_some_and(|n| n.contains(threat))),
+                    );
+                }
+                for threat in cell_threats {
+                    if let Some(cand) = candidate_from_td(threat, &id) {
+                        candidates.push(cand);
                     }
                 }
-                _ => {}
             }
         }
     }
@@ -280,11 +286,15 @@ fn candidate_from_td(threat: &Value, element_id: &str) -> Option<ExportedCandida
         .map(str::trim)
         .filter(|s| !s.is_empty())?
         .to_string();
-    let id = threat
-        .get("id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let id = ["id", "threatId"]
+        .iter()
+        .find_map(|key| {
+            threat
+                .get(*key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
         .map(str::to_string)
         .unwrap_or_else(|| format!("td-{}", short_hash(&format!("{element_id}:{title}"))));
     let description = threat
@@ -352,10 +362,58 @@ fn candidate_from_td(threat: &Value, element_id: &str) -> Option<ExportedCandida
     })
 }
 
+/// Threat Dragon v1 stores properties directly on each diagram cell.
+fn cell_data(cell: &Value) -> Value {
+    let mut data = cell.get("data").cloned().unwrap_or(json!({}));
+    if cell.get("data").is_none_or(Value::is_null) || data.is_object() {
+        let legacy = [
+            "description",
+            "protocol",
+            "isEncrypted",
+            "encrypted",
+            "isPublicNetwork",
+            "isAuthenticated",
+            "isCrossingTrustBoundary",
+            "outOfScope",
+            "providesAuthentication",
+            "isLogging",
+            "privilegeLevel",
+        ];
+        for key in legacy {
+            if let Some(value) = cell.get(key) {
+                if data.is_null() {
+                    data = json!({});
+                }
+                if let Some(object) = data.as_object_mut() {
+                    object.entry(key).or_insert_with(|| value.clone());
+                }
+            }
+        }
+    }
+    data
+}
+
+fn flow_endpoint(cell: &Value, data: &Value, key: &str) -> String {
+    let endpoint = cell.get(key);
+    let nested = |field: &str| {
+        endpoint
+            .and_then(|value| value.get(field))
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+    };
+    nested("id")
+        .or_else(|| nested("cell"))
+        .or_else(|| endpoint.and_then(Value::as_str).filter(|v| !v.is_empty()))
+        .or_else(|| data.get(key).and_then(Value::as_str))
+        .unwrap_or("")
+        .to_string()
+}
+
 fn cell_type_name(cell: &Value) -> String {
     cell.get("type")
         .and_then(Value::as_str)
         .or_else(|| cell.pointer("/data/type").and_then(Value::as_str))
+        .or_else(|| cell.get("shape").and_then(Value::as_str))
         .unwrap_or("")
         .to_string()
 }
@@ -376,6 +434,10 @@ fn cell_name(data: &Value, cell: &Value, fallback: &str) -> String {
         .and_then(Value::as_str)
         .or_else(|| cell.pointer("/attrs/text/text").and_then(Value::as_str))
         .or_else(|| cell.pointer("/attrs/label/text").and_then(Value::as_str))
+        .or_else(|| {
+            cell.pointer("/labels/0/attrs/text/text")
+                .and_then(Value::as_str)
+        })
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(fallback)
@@ -542,6 +604,123 @@ mod tests {
         // Must not place accepted threats on the draft.
         assert!(model.threats.is_empty());
         assert!(security.threats.is_empty());
+    }
+
+    fn threat_doc(title: &str) -> Value {
+        json!({
+            "title": title, "status": "Mitigated", "severity": "High",
+            "type": "Information disclosure", "description": "Copied from source",
+            "mitigation": "Use encryption"
+        })
+    }
+
+    #[test]
+    fn imports_native_v2_flows_and_threats_on_every_cell_kind() {
+        let doc = json!({
+            "version": "2.0.0",
+            "summary": { "title": "Native v2" },
+            "detail": { "diagrams": [{ "cells": [
+                { "shape": "actor", "id": "a", "data": {
+                    "type": "tm.Actor", "name": "Customer", "threats": [threat_doc("Actor threat")]
+                }},
+                { "shape": "process", "id": "p", "data": { "type": "tm.Process", "name": "API" } },
+                {
+                    "shape": "flow", "id": "f",
+                    "source": { "cell": "a" }, "target": { "cell": "p" },
+                    "data": {
+                        "type": "tm.Flow", "name": "Request", "protocol": "HTTPS",
+                        "isEncrypted": true, "threats": [threat_doc("Flow threat")]
+                    }
+                },
+                {
+                    "shape": "trust-boundary-box", "id": "b",
+                    "data": { "type": "tm.Boundary", "name": "DMZ", "threats": [threat_doc("Boundary threat")] }
+                },
+                {
+                    "shape": "trust-boundary-curve", "id": "curve",
+                    "source": { "x": 10, "y": 10 }, "target": { "x": 20, "y": 20 },
+                    "data": { "type": "tm.Boundary", "name": "Curve" }
+                },
+                {
+                    "shape": "flow", "id": "incomplete",
+                    "source": { "cell": "a" }, "data": { "type": "tm.Flow" }
+                }
+            ]}] }
+        });
+        let (model, _) = try_parse_threat_dragon(&doc.to_string()).unwrap().unwrap();
+        assert_eq!(model.flows.len(), 1);
+        assert_eq!(model.flows[0].source_id, "a");
+        assert_eq!(model.flows[0].target_id, "p");
+        assert_eq!(model.flows[0].encryption, json!({ "enabled": true }));
+        assert_eq!(model.boundaries.len(), 2);
+        let candidates = model
+            .security
+            .as_ref()
+            .unwrap()
+            .candidates
+            .as_ref()
+            .unwrap();
+        let mut actual: Vec<_> = candidates
+            .iter()
+            .map(|c| {
+                assert_eq!(c.status, "candidate");
+                (c.title.as_str(), c.affected_element_ids[0].as_str())
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(
+            actual,
+            vec![
+                ("Actor threat", "a"),
+                ("Boundary threat", "b"),
+                ("Flow threat", "f")
+            ]
+        );
+        assert!(model.threats.is_empty());
+        assert!(!crate::engines::validation::has_errors(
+            &crate::engines::validation::validate_model(&model)
+        ));
+    }
+
+    #[test]
+    fn imports_native_v1_cell_properties_and_avoids_duplicate_threats() {
+        let doc = json!({
+            "summary": { "title": "Native v1" },
+            "detail": { "diagrams": [{ "diagramJson": { "cells": [
+                { "type": "tm.Process", "id": "p", "privilegeLevel": "root",
+                  "outOfScope": true, "threats": [threat_doc("Process threat")],
+                  "attrs": { "text": { "text": "API" } } },
+                { "type": "tm.Store", "id": "s", "isEncrypted": true },
+                {
+                    "type": "tm.Flow", "id": "f",
+                    "source": { "id": "p" }, "target": { "id": "s" },
+                    "protocol": "SQL", "isEncrypted": true, "isPublicNetwork": true,
+                    "labels": [{ "attrs": { "text": { "text": "Query" } } }],
+                    "threats": [threat_doc("Flow threat")],
+                    "data": { "threats": [threat_doc("Flow threat")] }
+                }
+            ] } }] }
+        });
+        let (model, _) = try_parse_threat_dragon(&doc.to_string()).unwrap().unwrap();
+        let process = model.elements.iter().find(|e| e.id == "p").unwrap();
+        assert_eq!(process.properties["outOfScope"], true);
+        assert_eq!(process.properties["privilegeLevel"], "root");
+        let store = model.elements.iter().find(|e| e.id == "s").unwrap();
+        assert_eq!(store.properties["encryption"]["enabled"], true);
+        assert_eq!(model.flows[0].name.as_deref(), Some("Query"));
+        assert_eq!(model.flows[0].protocol.as_deref(), Some("SQL"));
+        assert_eq!(model.flows[0].encryption["enabled"], true);
+        assert_eq!(model.flows[0].properties["isPublicNetwork"], true);
+        let candidates = model
+            .security
+            .as_ref()
+            .unwrap()
+            .candidates
+            .as_ref()
+            .unwrap();
+        assert_eq!(candidates.len(), 2);
+        assert!(candidates.iter().all(|c| c.status == "candidate"));
+        assert!(model.threats.is_empty());
     }
 
     #[test]
