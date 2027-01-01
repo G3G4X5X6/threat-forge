@@ -62,7 +62,7 @@ export const ADMIN_SECTIONS = [
   {
     id: "integrations",
     label: "Integrations",
-    blurb: "Jira and GitLab connectors, with dry-run issue payloads.",
+    blurb: "Jira and GitLab connectors, with dry-run, live create, and update.",
   },
   {
     id: "retention",

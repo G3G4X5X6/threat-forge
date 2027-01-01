@@ -38,11 +38,12 @@ describe("Threat Forge 2.0 workspace surfaces", () => {
     expect(integrations).toContain("dryRunFindingIssue");
     expect(integrations).toContain("createFindingIssue");
     expect(integrations).toContain("Create issue");
+    expect(integrations).toContain("Update issue");
     expect(integrations).toContain("secret reference");
-    expect(integrations).toContain("Create issue");
     expect(integrations).toContain("THREAT_FORGE_SECRET_");
     expect(api).toContain("listConnectors");
     expect(api).toContain("createFindingIssue");
+    expect(api).toContain("updateFindingIssue");
     expect(api).toContain("dryRunRemediationIssue");
   });
 });
