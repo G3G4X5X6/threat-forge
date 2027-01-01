@@ -77,23 +77,54 @@ fn from_cyclonedx(text: &str) -> Result<CanonicalModel, String> {
     let mut assets = Vec::new();
     let mut elements = Vec::new();
     let mut col = 0usize;
+    let mut component_count = components.len();
 
+    // Depth-first preorder keeps each nested component next to its parent assembly.
+    let mut stack: Vec<(&Value, String, Option<&Value>)> = Vec::new();
+    for (i, comp) in components.iter().enumerate().rev() {
+        stack.push((comp, format!("c{i}"), None));
+    }
     // Optional top-level application element from metadata.
     if let Some(meta) = root.pointer("/metadata/component") {
-        let (asset, element) = component_to_records(meta, "meta", col)?;
+        stack.push((meta, "meta".into(), None));
+    }
+
+    while let Some((comp, key, parent)) = stack.pop() {
+        let (mut asset, element) = component_to_records(comp, &key, col)?;
+        if let Some(parent) = parent {
+            asset["properties"]["parent_component_name"] = json!(parent
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim());
+            if let Some(parent_ref) = parent
+                .get("bom-ref")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                asset["properties"]["parent_bom_ref"] = json!(parent_ref);
+            }
+        }
         assets.push(asset);
         if let Some(el) = element {
             elements.push(el);
             col += 1;
         }
-    }
 
-    for (i, comp) in components.iter().enumerate() {
-        let (asset, element) = component_to_records(comp, &format!("c{i}"), col)?;
-        assets.push(asset);
-        if let Some(el) = element {
-            elements.push(el);
-            col += 1;
+        if let Some(children) = comp.get("components") {
+            let children = children
+                .as_array()
+                .ok_or_else(|| "CycloneDX nested components must be an array".to_string())?;
+            component_count += children.len();
+            if component_count > MAX_COMPONENTS {
+                return Err(format!(
+                    "CycloneDX import is limited to {MAX_COMPONENTS} components"
+                ));
+            }
+            for (i, child) in children.iter().enumerate().rev() {
+                stack.push((child, format!("{key}-nested-{i}"), Some(comp)));
+            }
         }
     }
 
@@ -452,6 +483,112 @@ mod tests {
         assert!(model.elements.len() >= 2); // application + container
         assert!(model.security.is_none());
         assert!(model.threats.is_empty());
+    }
+
+    #[test]
+    fn cyclonedx_includes_nested_components() {
+        let doc = json!({
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.6",
+            "metadata": {
+                "component": {
+                    "type": "application", "name": "shop-api", "bom-ref": "app",
+                    "components": [
+                        { "type": "library", "name": "embedded", "bom-ref": "embedded" }
+                    ]
+                }
+            },
+            "components": [
+                {
+                    "type": "container", "name": "runtime", "bom-ref": "runtime",
+                    "components": [
+                        {
+                            "type": "library", "name": "serde", "version": "1.0.0",
+                            "bom-ref": "serde", "purl": "pkg:cargo/serde@1.0.0",
+                            "components": [
+                                { "type": "application", "name": "worker", "bom-ref": "worker" }
+                            ]
+                        }
+                    ]
+                },
+                { "type": "library", "name": "flat", "bom-ref": "flat" }
+            ]
+        });
+        let (model, format) = try_parse_sbom(&doc.to_string()).unwrap().unwrap();
+        assert_eq!(format, "cyclonedx");
+        let ids: Vec<&str> = model
+            .assets
+            .iter()
+            .map(|asset| asset["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            ids,
+            vec!["app", "embedded", "runtime", "serde", "worker", "flat"]
+        );
+        assert_eq!(model.assets[1]["properties"]["parent_bom_ref"], "app");
+        assert_eq!(model.assets[3]["properties"]["parent_bom_ref"], "runtime");
+        assert_eq!(
+            model.assets[3]["properties"]["purl"],
+            "pkg:cargo/serde@1.0.0"
+        );
+        assert_eq!(model.assets[4]["properties"]["parent_bom_ref"], "serde");
+        assert_eq!(
+            model.assets[4]["properties"]["parent_component_name"],
+            "serde"
+        );
+        assert_eq!(model.assets[4]["element_ids"], json!(["el-worker"]));
+        assert!(model.elements.iter().any(|el| el.id == "el-worker"));
+        assert!(model.threats.is_empty());
+        assert!(model.candidates.is_empty());
+        assert!(model.security.is_none());
+    }
+
+    #[test]
+    fn cyclonedx_limits_and_validates_nested_components() {
+        let children: Vec<Value> = (0..MAX_COMPONENTS)
+            .map(|i| json!({ "type": "library", "name": format!("lib-{i}") }))
+            .collect();
+        let doc = json!({
+            "bomFormat": "CycloneDX",
+            "components": [
+                { "type": "application", "name": "parent", "components": children }
+            ]
+        });
+        let err = try_parse_sbom(&doc.to_string()).unwrap_err();
+        assert!(err.contains("limited to 500"), "{err}");
+
+        let malformed = json!({
+            "bomFormat": "CycloneDX",
+            "metadata": {
+                "component": {
+                    "type": "application", "name": "parent", "components": "invalid"
+                }
+            }
+        });
+        let err = try_parse_sbom(&malformed.to_string()).unwrap_err();
+        assert!(err.contains("nested components must be an array"), "{err}");
+
+        let unnamed = json!({
+            "bomFormat": "CycloneDX",
+            "components": [
+                { "type": "application", "name": "parent", "components": [{ "type": "library" }] }
+            ]
+        });
+        let err = try_parse_sbom(&unnamed.to_string()).unwrap_err();
+        assert!(err.contains("component name is required"), "{err}");
+
+        let metadata_only = json!({
+            "bomFormat": "CycloneDX",
+            "metadata": {
+                "component": {
+                    "type": "application", "name": "parent",
+                    "components": [{ "type": "library", "name": "child" }]
+                }
+            }
+        });
+        let (model, _) = try_parse_sbom(&metadata_only.to_string()).unwrap().unwrap();
+        assert_eq!(model.assets.len(), 2);
+        assert_eq!(model.assets[1]["name"], "child");
     }
 
     #[test]
