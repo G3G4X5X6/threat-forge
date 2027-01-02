@@ -1353,6 +1353,10 @@ fn inventory_entry(row: &Value) -> Option<ComparedRecord> {
             ("description".into(), text("description")),
             ("classification".into(), text("classification")),
             ("sensitivity".into(), text("sensitivity")),
+            ("asset_class".into(), text("asset_class")),
+            ("confidentiality".into(), text("confidentiality")),
+            ("integrity".into(), text("integrity")),
+            ("availability".into(), text("availability")),
             ("element_ids".into(), element_ids),
         ],
     })
