@@ -18285,3 +18285,83 @@ async fn sbom_import_into_empty_model_still_applies_full_draft() {
         .await;
     assert!(assets.as_array().unwrap().len() >= 2, "{assets}");
 }
+
+#[tokio::test]
+async fn sbom_reimport_without_bom_ref_does_not_duplicate() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "NoBomRef", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({
+                "name": "Keep name",
+                "environment": "production",
+                "profile": "sdl"
+            })),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let base = format!("/api/v1/threat-models/{model_id}");
+    let (status, _) = app
+        .json(
+            "PUT",
+            &format!("{base}/architecture"),
+            Some(json!({
+                "elements": [{"id": "api", "type": "process", "name": "API"}],
+                "flows": [],
+                "boundaries": []
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let doc = r#"{
+      "bomFormat": "CycloneDX",
+      "specVersion": "1.5",
+      "components": [
+        { "type": "library", "name": "lonely", "version": "9.9.9" }
+      ]
+    }"#;
+    let (status, first) = app.import_and_commit(&token, model_id, doc).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (_, assets1) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    let rows1 = assets1.as_array().unwrap();
+    assert_eq!(rows1.len(), 1, "{assets1}");
+    let props: Value = serde_json::from_str(rows1[0]["properties_json"].as_str().unwrap()).unwrap();
+    assert_eq!(props["bom_ref"], "");
+    assert!(
+        props["component_uid"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with("cdx-"),
+        "{props}"
+    );
+
+    let (status, second) = app.import_and_commit(&token, model_id, doc).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let (_, assets2) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    assert_eq!(
+        assets2.as_array().unwrap().len(),
+        1,
+        "reimport without bom-ref must not duplicate: {assets2}"
+    );
+    let (_, model_after) = app.json("GET", &base, None, Some(&token)).await;
+    assert_eq!(model_after["name"], "Keep name", "{model_after}");
+}

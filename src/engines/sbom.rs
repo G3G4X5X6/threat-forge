@@ -229,6 +229,7 @@ fn from_spdx(text: &str) -> Result<CanonicalModel, String> {
             "properties": {
                 "source": "spdx",
                 "spdx_id": spdx_id,
+                "component_uid": id,
                 "purl": pkg.get("externalRefs")
                     .and_then(Value::as_array)
                     .and_then(|refs| {
@@ -348,6 +349,8 @@ fn component_to_records(
             "bom_ref": bom_ref,
             "component_type": ctype,
             "purl": comp.get("purl").and_then(Value::as_str),
+            // Stable when bom-ref is omitted so reimport can dedupe after id remapping.
+            "component_uid": id,
         }
     });
     if element.is_some() {
@@ -399,11 +402,12 @@ pub fn is_sbom_format(format: &str) -> bool {
     matches!(format, "cyclonedx" | "spdx")
 }
 
-/// Stable component identity for SBOM inventory merge: `source` + bom-ref / SPDXID.
+/// Stable component identity for SBOM inventory merge.
 ///
-/// Matching uses these keys rather than row ids so a remapped id (when another model
-/// already held the same id) still deduplicates on reimport. Records without an SBOM
-/// source key are not treated as SBOM components.
+/// Preference order: non-empty `bom_ref` / `spdx_id`, then `purl`, then `component_uid`
+/// (the parse-time generated id stored even when the SBOM omitted bom-ref/SPDXID). Matching
+/// uses these keys rather than row ids so a remapped database id still deduplicates on
+/// reimport. Records without an SBOM `source` are not treated as SBOM components.
 pub fn sbom_component_key(asset: &Value) -> Option<String> {
     let properties = asset.get("properties").filter(|v| v.is_object())?;
     let source = properties
@@ -411,13 +415,23 @@ pub fn sbom_component_key(asset: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| matches!(*s, "cyclonedx" | "spdx"))?;
-    let component_id = properties
-        .get("bom_ref")
-        .or_else(|| properties.get("spdx_id"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())?;
-    Some(format!("{source}:{component_id}"))
+    let non_empty = |value: Option<&Value>| -> Option<String> {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    if let Some(component_id) =
+        non_empty(properties.get("bom_ref")).or_else(|| non_empty(properties.get("spdx_id")))
+    {
+        return Some(format!("{source}:{component_id}"));
+    }
+    if let Some(purl) = non_empty(properties.get("purl")) {
+        return Some(format!("{source}:purl:{purl}"));
+    }
+    let uid = non_empty(properties.get("component_uid")).or_else(|| non_empty(asset.get("id")))?;
+    Some(format!("{source}:uid:{uid}"))
 }
 
 /// Whether the model already has architecture or inventory that an SBOM commit must keep.
@@ -847,6 +861,121 @@ mod tests {
             merged.assets
         );
         assert!(merged.assets.iter().any(|a| a["id"] == "manual"));
+    }
+
+    #[test]
+    fn sbom_component_key_falls_back_when_bom_ref_empty() {
+        let with_uid = json!({
+            "id": "cdx-abc",
+            "name": "lib@1",
+            "properties": {
+                "source": "cyclonedx",
+                "bom_ref": "",
+                "component_uid": "cdx-abc",
+                "purl": null
+            }
+        });
+        assert_eq!(
+            sbom_component_key(&with_uid).as_deref(),
+            Some("cyclonedx:uid:cdx-abc")
+        );
+        let with_purl = json!({
+            "id": "x",
+            "properties": {
+                "source": "cyclonedx",
+                "bom_ref": "",
+                "purl": "pkg:cargo/foo@1.0.0"
+            }
+        });
+        assert_eq!(
+            sbom_component_key(&with_purl).as_deref(),
+            Some("cyclonedx:purl:pkg:cargo/foo@1.0.0")
+        );
+    }
+
+    #[test]
+    fn reimport_without_bom_ref_does_not_duplicate() {
+        let doc = r#"{
+          "bomFormat": "CycloneDX",
+          "specVersion": "1.5",
+          "components": [
+            { "type": "library", "name": "lonely", "version": "9.9.9" }
+          ]
+        }"#;
+        let (sbom, _) = try_parse_sbom(doc).unwrap().unwrap();
+        assert_eq!(sbom.assets.len(), 1);
+        let props = &sbom.assets[0]["properties"];
+        assert_eq!(props["bom_ref"], "");
+        assert!(props["component_uid"].as_str().unwrap().starts_with("cdx-"));
+        assert!(sbom_component_key(&sbom.assets[0]).is_some());
+
+        let mut current = sbom.clone();
+        current.name = "Existing".into();
+        current.elements = vec![CanonicalElement {
+            id: "keep".into(),
+            type_name: "process".into(),
+            subtype: None,
+            name: "Keep".into(),
+            description: None,
+            position: None,
+            size: None,
+            tags: vec![],
+            properties: json!({}),
+            boundary_ids: vec![],
+        }];
+        // Simulate DB id remapping while preserving component_uid.
+        current.assets[0]["id"] = json!("remapped-row");
+        let once = merge_sbom_draft(&current, &sbom);
+        let twice = merge_sbom_draft(&once, &sbom);
+        assert_eq!(once.assets.len(), 1, "{:?}", once.assets);
+        assert_eq!(twice.assets.len(), 1, "{:?}", twice.assets);
+        assert_eq!(twice.assets[0]["id"], "remapped-row");
+    }
+
+    #[test]
+    fn security_only_model_is_treated_as_populated() {
+        let model = CanonicalModel {
+            schema_version: "1.0".into(),
+            id: "tm".into(),
+            name: "Named".into(),
+            description: None,
+            project_id: None,
+            project_name: None,
+            environment: None,
+            tags: vec![],
+            elements: vec![],
+            flows: vec![],
+            boundaries: vec![],
+            assets: vec![],
+            data: vec![],
+            threats: vec![],
+            risks: vec![],
+            candidates: vec![],
+            controls: vec![],
+            findings: vec![],
+            remediations: vec![],
+            security: Some(Default::default()),
+            analysis_policy: None,
+            profile: None,
+            architecture_locked: None,
+            status: None,
+            gate_policy: None,
+            risk_model: None,
+            risk_model_version: None,
+            analysis: None,
+        };
+        assert!(model_has_existing_structure(&model));
+        let doc = r#"{
+          "bomFormat": "CycloneDX",
+          "specVersion": "1.5",
+          "components": [ { "type": "library", "name": "x", "bom-ref": "x" } ]
+        }"#;
+        let (sbom, _) = try_parse_sbom(doc).unwrap().unwrap();
+        let merged = merge_sbom_draft(&model, &sbom);
+        assert_eq!(merged.name, "Named");
+        assert!(merged.security.is_some());
+        assert!(merged.elements.is_empty());
+        assert_eq!(merged.assets.len(), 1);
     }
 
     #[test]
