@@ -10423,6 +10423,151 @@ async fn apply_imported_inventory(
     Ok(())
 }
 
+/// Merge SBOM draft assets into an existing model without deleting inventory or architecture.
+///
+/// Matching key: properties.source + bom_ref/spdx_id. Matched rows keep classification, CIA,
+/// and element_ids. Unmatched draft components are inserted; id collisions with unrelated
+/// rows mint a fresh id. Components previously imported but absent from this SBOM are kept.
+async fn apply_sbom_inventory_merge(
+    pool: &DbPool,
+    ctx: &TenantCtx,
+    model_id: &str,
+    assets: &[Value],
+) -> AppResult<()> {
+    let existing = crate::sql_as!(
+        Asset,
+        "SELECT * FROM assets WHERE model_id=? AND organization_id=? ORDER BY created_at",
+    )
+    .bind(model_id)
+    .bind(&ctx.organization_id)
+    .fetch_all(pool)
+    .await?;
+
+    let mut by_key: std::collections::HashMap<String, Asset> = std::collections::HashMap::new();
+    for asset in &existing {
+        let props: Value =
+            serde_json::from_str(&asset.properties_json).unwrap_or_else(|_| json!({}));
+        let probe = json!({ "properties": props });
+        if let Some(key) = engines::sbom::sbom_component_key(&probe) {
+            by_key.insert(key, asset.clone());
+        }
+    }
+
+    let ts = now();
+    for value in assets {
+        let name = imported_text(value, "name")
+            .ok_or_else(|| AppError::Validation("imported asset name is required".into()))?;
+        let Some(key) = engines::sbom::sbom_component_key(value) else {
+            // No SBOM identity — insert as a new row with collision-safe id.
+            let source_id = imported_text(value, "id").unwrap_or_default();
+            let id = if source_id.is_empty() {
+                new_id()
+            } else {
+                reuse_or_fresh_id(pool, "assets", &source_id).await?
+            };
+            let properties = imported_properties(value);
+            crate::sql!(
+                "INSERT INTO assets (id, organization_id, model_id, name, description, classification, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&ctx.organization_id)
+            .bind(model_id)
+            .bind(name)
+            .bind(imported_text(value, "description"))
+            .bind(imported_text(value, "classification"))
+            .bind(imported_text(value, "asset_class"))
+            .bind(imported_text(value, "confidentiality"))
+            .bind(imported_text(value, "integrity"))
+            .bind(imported_text(value, "availability"))
+            .bind(properties.to_string())
+            .bind(&ts)
+            .bind(&ts)
+            .execute(pool)
+            .await?;
+            continue;
+        };
+
+        if let Some(current) = by_key.get(&key) {
+            let mut properties = imported_properties(value);
+            let existing_props: Value =
+                serde_json::from_str(&current.properties_json).unwrap_or_else(|_| json!({}));
+            if let Some(ids) = existing_props.get("element_ids") {
+                if let Some(map) = properties.as_object_mut() {
+                    map.insert("element_ids".into(), ids.clone());
+                }
+            }
+            let classification = current
+                .classification
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| imported_text(value, "classification"));
+            let confidentiality = current
+                .confidentiality
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| imported_text(value, "confidentiality"));
+            let integrity = current
+                .integrity
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| imported_text(value, "integrity"));
+            let availability = current
+                .availability
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| imported_text(value, "availability"));
+            crate::sql!(
+                "UPDATE assets SET name=?, description=?, classification=?, asset_class=?, confidentiality=?, integrity=?, availability=?, properties_json=?, updated_at=? WHERE id=? AND organization_id=? AND model_id=?",
+            )
+            .bind(name)
+            .bind(imported_text(value, "description"))
+            .bind(classification)
+            .bind(imported_text(value, "asset_class"))
+            .bind(confidentiality)
+            .bind(integrity)
+            .bind(availability)
+            .bind(properties.to_string())
+            .bind(&ts)
+            .bind(&current.id)
+            .bind(&ctx.organization_id)
+            .bind(model_id)
+            .execute(pool)
+            .await?;
+        } else {
+            let source_id = imported_text(value, "id").unwrap_or_default();
+            // If the draft id collides with an unrelated existing record, mint a fresh id
+            // instead of overwriting that row.
+            let id = if source_id.is_empty() {
+                new_id()
+            } else {
+                reuse_or_fresh_id(pool, "assets", &source_id).await?
+            };
+            let properties = imported_properties(value);
+            crate::sql!(
+                "INSERT INTO assets (id, organization_id, model_id, name, description, classification, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(&id)
+            .bind(&ctx.organization_id)
+            .bind(model_id)
+            .bind(name)
+            .bind(imported_text(value, "description"))
+            .bind(imported_text(value, "classification"))
+            .bind(imported_text(value, "asset_class"))
+            .bind(imported_text(value, "confidentiality"))
+            .bind(imported_text(value, "integrity"))
+            .bind(imported_text(value, "availability"))
+            .bind(properties.to_string())
+            .bind(&ts)
+            .bind(&ts)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 async fn apply_imported_identity(
     pool: &DbPool,
     ctx: &TenantCtx,
@@ -10767,7 +10912,8 @@ pub async fn create_import_draft(
     validate_imported_risk_statuses(parsed.security.as_ref())?;
     let issues = engines::validate(&parsed);
     let current = canonical_for_model(pool, ctx, model_id).await?;
-    let diff = current.diff_architecture(&parsed);
+    let preview = import_preview_model(&current, &parsed, format);
+    let diff = current.diff_architecture(&preview);
     let ts = now();
     let id = new_id();
     let payload = serde_json::to_string(&parsed)?;
@@ -10812,9 +10958,9 @@ pub async fn create_import_draft(
         issues,
         diff,
         summary: ImportDraftSummary {
-            elements: parsed.elements.len(),
-            flows: parsed.flows.len(),
-            boundaries: parsed.boundaries.len(),
+            elements: preview.elements.len(),
+            flows: preview.flows.len(),
+            boundaries: preview.boundaries.len(),
         },
     })
 }
@@ -12124,7 +12270,8 @@ pub async fn commit_import_draft(
     model_id: &str,
 ) -> AppResult<Architecture> {
     get_model_for(&state.pool, ctx, model_id, Permission::ModelWrite).await?;
-    let mut parsed = load_import_payload(&state.pool, ctx, model_id).await?;
+    let (source_format, mut parsed) =
+        load_import_payload_with_format(&state.pool, ctx, model_id).await?;
     let issues = engines::validate(&parsed);
     normalize_imported_expiry(parsed.security.as_mut())?;
     if engines::validation::has_errors(&issues) {
@@ -12134,29 +12281,69 @@ pub async fn commit_import_draft(
     }
     validate_imported_security_for_model(&state.pool, ctx, model_id, parsed.security.as_ref())
         .await?;
-    let (architecture, remap) = put_architecture_remapped(
-        &state.pool,
-        ctx,
-        model_id,
-        architecture_write_from_canonical(&parsed),
-        false,
-    )
-    .await?;
-    if let Some(security) = parsed.security.as_mut() {
-        remap_imported_security_references(security, &remap);
-        apply_imported_security(&state.pool, ctx, model_id, security).await?;
-    }
-    if let Some(ref policy) = parsed.analysis_policy {
-        apply_imported_analysis_policy(&state.pool, ctx, model_id, policy).await?;
-    }
-    if let Some(policy) = parsed.gate_policy.as_ref() {
-        apply_imported_gate_policy(&state.pool, ctx, model_id, policy.as_ref()).await?;
-    }
-    if let Some(ref profile) = parsed.profile {
-        apply_imported_profile(&state.pool, ctx, model_id, profile.name.clone()).await?;
-    }
-    apply_imported_inventory(&state.pool, ctx, model_id, &parsed.assets, &parsed.data).await?;
-    apply_imported_identity(&state.pool, ctx, model_id, &parsed).await?;
+
+    // CycloneDX / SPDX commits into a populated model are additive: keep architecture,
+    // identity, data objects, and security, and merge SBOM components into assets.
+    // Empty models still take the full SBOM draft (including light architecture + name).
+    // Canonical JSON/YAML, Threat Dragon, OpenAPI, and other formats keep replacement.
+    let architecture = if engines::sbom::is_sbom_format(&source_format) {
+        let current = canonical_for_model(&state.pool, ctx, model_id).await?;
+        if engines::sbom::model_has_existing_structure(&current) {
+            apply_sbom_inventory_merge(&state.pool, ctx, model_id, &parsed.assets).await?;
+            get_architecture(&state.pool, ctx, model_id).await?
+        } else {
+            let (architecture, remap) = put_architecture_remapped(
+                &state.pool,
+                ctx,
+                model_id,
+                architecture_write_from_canonical(&parsed),
+                false,
+            )
+            .await?;
+            if let Some(security) = parsed.security.as_mut() {
+                remap_imported_security_references(security, &remap);
+                apply_imported_security(&state.pool, ctx, model_id, security).await?;
+            }
+            if let Some(ref policy) = parsed.analysis_policy {
+                apply_imported_analysis_policy(&state.pool, ctx, model_id, policy).await?;
+            }
+            if let Some(policy) = parsed.gate_policy.as_ref() {
+                apply_imported_gate_policy(&state.pool, ctx, model_id, policy.as_ref()).await?;
+            }
+            if let Some(ref profile) = parsed.profile {
+                apply_imported_profile(&state.pool, ctx, model_id, profile.name.clone()).await?;
+            }
+            apply_imported_inventory(&state.pool, ctx, model_id, &parsed.assets, &parsed.data)
+                .await?;
+            apply_imported_identity(&state.pool, ctx, model_id, &parsed).await?;
+            architecture
+        }
+    } else {
+        let (architecture, remap) = put_architecture_remapped(
+            &state.pool,
+            ctx,
+            model_id,
+            architecture_write_from_canonical(&parsed),
+            false,
+        )
+        .await?;
+        if let Some(security) = parsed.security.as_mut() {
+            remap_imported_security_references(security, &remap);
+            apply_imported_security(&state.pool, ctx, model_id, security).await?;
+        }
+        if let Some(ref policy) = parsed.analysis_policy {
+            apply_imported_analysis_policy(&state.pool, ctx, model_id, policy).await?;
+        }
+        if let Some(policy) = parsed.gate_policy.as_ref() {
+            apply_imported_gate_policy(&state.pool, ctx, model_id, policy.as_ref()).await?;
+        }
+        if let Some(ref profile) = parsed.profile {
+            apply_imported_profile(&state.pool, ctx, model_id, profile.name.clone()).await?;
+        }
+        apply_imported_inventory(&state.pool, ctx, model_id, &parsed.assets, &parsed.data).await?;
+        apply_imported_identity(&state.pool, ctx, model_id, &parsed).await?;
+        architecture
+    };
     crate::sql!("DELETE FROM import_drafts WHERE model_id=? AND organization_id=?")
         .bind(model_id)
         .bind(&ctx.organization_id)
@@ -12170,7 +12357,7 @@ pub async fn commit_import_draft(
         Some(model_id),
         "import_commit",
         None,
-        json!({}),
+        json!({ "format": source_format }),
     )
     .await?;
     maybe_policy_analysis(state, ctx, model_id, "save").await?;
@@ -12254,20 +12441,32 @@ fn architecture_write_from_canonical(parsed: &CanonicalModel) -> ArchitectureWri
     }
 }
 
-async fn load_import_payload(
+async fn load_import_payload_with_format(
     pool: &DbPool,
     ctx: &TenantCtx,
     model_id: &str,
-) -> AppResult<CanonicalModel> {
-    let payload: String = crate::sql_scalar!(
-        "SELECT payload_json FROM import_drafts WHERE model_id=? AND organization_id=?",
-    )
+) -> AppResult<(String, CanonicalModel)> {
+    let row: Option<(String, String)> = sqlx::query_as(crate::db::translate(
+        "SELECT source_format, payload_json FROM import_drafts WHERE model_id=? AND organization_id=?",
+    ).as_ref())
     .bind(model_id)
     .bind(&ctx.organization_id)
     .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("import draft".into()))?;
-    Ok(CanonicalModel::from_json(&payload)?)
+    .await?;
+    let (format, payload) = row.ok_or_else(|| AppError::NotFound("import draft".into()))?;
+    Ok((format, CanonicalModel::from_json(&payload)?))
+}
+
+fn import_preview_model(
+    current: &CanonicalModel,
+    parsed: &CanonicalModel,
+    format: &str,
+) -> CanonicalModel {
+    if engines::sbom::is_sbom_format(format) {
+        engines::sbom::merge_sbom_draft(current, parsed)
+    } else {
+        parsed.clone()
+    }
 }
 
 async fn load_import_draft_view(
@@ -12292,6 +12491,7 @@ async fn load_import_draft_view(
     let parsed = CanonicalModel::from_json(&payload)?;
     let issues: Vec<ValidationIssue> = serde_json::from_str(&issues_json).unwrap_or_default();
     let current = canonical_for_model(pool, ctx, model_id).await?;
+    let preview = import_preview_model(&current, &parsed, &format);
     Ok(Some(ImportDraftView {
         id,
         model_id: model_id.to_string(),
@@ -12299,11 +12499,11 @@ async fn load_import_draft_view(
         format,
         can_commit: !engines::validation::has_errors(&issues),
         issues,
-        diff: current.diff_architecture(&parsed),
+        diff: current.diff_architecture(&preview),
         summary: ImportDraftSummary {
-            elements: parsed.elements.len(),
-            flows: parsed.flows.len(),
-            boundaries: parsed.boundaries.len(),
+            elements: preview.elements.len(),
+            flows: preview.flows.len(),
+            boundaries: preview.boundaries.len(),
         },
     }))
 }
