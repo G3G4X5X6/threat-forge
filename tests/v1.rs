@@ -17604,3 +17604,314 @@ async fn file_reports_name_the_latest_analysis_run_like_the_stored_reports() {
     assert!(stored_tech.contains("- Rule Pack: n/a"), "{stored_tech}");
     assert!(stored_tech.contains("- Analysis Run: n/a"), "{stored_tech}");
 }
+
+#[tokio::test]
+async fn inventory_classes_and_cia_survive_analysis_export_and_restore() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let model_id = seed_project_model(&app, &token, "Inventory round trip").await;
+    let base = format!("/api/v1/threat-models/{model_id}");
+
+    let fixture = json!({
+        "schema_version": "1.0",
+        "id": "inventory-source",
+        "name": "Inventory round trip",
+        "elements": [
+            {"id": "inventory-svc", "type": "process", "name": "Service",
+             "properties": {"internet_exposed": true}},
+            {"id": "inventory-db", "type": "data_store", "name": "Database"}
+        ],
+        "flows": [
+            {"id": "inventory-flow", "source_id": "inventory-svc", "target_id": "inventory-db",
+             "protocol": "TCP", "encryption": {"enabled": false}}
+        ],
+        "assets": [
+            {"id": "inventory-key", "name": "Database credential", "asset_class": "credential",
+             "confidentiality": "high", "integrity": "medium", "availability": "low",
+             "element_ids": ["inventory-svc"]},
+            {"id": "inventory-plain", "name": "Unspecified asset"}
+        ],
+        "data": [
+            {"id": "inventory-data", "name": "Customer records", "asset_class": "data",
+             "confidentiality": "high", "integrity": "high", "availability": "medium",
+             "element_ids": ["inventory-svc"]}
+        ]
+    });
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("{base}/import"),
+            Some(json!({"content": fixture.to_string()})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["can_commit"], true, "{draft}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("{base}/import-draft/commit"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+
+    let (status, exported) = app
+        .json(
+            "GET",
+            &format!("{base}/export?format=json"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{exported}");
+    let find = |rows: &Value, name: &str| -> Value {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap_or_else(|| panic!("missing {name}: {rows}"))
+            .clone()
+    };
+    let fields = [
+        "asset_class",
+        "confidentiality",
+        "integrity",
+        "availability",
+    ];
+    for (collection, name, source) in [
+        ("assets", "Database credential", &fixture["assets"][0]),
+        ("data", "Customer records", &fixture["data"][0]),
+    ] {
+        let row = find(&exported[collection], name);
+        for field in fields {
+            assert_eq!(row[field], source[field], "{collection}.{field}: {row}");
+        }
+    }
+    let plain = find(&exported["assets"], "Unspecified asset");
+    for field in fields {
+        assert!(plain.get(field).is_none(), "{plain}");
+    }
+
+    let (status, run) = app
+        .json(
+            "POST",
+            &format!("{base}/analyze?wait=true"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    let (_, candidates) = app
+        .json("GET", &format!("{base}/candidates"), None, Some(&token))
+        .await;
+    let rules: Vec<&str> = candidates
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|c| c["rule_id"].as_str())
+        .collect();
+    assert!(
+        rules.contains(&"identity.credential-in-transit-unprotected"),
+        "{candidates}"
+    );
+    assert!(
+        rules.contains(&"stride.disclosure-restricted-data"),
+        "{candidates}"
+    );
+
+    let data_id = find(&exported["data"], "Customer records")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let asset_id = find(&exported["assets"], "Database credential")["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (status, changed) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/data-objects/{data_id}"),
+            Some(json!({"availability": "high"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+
+    let (_, current) = app
+        .json(
+            "GET",
+            &format!("{base}/export?format=json"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let (status, unchanged) = app
+        .json(
+            "POST",
+            &format!("{base}/import"),
+            Some(json!({"content": current.to_string()})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{unchanged}");
+    assert!(
+        unchanged["diff"]["assets"]["changed"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{unchanged}"
+    );
+    assert!(
+        unchanged["diff"]["data"]["changed"]
+            .as_array()
+            .unwrap()
+            .is_empty(),
+        "{unchanged}"
+    );
+
+    let mut edited = current.clone();
+    edited["assets"] = json!(current["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut row = row.clone();
+            if row["name"] == "Database credential" {
+                row["integrity"] = json!("high");
+            }
+            row
+        })
+        .collect::<Vec<_>>());
+    let (status, diff) = app
+        .json(
+            "POST",
+            &format!("{base}/import"),
+            Some(json!({"content": edited.to_string()})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{diff}");
+    assert_eq!(
+        diff["diff"]["assets"]["changed"].as_array().unwrap().len(),
+        1,
+        "{diff}"
+    );
+
+    let (status, snap) = app
+        .json(
+            "POST",
+            &format!("{base}/snapshots"),
+            Some(json!({"name": "inventory"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{snap}");
+    let snap_id = snap["id"].as_str().unwrap();
+    let (status, changed) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/assets/{asset_id}"),
+            Some(json!({"asset_class": "service", "confidentiality": "low"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let (status, changed) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/data-objects/{data_id}"),
+            Some(json!({"confidentiality": "low", "availability": "low"})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{changed}");
+    let (status, restored) = app
+        .json(
+            "POST",
+            &format!("/api/v1/snapshots/{snap_id}/restore"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{restored}");
+
+    let (_, assets) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    let asset = find(&assets, "Database credential");
+    for field in fields {
+        assert_eq!(asset[field], fixture["assets"][0][field], "{assets}");
+    }
+    let (_, data) = app
+        .json("GET", &format!("{base}/data-objects"), None, Some(&token))
+        .await;
+    let record = find(&data, "Customer records");
+    assert_eq!(record["asset_class"], "data", "{data}");
+    assert_eq!(record["confidentiality"], "high", "{data}");
+    assert_eq!(record["integrity"], "high", "{data}");
+    assert_eq!(record["availability"], "high", "{data}");
+
+    let (status, second) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Inventory copy"})),
+            Some(&token),
+        )
+        .await;
+    assert!(status.is_success(), "{second}");
+    let second_id = second["id"].as_str().unwrap();
+    let (_, target) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{second_id}/threat-models"),
+            Some(json!({"name": "Copy"})),
+            Some(&token),
+        )
+        .await;
+    let target = format!("/api/v1/threat-models/{}", target["id"].as_str().unwrap());
+    let (_, exported) = app
+        .json(
+            "GET",
+            &format!("{base}/export?format=json"),
+            None,
+            Some(&token),
+        )
+        .await;
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("{target}/import"),
+            Some(json!({"content": exported.to_string()})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("{target}/import-draft/commit"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    let (_, copied) = app
+        .json("GET", &format!("{target}/assets"), None, Some(&token))
+        .await;
+    let copied = find(&copied, "Database credential");
+    for field in fields {
+        assert_eq!(copied[field], fixture["assets"][0][field]);
+    }
+    let (_, copied) = app
+        .json("GET", &format!("{target}/data-objects"), None, Some(&token))
+        .await;
+    let copied = find(&copied, "Customer records");
+    assert_eq!(copied["asset_class"], "data");
+    assert_eq!(copied["confidentiality"], "high");
+    assert_eq!(copied["integrity"], "high");
+    assert_eq!(copied["availability"], "high");
+}

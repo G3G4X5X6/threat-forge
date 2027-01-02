@@ -3058,6 +3058,16 @@ pub async fn canonical_for_model(
     Ok(canonical)
 }
 
+/// Carry stored inventory security fields into analysis, exports, and revision snapshots.
+/// Unset optional fields are omitted so the exported document matches the canonical schema.
+fn add_inventory_security_fields(value: &mut Value, fields: [(&str, Option<&str>); 4]) {
+    for (key, field) in fields {
+        if let Some(field) = field.filter(|field| !field.is_empty()) {
+            value[key] = json!(field);
+        }
+    }
+}
+
 async fn attach_inventory(
     pool: &DbPool,
     organization_id: &str,
@@ -3081,14 +3091,24 @@ async fn attach_inventory(
                 .get("element_ids")
                 .cloned()
                 .unwrap_or_else(|| json!([]));
-            json!({
+            let mut value = json!({
                 "id": asset.id,
                 "name": asset.name,
                 "description": asset.description,
                 "classification": asset.classification,
                 "element_ids": element_ids,
                 "properties": properties,
-            })
+            });
+            add_inventory_security_fields(
+                &mut value,
+                [
+                    ("asset_class", asset.asset_class.as_deref()),
+                    ("confidentiality", asset.confidentiality.as_deref()),
+                    ("integrity", asset.integrity.as_deref()),
+                    ("availability", asset.availability.as_deref()),
+                ],
+            );
+            value
         })
         .collect();
     let data = crate::sql_as!(
@@ -3108,14 +3128,24 @@ async fn attach_inventory(
                 .get("element_ids")
                 .cloned()
                 .unwrap_or_else(|| json!([]));
-            json!({
+            let mut value = json!({
                 "id": row.id,
                 "name": row.name,
                 "classification": row.classification,
                 "sensitivity": row.sensitivity,
                 "element_ids": element_ids,
                 "properties": properties,
-            })
+            });
+            add_inventory_security_fields(
+                &mut value,
+                [
+                    ("asset_class", row.asset_class.as_deref()),
+                    ("confidentiality", row.confidentiality.as_deref()),
+                    ("integrity", row.integrity.as_deref()),
+                    ("availability", row.availability.as_deref()),
+                ],
+            );
+            value
         })
         .collect();
     Ok(())
@@ -10372,8 +10402,8 @@ async fn apply_imported_inventory(
         };
         let properties = imported_properties(value);
         crate::sql!(
-            "INSERT INTO data_objects (id, organization_id, model_id, name, classification, sensitivity, properties_json, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO data_objects (id, organization_id, model_id, name, classification, sensitivity, asset_class, confidentiality, integrity, availability, properties_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(&id)
         .bind(&ctx.organization_id)
@@ -10381,6 +10411,10 @@ async fn apply_imported_inventory(
         .bind(name)
         .bind(imported_text(value, "classification"))
         .bind(imported_text(value, "sensitivity"))
+        .bind(imported_text(value, "asset_class"))
+        .bind(imported_text(value, "confidentiality"))
+        .bind(imported_text(value, "integrity"))
+        .bind(imported_text(value, "availability"))
         .bind(properties.to_string())
         .bind(&ts)
         .execute(pool)
