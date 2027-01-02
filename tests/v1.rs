@@ -17915,3 +17915,373 @@ async fn inventory_classes_and_cia_survive_analysis_export_and_restore() {
     assert_eq!(copied["integrity"], "high");
     assert_eq!(copied["availability"], "high");
 }
+
+#[tokio::test]
+async fn sbom_import_into_populated_model_is_additive_for_cyclonedx_and_spdx() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "SBOM", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({
+                "name": "Populated model",
+                "description": "keep description",
+                "environment": "production",
+                "profile": "sdl"
+            })),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap().to_string();
+    let base = format!("/api/v1/threat-models/{model_id}");
+
+    let (status, arch) = app
+        .json(
+            "PUT",
+            &format!("{base}/architecture"),
+            Some(json!({
+                "elements": [{
+                    "id": "user-api",
+                    "type": "process",
+                    "name": "User API",
+                    "position": {"x": 40.0, "y": 80.0}
+                }],
+                "flows": [{
+                    "id": "flow-1",
+                    "source_id": "user-api",
+                    "target_id": "user-api",
+                    "name": "loop"
+                }],
+                "boundaries": [{
+                    "id": "tb-1",
+                    "name": "Corp",
+                    "member_ids": ["user-api"],
+                    "position": {"x": 0.0, "y": 0.0}
+                }]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{arch}");
+
+    let (status, manual) = app
+        .json(
+            "POST",
+            &format!("{base}/assets"),
+            Some(json!({
+                "name": "Manual vault",
+                "classification": "secret",
+                "confidentiality": "high",
+                "integrity": "high",
+                "availability": "low",
+                "asset_class": "credential"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{manual}");
+    let manual_id = manual["id"].as_str().unwrap().to_string();
+
+    let (status, data) = app
+        .json(
+            "POST",
+            &format!("{base}/data-objects"),
+            Some(json!({
+                "name": "Customer PII",
+                "classification": "pii",
+                "sensitivity": "high"
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{data}");
+    let data_id = data["id"].as_str().unwrap().to_string();
+
+    // Unrelated row that reuses a CycloneDX component id — must not be overwritten.
+    let org: String =
+        threat_forge::sql_scalar!("SELECT organization_id FROM threat_models WHERE id=?",)
+            .bind(&model_id)
+            .fetch_one(&app.pool)
+            .await
+            .unwrap();
+    let ts = threat_forge::ids::now();
+    threat_forge::sql!(
+        "INSERT INTO assets (id, organization_id, model_id, name, description, classification, asset_class, confidentiality, integrity, availability, properties_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)",
+    )
+    .bind("pkg-cargo-serde-1-0-0")
+    .bind(&org)
+    .bind(&model_id)
+    .bind("Unrelated serde name collision")
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(Option::<String>::None)
+    .bind(&ts)
+    .bind(&ts)
+    .execute(&app.pool)
+    .await
+    .unwrap();
+
+    let cyclonedx = include_str!("fixtures/cyclonedx-min.json");
+    let (status, draft) = app
+        .json(
+            "POST",
+            &format!("{base}/import"),
+            Some(json!({ "content": cyclonedx })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{draft}");
+    assert_eq!(draft["format"], "cyclonedx", "{draft}");
+    assert_eq!(draft["summary"]["elements"].as_u64().unwrap(), 1, "{draft}");
+    let removed_elements = draft["diff"]["elements"]["removed"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        removed_elements.is_empty(),
+        "preview must not claim architecture removal: {draft}"
+    );
+    let removed_assets = draft["diff"]["assets"]["removed"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        removed_assets.is_empty(),
+        "preview must not remove existing assets: {draft}"
+    );
+
+    let (status, committed) = app
+        .json(
+            "POST",
+            &format!("{base}/import-draft/commit"),
+            Some(json!({})),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    assert!(
+        committed["elements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|el| el["id"] == "user-api"),
+        "{committed}"
+    );
+    assert_eq!(
+        committed["elements"].as_array().unwrap().len(),
+        1,
+        "{committed}"
+    );
+    assert_eq!(
+        committed["flows"].as_array().unwrap().len(),
+        1,
+        "{committed}"
+    );
+    assert_eq!(
+        committed["boundaries"].as_array().unwrap().len(),
+        1,
+        "{committed}"
+    );
+
+    let (_, model_after) = app.json("GET", &base, None, Some(&token)).await;
+    assert_eq!(model_after["name"], "Populated model", "{model_after}");
+    assert_eq!(
+        model_after["description"], "keep description",
+        "{model_after}"
+    );
+    assert_eq!(model_after["environment"], "production", "{model_after}");
+
+    let (_, assets) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    let rows = assets.as_array().unwrap();
+    assert!(
+        rows.iter().any(|row| row["id"] == manual_id),
+        "manual asset must remain: {assets}"
+    );
+    assert!(
+        rows.iter().any(|row| {
+            row["id"] == "pkg-cargo-serde-1-0-0" && row["name"] == "Unrelated serde name collision"
+        }),
+        "unrelated id collision must not be overwritten: {assets}"
+    );
+    assert!(
+        rows.iter().any(|row| {
+            if !row["name"].as_str().unwrap_or("").starts_with("serde")
+                || row["id"] == "pkg-cargo-serde-1-0-0"
+            {
+                return false;
+            }
+            let props: Value =
+                serde_json::from_str(row["properties_json"].as_str().unwrap()).unwrap();
+            props["bom_ref"] == "pkg:cargo/serde@1.0.0"
+        }),
+        "SBOM component must be inserted under a fresh id: {assets}"
+    );
+    let (_, data_objects) = app
+        .json("GET", &format!("{base}/data-objects"), None, Some(&token))
+        .await;
+    assert!(
+        data_objects
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == data_id),
+        "{data_objects}"
+    );
+
+    // Edit the imported serde asset, then reimport the same SBOM — no duplicate, edits kept.
+    let serde_row = rows
+        .iter()
+        .find(|row| {
+            row["name"].as_str().unwrap_or("").starts_with("serde")
+                && row["id"] != "pkg-cargo-serde-1-0-0"
+        })
+        .unwrap();
+    let serde_id = serde_row["id"].as_str().unwrap();
+    let (status, patched) = app
+        .json(
+            "PATCH",
+            &format!("/api/v1/assets/{serde_id}"),
+            Some(json!({
+                "classification": "restricted",
+                "confidentiality": "high",
+                "integrity": "high",
+                "availability": "medium",
+                "element_ids": ["user-api"]
+            })),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{patched}");
+
+    let before_count = rows.len();
+    let (status, again) = app.import_and_commit(&token, &model_id, cyclonedx).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let (_, assets2) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    assert_eq!(
+        assets2.as_array().unwrap().len(),
+        before_count,
+        "reimport must not duplicate SBOM components: {assets2}"
+    );
+    let serde_again = assets2
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == serde_id)
+        .unwrap();
+    assert_eq!(serde_again["classification"], "restricted", "{serde_again}");
+    assert_eq!(serde_again["confidentiality"], "high", "{serde_again}");
+    let props: Value =
+        serde_json::from_str(serde_again["properties_json"].as_str().unwrap()).unwrap();
+    assert_eq!(props["element_ids"], json!(["user-api"]), "{serde_again}");
+
+    // Drop one component from a newer SPDX document: previous SBOM assets are retained.
+    let spdx = include_str!("fixtures/spdx-min.json");
+    let (status, spdx_commit) = app.import_and_commit(&token, &model_id, spdx).await;
+    assert_eq!(status, StatusCode::OK, "{spdx_commit}");
+    let (_, assets3) = app
+        .json("GET", &format!("{base}/assets"), None, Some(&token))
+        .await;
+    assert!(
+        assets3
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == serde_id),
+        "absent-from-newer-SBOM components are retained: {assets3}"
+    );
+    assert!(
+        assets3.as_array().unwrap().iter().any(|row| {
+            if row["name"].as_str().unwrap_or("").starts_with("shop-api") {
+                return true;
+            }
+            let props: Value =
+                serde_json::from_str(row["properties_json"].as_str().unwrap_or("{}"))
+                    .unwrap_or(json!({}));
+            props["spdx_id"] == "SPDXRef-Package-app"
+        }),
+        "SPDX packages are added: {assets3}"
+    );
+    let (_, model_final) = app.json("GET", &base, None, Some(&token)).await;
+    assert_eq!(model_final["name"], "Populated model", "{model_final}");
+    let (_, arch_final) = app
+        .json("GET", &format!("{base}/architecture"), None, Some(&token))
+        .await;
+    assert_eq!(
+        arch_final["elements"].as_array().unwrap().len(),
+        1,
+        "{arch_final}"
+    );
+    assert_eq!(
+        arch_final["elements"][0]["position_x"], 40.0,
+        "{arch_final}"
+    );
+}
+
+#[tokio::test]
+async fn sbom_import_into_empty_model_still_applies_full_draft() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "Empty SBOM", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+    let (_, model) = app
+        .json(
+            "POST",
+            &format!("/api/v1/projects/{project_id}/threat-models"),
+            Some(json!({"name": "Blank", "environment": "dev", "profile": "sdl"})),
+            Some(&token),
+        )
+        .await;
+    let model_id = model["id"].as_str().unwrap();
+    let cyclonedx = include_str!("fixtures/cyclonedx-min.json");
+    let (status, committed) = app.import_and_commit(&token, model_id, cyclonedx).await;
+    assert_eq!(status, StatusCode::OK, "{committed}");
+    assert!(
+        !committed["elements"].as_array().unwrap().is_empty(),
+        "empty model still receives light architecture: {committed}"
+    );
+    let (_, model_after) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert_ne!(model_after["name"], "Blank", "{model_after}");
+    let (_, assets) = app
+        .json(
+            "GET",
+            &format!("/api/v1/threat-models/{model_id}/assets"),
+            None,
+            Some(&token),
+        )
+        .await;
+    assert!(assets.as_array().unwrap().len() >= 2, "{assets}");
+}

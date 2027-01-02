@@ -394,6 +394,156 @@ fn classify_spdx(pkg: &Value) -> String {
     }
 }
 
+/// True when `source_format` is a CycloneDX or SPDX SBOM draft.
+pub fn is_sbom_format(format: &str) -> bool {
+    matches!(format, "cyclonedx" | "spdx")
+}
+
+/// Stable component identity for SBOM inventory merge: `source` + bom-ref / SPDXID.
+///
+/// Matching uses these keys rather than row ids so a remapped id (when another model
+/// already held the same id) still deduplicates on reimport. Records without an SBOM
+/// source key are not treated as SBOM components.
+pub fn sbom_component_key(asset: &Value) -> Option<String> {
+    let properties = asset.get("properties").filter(|v| v.is_object())?;
+    let source = properties
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| matches!(*s, "cyclonedx" | "spdx"))?;
+    let component_id = properties
+        .get("bom_ref")
+        .or_else(|| properties.get("spdx_id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(format!("{source}:{component_id}"))
+}
+
+/// Whether the model already has architecture or inventory that an SBOM commit must keep.
+pub fn model_has_existing_structure(model: &CanonicalModel) -> bool {
+    !model.elements.is_empty()
+        || !model.flows.is_empty()
+        || !model.boundaries.is_empty()
+        || !model.assets.is_empty()
+        || !model.data.is_empty()
+        || model.security.is_some()
+}
+
+/// Build the canonical model that committing an SBOM draft would produce.
+///
+/// Empty models receive the full SBOM draft (assets, light architecture, name/tags)
+/// as before. Populated models keep architecture, data flows, trust boundaries, data
+/// objects, security records, and identity; SBOM components are merged into assets by
+/// [`sbom_component_key`]. Matched components keep user classification, CIA levels, and
+/// element links. Components present in the model but absent from the newer SBOM are
+/// retained (additive import; SBOM is not a full inventory authority).
+pub fn merge_sbom_draft(current: &CanonicalModel, sbom: &CanonicalModel) -> CanonicalModel {
+    if !model_has_existing_structure(current) {
+        return sbom.clone();
+    }
+
+    let mut merged = current.clone();
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, asset) in merged.assets.iter().enumerate() {
+        if let Some(key) = sbom_component_key(asset) {
+            index.insert(key, i);
+        }
+    }
+
+    for incoming in &sbom.assets {
+        let Some(key) = sbom_component_key(incoming) else {
+            // Unkeyed draft rows are appended; commit still collision-guards ids.
+            merged.assets.push(incoming.clone());
+            continue;
+        };
+        if let Some(&idx) = index.get(&key) {
+            merged.assets[idx] = merge_matched_sbom_asset(&merged.assets[idx], incoming);
+        } else {
+            index.insert(key, merged.assets.len());
+            merged.assets.push(incoming.clone());
+        }
+    }
+
+    // Architecture, flows, boundaries, data, security, and identity stay on `current`.
+    merged
+}
+
+fn merge_matched_sbom_asset(existing: &Value, incoming: &Value) -> Value {
+    let mut out = existing.clone();
+    let obj = out.as_object_mut().expect("asset value is object");
+
+    if let Some(name) = incoming.get("name").and_then(Value::as_str) {
+        obj.insert("name".into(), json!(name));
+    }
+    if let Some(description) = incoming.get("description") {
+        obj.insert("description".into(), description.clone());
+    }
+    if let Some(asset_class) = incoming.get("asset_class") {
+        obj.insert("asset_class".into(), asset_class.clone());
+    }
+
+    // Preserve user classification and CIA when set; fill only when currently unset.
+    for field in [
+        "classification",
+        "confidentiality",
+        "integrity",
+        "availability",
+    ] {
+        let existing_set = obj
+            .get(field)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        if !existing_set {
+            if let Some(value) = incoming.get(field) {
+                obj.insert(field.into(), value.clone());
+            }
+        }
+    }
+
+    let mut properties = obj
+        .get("properties")
+        .cloned()
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({}));
+    let element_ids = properties.get("element_ids").cloned();
+    if let Some(incoming_props) = incoming.get("properties").filter(|v| v.is_object()) {
+        if let Some(map) = properties.as_object_mut() {
+            if let Some(incoming_map) = incoming_props.as_object() {
+                for (k, v) in incoming_map {
+                    map.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
+    if let Some(ids) = incoming.get("element_ids") {
+        // Top-level element_ids on the draft mirror properties; prefer existing links.
+        let _ = ids;
+    }
+    if let Some(ids) = element_ids {
+        if let Some(map) = properties.as_object_mut() {
+            map.insert("element_ids".into(), ids);
+        }
+    } else if let Some(ids) = existing.get("element_ids") {
+        if let Some(map) = properties.as_object_mut() {
+            map.insert("element_ids".into(), ids.clone());
+        }
+        obj.insert("element_ids".into(), ids.clone());
+    }
+    // Keep top-level element_ids in sync with preserved properties.
+    if let Some(ids) = properties.get("element_ids") {
+        obj.insert("element_ids".into(), ids.clone());
+    }
+    obj.insert("properties".into(), properties);
+    // Never change the stored id of a matched row.
+    if let Some(id) = existing.get("id") {
+        obj.insert("id".into(), id.clone());
+    }
+    out
+}
+
 fn draft_model(
     name: String,
     description: &str,
@@ -616,5 +766,134 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn merge_into_populated_model_preserves_architecture_and_user_fields() {
+        let doc = r#"{
+          "bomFormat": "CycloneDX",
+          "specVersion": "1.5",
+          "components": [
+            { "type": "library", "name": "serde", "version": "1.0.0", "bom-ref": "pkg:cargo/serde@1.0.0" },
+            { "type": "library", "name": "newlib", "version": "2.0.0", "bom-ref": "pkg:cargo/newlib@2.0.0" }
+          ]
+        }"#;
+        let (sbom, format) = try_parse_sbom(doc).unwrap().unwrap();
+        assert_eq!(format, "cyclonedx");
+
+        let mut current = sbom.clone();
+        current.name = "Existing model".into();
+        current.description = Some("keep me".into());
+        current.environment = Some("production".into());
+        current.tags = vec!["prod".into()];
+        current.elements = vec![CanonicalElement {
+            id: "user-api".into(),
+            type_name: "process".into(),
+            subtype: None,
+            name: "User API".into(),
+            description: None,
+            position: Some(CanonicalPoint { x: 10.0, y: 20.0 }),
+            size: None,
+            tags: vec![],
+            properties: json!({}),
+            boundary_ids: vec![],
+        }];
+        current.flows = vec![];
+        current.boundaries = vec![];
+        // Keep only the serde asset, with user edits and a remapped id.
+        let mut asset = current
+            .assets
+            .iter()
+            .find(|a| a["properties"]["bom_ref"] == "pkg:cargo/serde@1.0.0")
+            .unwrap()
+            .clone();
+        asset["id"] = json!("remapped-serde");
+        asset["classification"] = json!("restricted");
+        asset["confidentiality"] = json!("high");
+        asset["integrity"] = json!("high");
+        asset["availability"] = json!("medium");
+        asset["element_ids"] = json!(["user-api"]);
+        asset["properties"]["element_ids"] = json!(["user-api"]);
+        current.assets = vec![
+            asset,
+            json!({"id":"manual","name":"Manual asset","properties":{}}),
+        ];
+        current.data = vec![json!({"id":"d1","name":"PII"})];
+
+        let merged = merge_sbom_draft(&current, &sbom);
+        assert_eq!(merged.name, "Existing model");
+        assert_eq!(merged.description.as_deref(), Some("keep me"));
+        assert_eq!(merged.environment.as_deref(), Some("production"));
+        assert_eq!(merged.tags, vec!["prod".to_string()]);
+        assert_eq!(merged.elements.len(), 1);
+        assert_eq!(merged.elements[0].id, "user-api");
+        assert_eq!(merged.elements[0].position.as_ref().unwrap().x, 10.0);
+        assert_eq!(merged.data.len(), 1);
+        assert_eq!(merged.assets.len(), 3, "{:?}", merged.assets);
+        let serde_asset = merged
+            .assets
+            .iter()
+            .find(|a| a["id"] == "remapped-serde")
+            .unwrap();
+        assert_eq!(serde_asset["classification"], "restricted");
+        assert_eq!(serde_asset["confidentiality"], "high");
+        assert_eq!(serde_asset["element_ids"], json!(["user-api"]));
+        assert!(
+            merged
+                .assets
+                .iter()
+                .any(|a| a["name"].as_str().unwrap_or("").starts_with("newlib")),
+            "{:?}",
+            merged.assets
+        );
+        assert!(merged.assets.iter().any(|a| a["id"] == "manual"));
+    }
+
+    #[test]
+    fn merge_into_empty_model_keeps_full_sbom_draft() {
+        let doc = r#"{
+          "bomFormat": "CycloneDX",
+          "specVersion": "1.5",
+          "metadata": { "component": { "type": "application", "name": "shop-api", "bom-ref": "app" } },
+          "components": [
+            { "type": "library", "name": "serde", "bom-ref": "pkg:cargo/serde@1.0.0" }
+          ]
+        }"#;
+        let (sbom, _) = try_parse_sbom(doc).unwrap().unwrap();
+        let empty = CanonicalModel {
+            schema_version: "1.0".into(),
+            id: "tm-empty".into(),
+            name: "Blank".into(),
+            description: None,
+            project_id: None,
+            project_name: None,
+            environment: None,
+            tags: vec![],
+            elements: vec![],
+            flows: vec![],
+            boundaries: vec![],
+            assets: vec![],
+            data: vec![],
+            threats: vec![],
+            risks: vec![],
+            candidates: vec![],
+            controls: vec![],
+            findings: vec![],
+            remediations: vec![],
+            security: None,
+            analysis_policy: None,
+            profile: None,
+            architecture_locked: None,
+            status: None,
+            gate_policy: None,
+            risk_model: None,
+            risk_model_version: None,
+            analysis: None,
+        };
+        let merged = merge_sbom_draft(&empty, &sbom);
+        assert_eq!(merged.name, sbom.name);
+        assert_eq!(merged.assets.len(), sbom.assets.len());
+        assert_eq!(merged.elements.len(), sbom.elements.len());
+        assert!(!merged.elements.is_empty());
     }
 }
