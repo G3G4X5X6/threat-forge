@@ -18365,3 +18365,124 @@ async fn sbom_reimport_without_bom_ref_does_not_duplicate() {
     let (_, model_after) = app.json("GET", &base, None, Some(&token)).await;
     assert_eq!(model_after["name"], "Keep name", "{model_after}");
 }
+
+#[tokio::test]
+async fn sbom_reimport_preserves_asset_classes_properties_and_legacy_ids() {
+    let mut app = TestApp::spawn().await;
+    app.setup().await;
+    let token = app.token.clone();
+    let (_, project) = app
+        .json(
+            "POST",
+            "/api/v1/projects",
+            Some(json!({"name": "SBOM preservation", "description": ""})),
+            Some(&token),
+        )
+        .await;
+    let project_id = project["id"].as_str().unwrap();
+
+    let docs = [
+        (
+            "cyclonedx",
+            json!({
+                "bomFormat": "CycloneDX",
+                "specVersion": "1.5",
+                "components": [
+                    {"bom-ref": "identified", "type": "library", "name": "identified"},
+                    {"type": "library", "name": "legacy", "version": "1.0"},
+                    {"type": "library", "name": "remapped", "version": "2.0"}
+                ]
+            }),
+        ),
+        (
+            "spdx",
+            json!({
+                "spdxVersion": "SPDX-2.3",
+                "SPDXID": "SPDXRef-DOCUMENT",
+                "packages": [
+                    {"SPDXID": "SPDXRef-identified", "name": "identified"},
+                    {"name": "legacy", "versionInfo": "1.0"},
+                    {"name": "remapped", "versionInfo": "2.0"}
+                ]
+            }),
+        ),
+    ];
+
+    for (format, doc) in docs {
+        let (_, model) = app
+            .json(
+                "POST",
+                &format!("/api/v1/projects/{project_id}/threat-models"),
+                Some(json!({"name": format, "environment": "production", "profile": "sdl"})),
+                Some(&token),
+            )
+            .await;
+        let model_id = model["id"].as_str().unwrap();
+        let base = format!("/api/v1/threat-models/{model_id}");
+        let content = doc.to_string();
+        let (status, first) = app.import_and_commit(&token, model_id, &content).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let (_, assets) = app
+            .json("GET", &format!("{base}/assets"), None, Some(&token))
+            .await;
+        assert_eq!(assets.as_array().unwrap().len(), 3, "{assets}");
+
+        let mut expected = std::collections::BTreeMap::new();
+        for row in assets.as_array().unwrap() {
+            let name = row["name"].as_str().unwrap();
+            let mut id = row["id"].as_str().unwrap().to_string();
+            let mut props: Value =
+                serde_json::from_str(row["properties_json"].as_str().unwrap()).unwrap();
+            props["owner_note"] = json!("keep this annotation");
+            if !name.starts_with("identified") {
+                props.as_object_mut().unwrap().remove("component_uid");
+            }
+            if name.starts_with("remapped") {
+                let new_id = format!("{format}-legacy-remapped");
+                threat_forge::sql!("UPDATE assets SET id=? WHERE id=?")
+                    .bind(&new_id)
+                    .bind(&id)
+                    .execute(&app.pool)
+                    .await
+                    .unwrap();
+                id = new_id;
+            }
+            threat_forge::sql!("UPDATE assets SET properties_json=? WHERE id=?")
+                .bind(props.to_string())
+                .bind(&id)
+                .execute(&app.pool)
+                .await
+                .unwrap();
+            let (status, patched) = app
+                .json(
+                    "PATCH",
+                    &format!("/api/v1/assets/{id}"),
+                    Some(json!({"asset_class": "credential", "confidentiality": "high"})),
+                    Some(&token),
+                )
+                .await;
+            assert_eq!(status, StatusCode::OK, "{patched}");
+            expected.insert(name.to_string(), id);
+        }
+
+        for _ in 0..2 {
+            let (status, committed) = app.import_and_commit(&token, model_id, &content).await;
+            assert_eq!(status, StatusCode::OK, "{committed}");
+            let (_, after) = app
+                .json("GET", &format!("{base}/assets"), None, Some(&token))
+                .await;
+            let rows = after.as_array().unwrap();
+            assert_eq!(rows.len(), 3, "{format}: {after}");
+            for row in rows {
+                let name = row["name"].as_str().unwrap();
+                assert_eq!(row["id"].as_str().unwrap(), expected[name], "{row}");
+                assert_eq!(row["asset_class"], "credential", "{row}");
+                assert_eq!(row["confidentiality"], "high", "{row}");
+                let props: Value =
+                    serde_json::from_str(row["properties_json"].as_str().unwrap()).unwrap();
+                assert_eq!(props["owner_note"], "keep this annotation", "{row}");
+                assert!(props["component_uid"].is_string(), "{row}");
+            }
+        }
+    }
+}

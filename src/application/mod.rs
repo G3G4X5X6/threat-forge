@@ -10443,15 +10443,16 @@ async fn apply_sbom_inventory_merge(
     .fetch_all(pool)
     .await?;
 
-    let mut by_key: std::collections::HashMap<String, Asset> = std::collections::HashMap::new();
-    for asset in &existing {
-        let props: Value =
-            serde_json::from_str(&asset.properties_json).unwrap_or_else(|_| json!({}));
-        let probe = json!({ "properties": props });
-        if let Some(key) = engines::sbom::sbom_component_key(&probe) {
-            by_key.insert(key, asset.clone());
-        }
-    }
+    let inventory: Vec<Value> = existing
+        .iter()
+        .map(|asset| {
+            let props: Value =
+                serde_json::from_str(&asset.properties_json).unwrap_or_else(|_| json!({}));
+            json!({ "id": asset.id, "name": asset.name, "properties": props })
+        })
+        .collect();
+    let mut matcher = engines::sbom::SbomMatcher::new(&inventory);
+    let mut stored = existing;
 
     let ts = now();
     for value in assets {
@@ -10488,10 +10489,20 @@ async fn apply_sbom_inventory_merge(
             continue;
         };
 
-        if let Some(current) = by_key.get(&key) {
-            let mut properties = imported_properties(value);
+        if let Some(idx) = matcher.find(value, &key, assets) {
+            let mut current = stored[idx].clone();
             let existing_props: Value =
                 serde_json::from_str(&current.properties_json).unwrap_or_else(|_| json!({}));
+            let mut properties = if existing_props.is_object() {
+                existing_props.clone()
+            } else {
+                json!({})
+            };
+            if let (Some(combined), Value::Object(incoming)) =
+                (properties.as_object_mut(), imported_properties(value))
+            {
+                combined.extend(incoming);
+            }
             if let Some(ids) = existing_props.get("element_ids") {
                 if let Some(map) = properties.as_object_mut() {
                     map.insert("element_ids".into(), ids.clone());
@@ -10502,6 +10513,11 @@ async fn apply_sbom_inventory_merge(
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .or_else(|| imported_text(value, "classification"));
+            let asset_class = current
+                .asset_class
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| imported_text(value, "asset_class"));
             let confidentiality = current
                 .confidentiality
                 .clone()
@@ -10520,13 +10536,13 @@ async fn apply_sbom_inventory_merge(
             crate::sql!(
                 "UPDATE assets SET name=?, description=?, classification=?, asset_class=?, confidentiality=?, integrity=?, availability=?, properties_json=?, updated_at=? WHERE id=? AND organization_id=? AND model_id=?",
             )
-            .bind(name)
+            .bind(&name)
             .bind(imported_text(value, "description"))
-            .bind(classification)
-            .bind(imported_text(value, "asset_class"))
-            .bind(confidentiality)
-            .bind(integrity)
-            .bind(availability)
+            .bind(&classification)
+            .bind(&asset_class)
+            .bind(&confidentiality)
+            .bind(&integrity)
+            .bind(&availability)
             .bind(properties.to_string())
             .bind(&ts)
             .bind(&current.id)
@@ -10534,6 +10550,16 @@ async fn apply_sbom_inventory_merge(
             .bind(model_id)
             .execute(pool)
             .await?;
+            current.name = name;
+            current.description = imported_text(value, "description");
+            current.classification = classification;
+            current.asset_class = asset_class;
+            current.confidentiality = confidentiality;
+            current.integrity = integrity;
+            current.availability = availability;
+            current.properties_json = properties.to_string();
+            stored[idx] = current;
+            matcher.record(key, idx);
         } else {
             let source_id = imported_text(value, "id").unwrap_or_default();
             // If the draft id collides with an unrelated existing record, mint a fresh id
@@ -10563,6 +10589,17 @@ async fn apply_sbom_inventory_merge(
             .bind(&ts)
             .execute(pool)
             .await?;
+            let inserted = crate::sql_as!(
+                Asset,
+                "SELECT * FROM assets WHERE id=? AND organization_id=? AND model_id=?"
+            )
+            .bind(&id)
+            .bind(&ctx.organization_id)
+            .bind(model_id)
+            .fetch_one(pool)
+            .await?;
+            matcher.record(key, stored.len());
+            stored.push(inserted);
         }
     }
     Ok(())
